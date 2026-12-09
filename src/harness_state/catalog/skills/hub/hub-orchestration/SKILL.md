@@ -114,6 +114,7 @@ Tudo o que precisa ser enviado ao GitHub deve obedecer estritamente às regras d
 2. **Nos Spokes (Ondas de Implementação & Bugs):**
    - Branch dedicada a partir de `main` (`feat/spec-xxx-<slug>` ou `agent/bug-issue-{N}-{slug}`), nunca direto na `main`.
    - Envie: código + testes TDD (`tests/unit/` com `Business Rule:`), fallback local de prompts (`prompts.py`), sub-spec atualizada (`specs/SPEC-XXX.md`) quando refinada e `just verify` 100% verde.
+   - **Skills de Harness da Linguagem Obrigatórias Antes de Abrir ou Fechar o PR:** Em **qualquer ciclo de desenvolvimento** (spec, bugfix, refatoração ou manutenção), antes de abrir ou fechar o PR, execute obrigatoriamente a revisão segundo as skills de harness da linguagem do repositório (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react` para TypeScript/React; além de `tdd-workflow`, `cicd-strictness` e `harness-judge-verification`) e valide `just verify`.
    - Envie a branch (`git push -u origin <branch>`) e abra o PR via `gh pr create` incluindo obrigatoriamente **`Closes #<issue>`** (ou **`Fixes #<issue>`** + `Ref: SPEC-XXX` em bugs).
 3. **Issues e Proteções Absolutas:**
    - Specs: o fan-out cria/vincula Issues por onda/spoke (`parent_spec`, `task_id`, `wave`). Bugs: a Issue é o SSOT (`bug:planned` ➔ `bug:ready` ➔ `bug:reproduced` ➔ comentário de RCA + log curado `--cloud-log`).

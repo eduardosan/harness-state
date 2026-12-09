@@ -75,6 +75,7 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 
 ### E. Fase de Entrega, Gate Transacional e Sync-Hub (`superpowers:requesting-code-review`)
 - **No Spec Hub (Planejamento & Gate 2):** versione `specs/SPEC-XXX-<slug>.md` (com `prompts:` e `§3.5`), `capabilities/<capability_id>/capability.yaml` e `products/<product_id>.yaml` na branch dedicada `spec/SPEC-XXX-<slug>`, faça `git push -u origin spec/SPEC-XXX-<slug>` e abra PR via `gh pr create`.
+- **Skills de Harness da Linguagem (Qualquer Ciclo de Desenvolvimento):** Antes de abrir ou fechar qualquer PR (seja de spec, bugfix ou refatoração), execute obrigatoriamente as skills de harness da linguagem do repositório (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react` para TypeScript/React; além de `tdd-workflow`, `cicd-strictness` e `harness-judge-verification`) e garanta `just verify` 100% verde.
 - **Nos Spokes (Implementação):** com o `just verify` 100% verde, envie a branch (incluindo código, testes TDD, fallback local de prompts `prompts.py` e sub-spec se atualizada) e abra o Pull Request (é OBRIGATÓRIO incluir `Closes #<issue>` no corpo do PR para encerramento automático da issue no merge):
   ```bash
   git push -u origin feat/spec-xxx-...

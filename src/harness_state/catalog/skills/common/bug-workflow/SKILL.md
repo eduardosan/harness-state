@@ -66,7 +66,7 @@ Após isolar a causa raiz (`harness bug rca <ISSUE-ID>`), avalie o acervo `<proj
 - Execute `harness bug run <ISSUE-ID> --agent pydantic-coder` e valide `just verify` (100% verde) + Cross-Repo Gate (**Score >= 90 & APPROVED**) + **Gate 3** (Code Review).
 - **Entregáveis Obrigatórios no GitHub:**
   - Na Issue SSOT: plano (`<!-- flywheel:bug-plan:v1 -->`), evidência curada (`--cloud-log`), status (`bug:planned` ➔ `bug:ready` ➔ `bug:reproduced`) e RCA completa (`Ishikawa + 5 Porquês`).
-  - No PR do spoke (`agent/bug-issue-{N}-{slug}`): teste fail-first (`Business Rule:`), fix mínimo, fallback local de prompts (`prompts.py`) quando aplicável, `just verify` verde, `git push -u origin agent/bug-issue-{N}-{slug}` e `gh pr create --title "fix(<escopo>): ..." --body "... Fixes #<issue> Ref: SPEC-XXX"`.
+  - No PR do spoke (`agent/bug-issue-{N}-{slug}`): teste fail-first (`Business Rule:`), fix mínimo, fallback local de prompts (`prompts.py`) quando aplicável, revisão obrigatória pelas skills de harness da linguagem antes de abrir ou fechar o PR (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react` para TypeScript/React; além de `tdd-workflow`, `cicd-strictness` e `harness-judge-verification`), `just verify` verde, `git push -u origin agent/bug-issue-{N}-{slug}` e `gh pr create --title "fix(<escopo>): ..." --body "... Fixes #<issue> Ref: SPEC-XXX"`.
   - No Spec Hub (Cenários A/B): PR em branch dedicada com a spec atualizada/criada + `capabilities/<id>/capability.yaml`.
   - **Proibido ao agente:** push/commit direto na `main` e criação/envio de tags (`git tag`, `git push --tags`).
 - Encerre transacionalmente no `origin_spoke`:

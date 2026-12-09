@@ -231,3 +231,29 @@ def test_hub_and_sdd_skills_define_complete_github_delivery_contract(
     assert "git push -u origin" in bug_text
     assert "Fixes #<issue>" in bug_text
     assert "git tag" in bug_text
+
+
+def test_all_lifecycle_skills_mandate_language_harness_skills_before_pr(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Skills exigem rodar skills de harness da linguagem antes do PR."""
+    (tmp_path / "manifest.yaml").write_text("repositories: []\n", encoding="utf-8")
+    install_module_harness(project_root=tmp_path)
+    skills_dir = tmp_path / ".claude" / "skills"
+
+    for skill_name in (
+        "hub-orchestration",
+        "sdd-workflow",
+        "federated-sdd",
+        "bug-workflow",
+        "git-governance",
+    ):
+        text = (skills_dir / skill_name / "SKILL.md").read_text(encoding="utf-8")
+        assert "fluent-python" in text
+        assert "python-style" in text
+        assert "go-idioms" in text
+        assert "ts-react" in text
+        assert (
+            "antes de abrir ou fechar" in text.lower()
+            or "antes de fechar" in text.lower()
+        )
