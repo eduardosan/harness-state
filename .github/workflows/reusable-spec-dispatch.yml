@@ -241,17 +241,7 @@ jobs:
             repo_name="${repo_slug##*/}"
             spoke_dir="${FANOUT_WS}/${repo_name}"
             if [ -n "$(git -C "$spoke_dir" status --porcelain specs/)" ]; then
-              SPOKE_BRANCH="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
-              import sys
-              from pathlib import Path
-              from harness_state.spec.lifecycle import extract_yaml_frontmatter
-              spoke = Path(sys.argv[1])
-              spec_id = sys.argv[2]
-              cand = spoke / "specs" / f"{spec_id}.md"
-              if cand.is_file():
-                  fm, _ = extract_yaml_frontmatter(cand.read_text(encoding="utf-8"))
-                  print(str(fm.get("branch") or "").strip())
-              ' "$spoke_dir" "${SPEC_ID:-SPEC}")"
+              SPOKE_BRANCH="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c "import sys; from pathlib import Path; from harness_state.spec.lifecycle import extract_yaml_frontmatter; cand = Path(sys.argv[1]) / 'specs' / f'{sys.argv[2]}.md'; fm = extract_yaml_frontmatter(cand.read_text(encoding='utf-8'))[0] if cand.is_file() else {}; print(str(fm.get('branch') or '').strip())" "$spoke_dir" "${SPEC_ID:-SPEC}")"
               TARGET_BRANCH="${SPOKE_BRANCH:-$BRANCH_NAME}"
               git -C "$spoke_dir" config user.name "agentic-flywheel-bot[bot]"
               git -C "$spoke_dir" config user.email "agentic-flywheel-bot[bot]@users.noreply.github.com"
