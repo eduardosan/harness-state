@@ -141,23 +141,66 @@ def sync_repo_release_tags(repo_dir: Path) -> bool:
     return proc.returncode == 0
 
 
-def get_active_pr_info(
-    repo_dir: Path, branch_name: str
+def extract_matching_pr_entry(
+    item: object,
+    pattern: re.Pattern[str],
 ) -> tuple[int | None, str | None]:
-    """Consulta informações de Pull Request existente para a branch via GitHub CLI.
+    """Extrai `(number, url)` de um item de PR se título ou branch casar `pattern`.
+
+    Args:
+        item: Entrada desserializada retornada por `gh pr list --json`.
+        pattern: Expressão regular compilada para o `spec_id`.
+
+    Returns:
+        Tupla `(pr_number, pr_url)` ou `(None, None)` se não corresponder.
+    """
+    if not isinstance(item, dict):
+        return None, None
+
+    title = str(item.get("title", ""))
+    head_ref = str(item.get("headRefName", ""))
+    if not (pattern.search(title) or pattern.search(head_ref)):
+        return None, None
+
+    raw_num = item.get("number", 0)
+    num = int(raw_num) if isinstance(raw_num, int) and raw_num > 0 else None
+    url = str(item.get("url", "")) or None
+    return (num, url) if num is not None else (None, None)
+
+
+def find_open_pr_for_spec(
+    repo_dir: Path,
+    spec_id: str,
+) -> tuple[int | None, str | None]:
+    """Localiza um Pull Request aberto associado ao identificador da spec.
+
+    Inspeciona os Pull Requests abertos no repositório remoto via GitHub CLI e
+    retorna o primeiro cujo título ou branch de origem contenha `spec_id`
+    respeitando fronteiras alfanuméricas (ex: `SPEC-016` não casa `SPEC-0160`).
 
     Args:
         repo_dir: Diretório raiz do repositório local.
-        branch_name: Nome da branch de trabalho.
+        spec_id: Identificador canônico da especificação (ex: `SPEC-016`).
 
     Returns:
-        Tupla contendo `(pr_number, pr_url)` ou `(None, None)` se não houver PR.
+        Tupla `(pr_number, pr_url)` se encontrado, ou `(None, None)`.
     """
-    if not is_github_repo(repo_dir):
+    cleaned_id = spec_id.strip()
+    if not cleaned_id:
         return None, None
 
     proc = subprocess.run(
-        ["gh", "pr", "view", branch_name, "--json", "number,url"],
+        [
+            "gh",
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--limit",
+            "100",
+            "--json",
+            "number,url,title,headRefName",
+        ],
         cwd=repo_dir,
         capture_output=True,
         text=True,
@@ -167,13 +210,65 @@ def get_active_pr_info(
         return None, None
 
     try:
-        data = json.loads(proc.stdout)
-        if isinstance(data, dict):
-            num = int(data.get("number", 0)) or None
-            url = str(data.get("url", "")) or None
+        items = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None, None
+
+    if not isinstance(items, list):
+        return None, None
+
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9]){re.escape(cleaned_id)}(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+    for item in items:
+        num, url = extract_matching_pr_entry(item, pattern)
+        if num is not None:
             return num, url
-    except (json.JSONDecodeError, ValueError):
-        pass
+
+    return None, None
+
+
+def get_active_pr_info(
+    repo_dir: Path,
+    branch_name: str,
+    spec_id: str | None = None,
+) -> tuple[int | None, str | None]:
+    """Consulta informações de Pull Request aberto para a branch ou spec via GitHub CLI.
+
+    Args:
+        repo_dir: Diretório raiz do repositório local.
+        branch_name: Nome da branch de trabalho.
+        spec_id: Identificador opcional da spec para busca em PRs abertos de
+            outras branches quando `branch_name` não possui PR ativo.
+
+    Returns:
+        Tupla contendo `(pr_number, pr_url)` ou `(None, None)` se não houver PR.
+    """
+    if not is_github_repo(repo_dir):
+        return None, None
+
+    proc = subprocess.run(
+        ["gh", "pr", "view", branch_name, "--json", "number,url,state"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        try:
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict):
+                state = str(data.get("state", "")).upper()
+                num = int(data.get("number", 0)) or None
+                url = str(data.get("url", "")) or None
+                if num is not None and state in ("", "OPEN"):
+                    return num, url
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    if spec_id:
+        return find_open_pr_for_spec(repo_dir, spec_id)
 
     return None, None
 
@@ -373,6 +468,18 @@ def publish_spec_hub_pr(
         return None, None, f"Spec sincronizada localmente em {hub_spec_file}."
 
     branch_name = f"spec/{spec_id.lower()}"
+    existing_num, existing_url = get_active_pr_info(
+        spec_hub_dir,
+        branch_name,
+        spec_id=spec_id,
+    )
+    if existing_num is not None:
+        return (
+            existing_num,
+            existing_url,
+            f"PR central #{existing_num} já aberto no spec-hub: {existing_url}",
+        )
+
     if not ensure_working_branch(spec_hub_dir, branch_name):
         return (
             None,
@@ -414,14 +521,6 @@ def publish_spec_hub_pr(
     if push_proc.returncode != 0:
         err = push_proc.stderr.strip()
         return None, None, f"Falha no push da branch {branch_name} no spec-hub: {err}"
-
-    existing_num, existing_url = get_active_pr_info(spec_hub_dir, branch_name)
-    if existing_num is not None:
-        return (
-            existing_num,
-            existing_url,
-            f"PR central #{existing_num} já aberto no spec-hub: {existing_url}",
-        )
 
     pr_title = f"docs(spec): [{spec_id}] {spec_title or spec_id}".strip()
     pr_body = (
