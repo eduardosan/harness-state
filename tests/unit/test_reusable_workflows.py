@@ -338,6 +338,7 @@ def test_flywheel_operational_reusable_workflows_are_12factor_and_cicd_strict() 
         "reusable-agentic-harness.yml": "harness_state.prepare",
         "reusable-flywheel-learner.yml": "flywheel.learner",
         "reusable-spec-ci.yml": "eval_paths",
+        "reusable-tag-evaluation.yml": "harness_state.judge",
     }
 
     for filename, expected_marker in operational_workflows.items():
@@ -357,4 +358,62 @@ def test_flywheel_operational_reusable_workflows_are_12factor_and_cicd_strict() 
         validator = CICDValidator(repo_root)
         validator.validate_file(wf_path)
         assert validator.violations == [], f"{filename}: {validator.violations}"
+
+
+def test_spec_016_critical_and_important_workflow_safeguards() -> None:
+    """Business Rule: Workflows SPEC-016 garantem --repo no pr comment, gate closure sem mascaramento, checkout do hub, ES_TOKEN e coerção de tipos."""
+    from harness_state.installer import get_catalog_root
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+    flywheel_catalog = get_catalog_root() / "pipeline" / "flywheel"
+
+    # Crítico #3: acknowledge-review passa --repo
+    rel_text = (workflows_dir / "reusable-flywheel-release.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '--repo "${GITHUB_REPOSITORY}"' in rel_text
+
+    # Crítico #2: judge-step permite closure-step rodar na rejeição e gate não mascara falha de contrato
+    gate_text = (workflows_dir / "reusable-cross-repo-gate.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "if: ${{ !cancelled() }}" in gate_text
+    assert "steps.closure-step.outcome" in gate_text
+
+    # Crítico #1: agent job faz checkout do flywheel-hub e valida flock
+    agent_text = (workflows_dir / "reusable-agentic-harness.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "path: flywheel-hub" in agent_text
+    assert "ES_URL:" in agent_text
+    assert "flock" in agent_text.split("Validar dependências do ambiente")[1].split(
+        "Baixar Artefato"
+    )[0]
+
+    # Crítico #4: bug-post-merge e flywheel-learner declaram ES_TOKEN e variáveis de config 12-Factor
+    for wf_name in ("reusable-bug-post-merge.yml", "reusable-flywheel-learner.yml"):
+        txt = (workflows_dir / wf_name).read_text(encoding="utf-8")
+        assert "ES_TOKEN:" in txt, wf_name
+        assert "ES_URL:" in txt, wf_name
+        assert "LLM_INTERNAL_BASE_URL:" in txt, wf_name
+
+    # Importante #1: agentic-harness thin caller coage números/booleanos para string
+    agent_caller = (flywheel_catalog / "agentic-harness.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "format('{0}'," in agent_caller
+
+    # Importante #3: cross-repo-gate e bug-post-merge não mascaram fallback com github.repository_owner
+    for caller_name in ("cross-repo-gate.yml", "bug-post-merge.yml"):
+        caller_txt = (flywheel_catalog / caller_name).read_text(encoding="utf-8")
+        assert "vars.SPEC_HUB_ORG || github.repository_owner" not in caller_txt, (
+            caller_name
+        )
+
+    # Importante #6: dependency-update atualiza pyproject.toml antes de uv lock --upgrade-package
+    dep_text = (workflows_dir / "reusable-dependency-update.yml").read_text(
+        encoding="utf-8"
+    )
+    assert dep_text.index("sed -i") < dep_text.index("uv lock --upgrade-package")
 

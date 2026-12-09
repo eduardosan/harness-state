@@ -88,7 +88,9 @@ jobs:
     name: "Autoavaliação Paralela de Diretrizes (DeepEval)"
     if: inputs.target_repo == ''
     uses: ./.github/workflows/reusable-spec-ci.yml
-    secrets: inherit
+    secrets:
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
   evaluate-tag-release:
     name: "LLM-as-a-Judge da Release (Voto Consolidado Único)"
@@ -110,15 +112,16 @@ jobs:
 
       - name: Sincronizar Dependências com uv
         run: |
-          uv sync || true
-          if ! uv run python -c "import harness_state" >/dev/null 2>&1; then
-            uv pip install "git+https://github.com/eduardosan/harness-state.git" || true
+          set -eo pipefail
+          if [ -f "pyproject.toml" ]; then
+            # Business Rule: Spokes não-Python ou com extras privados opcionais podem falhar uv sync local e recorrer ao runner efêmero `uv run --with harness-state`.
+            uv sync || true
           fi
 
       - name: Determinar Tags e Gerar Diff da Release
         id: release-info
         run: |
-          set -e
+          set -eo pipefail
           CURRENT_TAG="${GITHUB_REF_NAME}"
           if [ -n "${{ inputs.tag }}" ]; then
             CURRENT_TAG="${{ inputs.tag }}"
@@ -126,6 +129,7 @@ jobs:
           echo "tag=${CURRENT_TAG}" >> "$GITHUB_OUTPUT"
           echo "Avaliando a tag/versao candidata: ${CURRENT_TAG}"
 
+          # Business Rule: Repositórios recém-criados ou clones rasos podem retornar erro em git fetch --tags sem impedir diff contra HEAD.
           git fetch --tags --force || true
           mkdir -p release_artifacts
 
@@ -168,21 +172,32 @@ jobs:
           DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
           DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE: "600"
         run: |
+          set -eo pipefail
           FAST_FLAG=""
           if [ "${{ inputs.fast }}" = "true" ]; then
             FAST_FLAG="--fast"
           fi
-          SPEC_ARG=""
+          SPEC_ARG="--language python"
           if [ -f docs/architecture/code-evaluation-flow.md ]; then
             SPEC_ARG="--spec docs/architecture/code-evaluation-flow.md"
           fi
-          uv run python -m harness_state.judge \
-            $FAST_FLAG \
-            $SPEC_ARG \
-            --diffs release_artifacts/release_diff.patch \
-            --spec-id "TAG-${{ steps.release-info.outputs.tag }}" \
-            --out-file release_artifacts/evaluation_report.json \
-            --github-output "$GITHUB_OUTPUT"
+          if uv run python -c "import harness_state" >/dev/null 2>&1; then
+            uv run python -m harness_state.judge \
+              $FAST_FLAG \
+              $SPEC_ARG \
+              --diffs release_artifacts/release_diff.patch \
+              --spec-id "TAG-${{ steps.release-info.outputs.tag }}" \
+              --out-file release_artifacts/evaluation_report.json \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            uv run --no-project --with "harness-state @ git+https://github.com/eduardosan/harness-state.git@main" python -m harness_state.judge \
+              $FAST_FLAG \
+              $SPEC_ARG \
+              --diffs release_artifacts/release_diff.patch \
+              --spec-id "TAG-${{ steps.release-info.outputs.tag }}" \
+              --out-file release_artifacts/evaluation_report.json \
+              --github-output "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload dos Artefatos de Avaliação da Tag
         if: always()
@@ -195,6 +210,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.token || github.token }}
         run: |
+          set -eo pipefail
           STATUS="${{ steps.judge-step.outputs.status }}"
           SCORE="${{ steps.judge-step.outputs.compliance_score }}"
           echo "Veredito da Release: ${STATUS} (Score: ${SCORE}/100)"
@@ -208,10 +224,8 @@ jobs:
               DESC="Tag gate reprovado pelo Harness Judge (score ${SCORE}/100)"
             fi
             echo "Registrando status API no commit ${COMMIT_SHA} de ${{ inputs.target_repo }}..."
-            gh api "repos/${{ inputs.target_repo }}/statuses/${COMMIT_SHA}" \
-              -f state="${STATE}" \
-              -f context="flywheel/tag-gate" \
-              -f description="${DESC}" || echo "Aviso: Falha ao registrar Commit Status via GitHub API"
+            # Business Rule: Registro do Commit Status é informativo para consumidores externos; o veredito bloqueante definitivo é aplicado na checagem de STATUS logo abaixo.
+            gh api "repos/${{ inputs.target_repo }}/statuses/${COMMIT_SHA}" -f state="${STATE}" -f context="flywheel/tag-gate" -f description="${DESC}" || echo "Aviso: Falha ao registrar Commit Status via GitHub API"
           fi
 
           if [[ "${STATUS}" != "APPROVED" ]]; then

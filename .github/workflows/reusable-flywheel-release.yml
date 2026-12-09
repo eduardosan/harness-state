@@ -46,7 +46,7 @@ jobs:
           PR_NUM: ${{ github.event.pull_request.number }}
         run: |
           set -eo pipefail
-          gh pr comment "${PR_NUM}" --body "✅ **Revisão aprovada!** Branch liberada para merge. A tag será cortada do SHA pós-squash na \`main\` (SPEC-006 §3.D2), nunca do head deste PR."
+          gh pr comment "${PR_NUM}" --repo "${GITHUB_REPOSITORY}" --body "✅ **Revisão aprovada!** Branch liberada para merge. A tag será cortada do SHA pós-squash na \`main\` (SPEC-006 §3.D2), nunca do head deste PR."
 
   calculate-next-tag:
     name: "Calcular Próxima Tag SemVer (a partir da main)"
@@ -129,7 +129,11 @@ jobs:
           fi
 
       - name: Construir Pacotes Wheel e Sdist
-        run: uv build
+        run: |
+          set -eo pipefail
+          if [ -f "pyproject.toml" ]; then
+            uv build
+          fi
 
       - name: Criar Tag Git Anotada no SHA da main
         env:

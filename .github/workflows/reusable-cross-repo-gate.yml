@@ -11,7 +11,8 @@ on:
         type: string
       spec_repo:
         description: "Repositório central do Spec Hub (ex: org/project-spec-hub)"
-        required: true
+        required: false
+        default: ""
         type: string
       spec_hub_org:
         description: "Organização/owner para token da GitHub App (vazio deriva de spec_repo)"
@@ -146,6 +147,10 @@ jobs:
           EXPLICIT_ORG: ${{ inputs.spec_hub_org }}
         run: |
           set -eo pipefail
+          if [ -z "$SPEC_REPO" ]; then
+            echo "::error::spec_repo é obrigatório (passe via input ou configure vars.SPEC_HUB_REPO)."
+            exit 1
+          fi
           OWNER="${EXPLICIT_ORG:-${SPEC_REPO%%/*}}"
           echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
 
@@ -196,6 +201,8 @@ jobs:
 
       - name: Executar Avaliação LLM-as-a-Judge com DeepEval
         id: judge-step
+        # Business Rule: Permite que closure-step execute o registro de comentários/labels/estado em PRs mesmo quando o Judge retorna REJECTED (exit 1); o bloqueio final ocorre em 'Validar Conclusão do Gate'.
+        continue-on-error: true
         env:
           DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
           DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE: "3600"
@@ -212,14 +219,16 @@ jobs:
 
       - name: Fechamento Transacional Coordenado
         id: closure-step
+        if: ${{ !cancelled() }}
+        # Business Rule: O outcome do fechamento transacional (incluindo falhas de contrato OpenAPI) é validado no step bloqueante 'Validar Conclusão do Gate' após o envio de telemetria e upload de artefatos.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SPEC_ID: ${{ inputs.spec_id }}
           SPEC_REPO: ${{ inputs.spec_repo }}
         run: |
           set -eo pipefail
-          # Business Rule: O fechamento transacional registra comentários/status nos PRs e o veredito bloqueante definitivo é aplicado no step 'Validar Conclusão do Gate'.
-          uv run python -m harness_state.gate --spec-id "${SPEC_ID}" --judge-result gate_artifacts/evaluation.json --contract-result gate_artifacts/contracts.json --tasks-file gate_artifacts/tasks.txt --hub-repo "${SPEC_REPO}" || true
+          uv run python -m harness_state.gate --spec-id "${SPEC_ID}" --judge-result gate_artifacts/evaluation.json --contract-result gate_artifacts/contracts.json --tasks-file gate_artifacts/tasks.txt --hub-repo "${SPEC_REPO}"
 
       - name: Enviar Telemetria do Gate para o Elasticsearch
         if: always()
@@ -240,12 +249,14 @@ jobs:
           path: gate_artifacts/evaluation.json
 
       - name: Validar Conclusão do Gate
+        if: ${{ !cancelled() }}
         env:
           GATE_STATUS: ${{ steps.judge-step.outputs.status }}
+          CLOSURE_OUTCOME: ${{ steps.closure-step.outcome }}
         run: |
           set -eo pipefail
-          if [[ "${GATE_STATUS}" != "APPROVED" ]]; then
-            echo "Cross-Repo Harness Gate reprovou a conformidade (Status: ${GATE_STATUS})."
+          if [[ "${GATE_STATUS}" != "APPROVED" || "${CLOSURE_OUTCOME}" != "success" ]]; then
+            echo "Cross-Repo Harness Gate reprovou a conformidade (Judge: ${GATE_STATUS:-FAILED}, Closure: ${CLOSURE_OUTCOME})."
             exit 1
           fi
           echo "Cross-Repo Harness Gate aprovado com 100% de conformidade!"

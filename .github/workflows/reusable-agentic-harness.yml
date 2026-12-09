@@ -250,6 +250,7 @@ jobs:
       HARNESS_REDIS_PORT: ${{ inputs.harness_redis_port }}
       ES_INTERNAL_URL: ${{ inputs.es_internal_url }}
       ES_EXTERNAL_URL: ${{ inputs.es_external_url }}
+      ES_URL: ${{ inputs.es_internal_url }}
       ES_INDEX: ${{ inputs.es_index }}
       LLM_INTERNAL_BASE_URL: ${{ inputs.llm_internal_base_url }}
       LLM_EXTERNAL_BASE_URL: ${{ inputs.llm_external_base_url }}
@@ -269,7 +270,7 @@ jobs:
       - name: Validar dependências do ambiente (Runner)
         run: |
           set -eo pipefail
-          for cmd in gh just uv aider; do
+          for cmd in gh just uv aider flock; do
             if ! command -v "$cmd" >/dev/null 2>&1; then
               echo "ERRO: O comando '$cmd' não está instalado ou não está no PATH do Runner."
               exit 1
@@ -280,6 +281,24 @@ jobs:
           just --version
           uv --version
           aider --version
+
+      - name: Checkout do Flywheel Hub (para CLI e Cross-Repo Gate)
+        uses: actions/checkout@v4
+        with:
+          path: flywheel-hub
+
+      - name: Sincronizar Ambiente do Flywheel Hub
+        run: uv sync --frozen --project flywheel-hub
+
+      - name: Gerar Token da GitHub App para o Flywheel Hub
+        id: flywheel-app-token
+        # Business Rule: Token opcional para disparo cross-repo no Flywheel; usa FLYWHEEL_DISPATCH_TOKEN ou app-token como fallback.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
 
       - name: Baixar Artefato do Prompt
         uses: actions/download-artifact@v4
@@ -420,6 +439,7 @@ jobs:
       - name: Submeter Alterações e Abrir Pull Request
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          FLYWHEEL_GH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN || steps.flywheel-app-token.outputs.token || steps.app-token.outputs.token }}
           FLYWHEEL_DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
           TARGET_REPO: ${{ needs.prepare.outputs.target_repo }}
           BASE_BRANCH: ${{ needs.prepare.outputs.base_branch }}
@@ -483,7 +503,7 @@ jobs:
               if [[ -n "$SPEC_ID" && -n "$HUB_REPO" ]]; then
                 echo "Verificando se a spec ${SPEC_ID} está pronta para a avaliação do Cross-Repo Harness Gate..."
                 # Business Rule: Disparo oportunista do Cross-Repo Gate só dispara quando todas as subtarefas estão READY; falha não invalida o PR já aberto.
-                (cd "$ROOT_DIR" && uv run python -m harness_state.gate trigger-if-ready --spec-id "${SPEC_ID}" --hub-repo "${HUB_REPO}" --flywheel-repo "${FLYWHEEL_REPO_TARGET}") || true
+                (cd "$ROOT_DIR/flywheel-hub" && GH_TOKEN="$FLYWHEEL_GH_TOKEN" uv run --frozen python -m harness_state.gate trigger-if-ready --spec-id "${SPEC_ID}" --hub-repo "${HUB_REPO}" --flywheel-repo "${FLYWHEEL_REPO_TARGET}") || true
               fi
             else
               echo "Falha crítica durante a execução do agente (exit code $EXIT_CODE)."
@@ -522,4 +542,4 @@ jobs:
         run: |
           set -eo pipefail
           echo "Sanitizando workspace do runner persistente..."
-          rm -rf target-repo runner_task task_artifacts issue.json
+          rm -rf target-repo flywheel-hub runner_task task_artifacts issue.json

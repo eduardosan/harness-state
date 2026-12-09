@@ -28,6 +28,16 @@ on:
         required: false
         default: ""
         type: string
+      spec_hub_repo:
+        description: "Repositório do Spec Hub (12-Factor config)"
+        required: false
+        default: ""
+        type: string
+      flywheel_repo:
+        description: "Repositório do Flywheel chamador (12-Factor config)"
+        required: false
+        default: ""
+        type: string
       runs_on:
         description: "Runner de execução (ex: self-hosted)"
         required: false
@@ -53,6 +63,21 @@ on:
         required: false
         default: "harness-bug-telemetry"
         type: string
+      llm_internal_base_url:
+        description: "Base URL interna do provedor LLM (12-Factor config)"
+        required: false
+        default: ""
+        type: string
+      llm_default_model:
+        description: "Modelo LLM padrão (12-Factor config)"
+        required: false
+        default: ""
+        type: string
+      llm_judge_model:
+        description: "Modelo LLM do Judge (12-Factor config)"
+        required: false
+        default: ""
+        type: string
       langfuse_host:
         description: "Endpoint do Langfuse"
         required: false
@@ -65,6 +90,9 @@ on:
       BOT_PRIVATE_KEY:
         description: "Chave privada da GitHub App do ecossistema"
         required: true
+      ES_TOKEN:
+        description: "Token opcional de autenticação do Elasticsearch"
+        required: false
       LANGFUSE_PUBLIC_KEY:
         description: "Chave pública do Langfuse"
         required: false
@@ -84,7 +112,15 @@ jobs:
       HARNESS_REDIS_HOST: ${{ inputs.harness_redis_host }}
       HARNESS_REDIS_PORT: ${{ inputs.harness_redis_port }}
       ES_INTERNAL_URL: ${{ inputs.es_internal_url }}
+      ES_URL: ${{ inputs.es_internal_url }}
       ES_INDEX: ${{ inputs.es_index }}
+      ES_TOKEN: ${{ secrets.ES_TOKEN }}
+      LLM_INTERNAL_BASE_URL: ${{ inputs.llm_internal_base_url }}
+      LLM_DEFAULT_MODEL: ${{ inputs.llm_default_model }}
+      LLM_JUDGE_MODEL: ${{ inputs.llm_judge_model }}
+      SPEC_HUB_ORG: ${{ inputs.spec_hub_org || github.repository_owner }}
+      SPEC_HUB_REPO: ${{ inputs.spec_hub_repo }}
+      FLYWHEEL_REPO: ${{ inputs.flywheel_repo || github.repository }}
       LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
       LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
       LANGFUSE_HOST: ${{ inputs.langfuse_host }}

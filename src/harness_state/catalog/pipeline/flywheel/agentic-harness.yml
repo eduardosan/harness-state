@@ -49,11 +49,11 @@ jobs:
     uses: eduardosan/harness-state/.github/workflows/reusable-agentic-harness.yml@__HARNESS_REF__
     with:
       target_repo: ${{ github.event.client_payload.repo || inputs.target_repo }}
-      issue_number: ${{ github.event.client_payload.issue_number || inputs.issue_number }}
+      issue_number: ${{ format('{0}', github.event.client_payload.issue_number || inputs.issue_number) }}
       spec_id: ${{ github.event.client_payload.spec_id || inputs.spec_id || '' }}
       task_id: ${{ github.event.client_payload.task_id || inputs.task_id || '' }}
-      origin_run_id: ${{ github.event.client_payload.origin_run_id || inputs.origin_run_id || '' }}
-      has_vendor: ${{ github.event.client_payload.has_vendor || inputs.has_vendor || 'false' }}
+      origin_run_id: ${{ format('{0}', github.event.client_payload.origin_run_id || inputs.origin_run_id || '') }}
+      has_vendor: ${{ format('{0}', github.event.client_payload.has_vendor || inputs.has_vendor || 'false') }}
       origin: ${{ github.event.client_payload.origin || '' }}
       spec_hub_repo: ${{ vars.SPEC_HUB_REPO }}
       spec_hub_org: ${{ vars.SPEC_HUB_ORG || github.repository_owner }}

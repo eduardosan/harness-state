@@ -23,10 +23,20 @@ jobs:
     name: "Síntese de Regras de Telemetria (Elasticsearch)"
     uses: eduardosan/harness-state/.github/workflows/reusable-flywheel-learner.yml@__HARNESS_REF__
     with:
-      days: ${{ inputs.days || '7' }}
+      days: ${{ format('{0}', inputs.days || '7') }}
       es_url: ${{ vars.ES_INTERNAL_URL }}
+      es_index: ${{ vars.ES_INDEX }}
+      harness_redis_host: ${{ vars.HARNESS_REDIS_HOST }}
+      harness_redis_port: ${{ vars.HARNESS_REDIS_PORT || '6379' }}
+      llm_internal_base_url: ${{ vars.LLM_INTERNAL_BASE_URL || vars.OPENAI_BASE_URL }}
+      llm_default_model: ${{ vars.LLM_DEFAULT_MODEL }}
+      llm_judge_model: ${{ vars.LLM_JUDGE_MODEL }}
+      spec_hub_org: ${{ vars.SPEC_HUB_ORG }}
+      spec_hub_repo: ${{ vars.SPEC_HUB_REPO }}
+      flywheel_repo: ${{ vars.FLYWHEEL_REPO || github.repository }}
       target_guide: ".harness/guides/architecture.md"
       runs_on: self-hosted
     secrets:
       BOT_APP_ID: ${{ secrets.BOT_APP_ID }}
       BOT_PRIVATE_KEY: ${{ secrets.BOT_PRIVATE_KEY }}
+      ES_TOKEN: ${{ secrets.ES_TOKEN }}

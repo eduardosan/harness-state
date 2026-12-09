@@ -84,8 +84,8 @@ jobs:
             echo "Dependência ${PACKAGE_NAME} ainda não declarada — nada a bumpar."
             exit 0
           fi
-          uv lock --upgrade-package "$PACKAGE_NAME"
           sed -i "s/\(${PACKAGE_NAME}[>~=]*\)[0-9][0-9.]*/\1${NEW_VERSION}/" pyproject.toml
+          uv lock --upgrade-package "$PACKAGE_NAME"
           grep "$PACKAGE_NAME" pyproject.toml
 
       - name: Abrir PR do bump (aguardando revisão do operador)

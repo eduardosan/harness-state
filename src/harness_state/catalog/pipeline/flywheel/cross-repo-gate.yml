@@ -31,7 +31,7 @@ jobs:
     with:
       spec_id: ${{ github.event.client_payload.spec_id || inputs.spec_id }}
       spec_repo: ${{ github.event.client_payload.spec_repo || inputs.spec_repo || vars.SPEC_HUB_REPO }}
-      spec_hub_org: ${{ vars.SPEC_HUB_ORG || github.repository_owner }}
+      spec_hub_org: ${{ vars.SPEC_HUB_ORG }}
       runs_on: self-hosted
       harness_redis_host: ${{ vars.HARNESS_REDIS_HOST }}
       harness_redis_port: ${{ vars.HARNESS_REDIS_PORT || '6379' }}
