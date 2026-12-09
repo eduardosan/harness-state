@@ -1,24 +1,28 @@
 ---
 name: sdd-workflow
 description: >
-  Fluxo de Spec-Driven Development (SDD) Federado e Orquestrador Semi-Automatizado (`harness spec`).
-  Use esta skill sempre que for criar, refinar ou atualizar uma especificação na pasta `specs/`
-  do Spec Hub ou do spoke, planejar ondas de execução ou avançar a esteira local/remota.
+  Fluxo de Spec-Driven Development (SDD) Federado e as 6 atividades canônicas simétricas
+  (`init`, `plan`, `resume`, `verify`, `gate`, `sync-hub`) via CLI `harness spec`.
+  Use esta skill sempre que for criar, refinar ou atualizar uma especificação no Spec Hub
+  ou spoke, planejar ondas topológicas ou avançar a esteira local/cloud.
 ---
 
 # Spec-Driven Development (SDD) Federado (`harness spec`)
 
+Alinhado a `docs/architecture/federated-sdd-platform.md`:
+
 1. **SSOT da Spec Mestre no Spec Hub (`<project>-spec-hub/specs/SPEC-XXX-<slug>.md`):**
-   - Toda especificação mestre transversal nasce e é mantida em `<project>-spec-hub/specs/SPEC-XXX-<slug>.md`, seguindo `specs/SPEC-TEMPLATE.md`.
-   - Cada repositório spoke recebe exclusivamente sua sub-spec cirúrgica em `<spoke>/specs/<spec_id>.md` gerada via `harness spec fanout`.
-   - Ajustes locais na sub-spec do spoke devem ser reconciliados de volta ao Spec Hub via `harness spec sync-hub`.
-2. **Frontmatter Obrigatório da Spec:**
-   - Declare sempre `spec_id`, `title`, `product`, `capability`, `scope` (`platform` ou `product-specific`), `origin_module`, `target_repositories` (com `wave: 1` para SDKs/libs e `wave: 2` para aplicações/agentes) e, quando houver agentes/LLMs, `prompts:` + seção `§3.5` (Langfuse SSOT).
-3. **Execução Sempre com Superpowers + CLI `harness`:**
-   - Invoque `superpowers:using-superpowers` e `superpowers:brainstorming` antes de escrever ou refinar a spec.
-   - Utilize o motor da CLI em vez de passos manuais soltos:
-     - `harness init --with-superpowers`: Instala/atualiza skills do Hub/linguagem, Superpowers e pipeline (`justfile` + `.harness/sensors/`).
-     - `harness spec plan specs/SPEC-XXX-<slug>.md`: Planeja ondas, gera fan-out e registra no State Tracker.
-     - `harness spec refine SPEC-XXX --prompt "<ajustes>"`: Refina a especificação preservando tarefas concluídas.
-     - `harness spec approve SPEC-XXX` e `harness spec run SPEC-XXX`: Aprova Gate 2 e executa ondas com TDD e `just verify`.
-     - `harness spec finish SPEC-XXX`: Encerra Gate 5 e promove prompts para `production` no Langfuse SSOT.
+   - Toda especificação mestre transversal nasce e é aprovada em `<project>-spec-hub/specs/SPEC-XXX-<slug>.md`, seguindo `specs/SPEC-TEMPLATE.md` e correlacionando `products/*.yaml`, `capabilities/*/capability.yaml` e `manifest.yaml`.
+   - Cada spoke recebe sua sub-spec cirúrgica em `<spoke>/specs/<spec_id>.md` via `harness spec fanout` (filtrando apenas as subseções H3 de Escopo e Contratos pertinentes àquele repositório).
+   - Qualquer evolução local na sub-spec do spoke é reconciliada de volta no Hub via `harness spec sync-hub` sem corromper os demais spokes.
+2. **Anatomia e Frontmatter Obrigatório da Spec:**
+   - Frontmatter: `spec_id`, `title`, `product`, `capability`, `scope` (`platform` | `product-specific`), `bounded_context`, `origin_module`, `target_repositories` (`repo`, `wave: 1` para SDKs/libs e `wave: 2` para consumidores/agentes, `role`), `prompts` (quando houver IA/LLM — Langfuse SSOT `§3.5`) e `status`.
+   - Seções com subseções H3 por repositório em Escopo e Contratos, critérios Gherkin (`Dado / Quando / Então`) e Rollout SemVer.
+3. **6 Atividades Canônicas Simétricas (Local-First vs. Cloud) com Superpowers:**
+   - Invoque `superpowers:using-superpowers` e `superpowers:brainstorming` antes de redigir ou refinar a spec.
+   - `1. init`: `harness init --with-superpowers` (Tipo 1 Skills + Tipo 2 Pipeline `justfile`/sensores).
+   - `2. plan`: `harness spec plan specs/SPEC-XXX-<slug>.md --mode local|remote` (ondas topológicas + fan-out cirúrgico + Redis).
+   - `3. resume`: `harness spec refine SPEC-XXX --prompt "<ajustes>"` / `harness spec approve SPEC-XXX` (Gate 2) / `harness spec run SPEC-XXX` (Wave 1 ➔ release ➔ Wave 2, TDD `Business Rule:`).
+   - `4. verify`: `just verify` + PR + `harness update SPEC-XXX <task> READY --pr <N>`.
+   - `5. gate`: Cross-Repo Harness Gate (contratos + LLM-as-a-Judge **Score >= 90/100**; isenção para diffs puramente `.md`) + **Gate 3** (Code Review).
+   - `6. sync-hub`: `harness spec sync-hub` + `harness spec finish SPEC-XXX` (Gate 5: promoção atômica de prompts no Langfuse para `production` e atualização de `runtime_contracts`/`implemented_specs`).

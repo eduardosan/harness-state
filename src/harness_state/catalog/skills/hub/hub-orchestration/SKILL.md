@@ -2,57 +2,78 @@
 name: hub-orchestration
 description: >
   Skill canônica de operação no Spec Hub (incluindo Slack Bot e agentes de arquitetura).
-  Define como refinar specs e bugs, governar prompts de IA (Langfuse SSOT) e executar
-  os comandos da CLI `harness` sempre guiado pelo Superpowers.
+  Alinhada a `federated-sdd-platform.md` e `bug-lifecycle-sdd-flow.md`: governa a hierarquia DDD
+  (products/, capabilities/, specs/), refinamento semântico de specs e bugs, governança de prompts
+  (Langfuse SSOT) e execução dos comandos `harness` sempre com Superpowers.
 ---
 
 # Orquestração no Spec Hub (`harness` CLI + Superpowers)
 
-Esta skill orienta qualquer agente (inclusive o **Slack Bot**) que opera no repositório **Spec Hub** (`<project>-spec-hub`) para planejar, refinar e despachar especificações, defeitos e prompts do ecossistema.
+Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spec Hub** (`<project>-spec-hub`) — a Fonte Única da Verdade (SSOT) do ecossistema federado.
 
-## 1. Regras Base de Operação no Hub
+## 1. Disciplina Base do Hub (Superpowers + Sync + DDD)
 
 1. **Sempre com Superpowers:**
-   - Invoque `using-superpowers` em toda sessão.
-   - Para concepção e refinamento de **specs**, siga `brainstorming` + `writing-plans` + `federated-sdd`.
-   - Para triagem e refinamento de **bugs**, siga `systematic-debugging` + `test-driven-development` + `bug-workflow`.
-   - Antes de declarar qualquer etapa concluída, aplique `verification-before-completion`.
+   - Invoque `using-superpowers` no início de toda sessão.
+   - **Features/Specs (Top-Down):** `brainstorming` ➔ `writing-plans` ➔ `federated-sdd` ➔ `sdd-workflow`.
+   - **Bugs/Anomalias (Bottom-Up):** `systematic-debugging` ➔ `test-driven-development` ➔ `bug-workflow`.
+   - **Antes de concluir qualquer etapa:** `verification-before-completion`.
 2. **Sincronização Prévia em `main`:**
-   - Antes de iniciar qualquer nova spec ou bug, atualize o Spec Hub e todos os pacotes locais para a última versão da branch `main` (`git checkout main && git pull --ff-only origin main`).
-3. **Contexto do Projeto Ativo:**
-   - Consulte sempre `AGENTS.md`, `manifest.yaml`, `specs/SPEC-TEMPLATE.md`, `specs/prompts/rca_guidelines.md` (quando existir) e as specs já existentes em `specs/` antes de propor IDs ou decisões arquiteturais.
+   - Antes de iniciar qualquer nova spec ou bug, garanta `git checkout main && git pull --ff-only origin main` no Spec Hub e em todos os repositórios/pacotes locais listados no `manifest.yaml`.
+3. **Hierarquia DDD em 4 Camadas do Hub:**
+   - `products/<product-id>.yaml` (Core Domains de Clientes)
+   - `capabilities/<capability-id>/capability.yaml` (`scope`, `supported_products`, `ubiquitous_language`, `context_map`, `runtime_contracts`, `implemented_specs`)
+   - `specs/SPEC-XXX-<slug>.md` (Spec Mestre — SSOT)
+   - `<spoke>/specs/<spec_id>.md` (Sub-spec cirúrgica gerada por `harness spec fanout` com filtragem H3)
+   - Leia sempre `AGENTS.md`, `manifest.yaml`, `specs/SPEC-TEMPLATE.md`, `specs/prompts/rca_guidelines.md` e `specs/SPEC-*.md` antes de decidir IDs ou arquitetura.
 
-## 2. Fluxo de Spec e Prompts via CLI (`harness spec`)
+## 2. Fluxo de Spec e Prompts via CLI (`harness spec` — Top-Down)
 
 1. **Concepção e Refinamento Semântico:**
-   - Alinhe requisitos, decisões de design, contratos de interface, ondas (`wave: 1` libs/SDKs, `wave: 2` serviços/agentes) e critérios Gherkin antes de disparar execução.
-   - Estruture toda Spec Mestre em `specs/SPEC-XXX-<slug>.md` obedecendo integralmente ao formato de `specs/SPEC-TEMPLATE.md`.
-   - Ao refinar uma spec, **reescreva e consolide** as seções afetadas diretamente no Markdown (nunca apenas anexe notas soltas deixando perguntas antigas ou contradições intactas).
-2. **Governança Obrigatória de Prompts (SPEC-PROMPT-01 / Langfuse SSOT):**
-   - Sempre que a spec envolver agentes de IA ou alterações em prompts/instruções de LLM, declare formalmente os prompts no frontmatter (`prompts:`) e na seção `§3.5`.
-   - Durante a execução da onda (`harness spec run`), salve o prompt localmente e como `draft` no Langfuse; ao encerrar (`harness spec finish` / Gate 5), promova atomicamente para `production`.
-3. **Execução pela CLI do Harness:**
+   - Estruture toda Spec Mestre em `specs/SPEC-XXX-<slug>.md` obedecendo `specs/SPEC-TEMPLATE.md`:
+     - Frontmatter obrigatório: `spec_id`, `title`, `product`, `capability`, `scope` (`platform` | `product-specific`), `bounded_context`, `origin_module`, `target_repositories` (`repo`, `wave: 1|2`, `role`), `prompts` (quando envolver IA/LLM) e `status`.
+     - Estruture `## 2. Escopo e Repositórios Afetados` e `## 3. Contratos de Interface` com **subseções H3 por repositório** para permitir o fan-out cirúrgico e o sync-back sem corromper outros spokes.
+     - Inclua `§3.1` (Viabilidade Técnica / Spike Wave 0 quando experimental), `§3.5` (Governança de Prompts), `## 4. Critérios de Aceitação (Gherkin)` (`Dado / Quando / Então`) e `## 5. Plano de Rollout e Compatibilidade SemVer`.
+   - Ao refinar uma spec, **reescreva e consolide** as seções afetadas diretamente no Markdown (nunca apenas anexe notas brutas no rodapé deixando decisões anteriores em conflito).
+2. **Os 4 Gates Humanos Obrigatórios + Gate 5 (Simétricos Local & Cloud):**
+   - **Gate 1:** Criação de novo repositório (`[y/N]` ou Environment Approval).
+   - **Gate 2:** Aprovação da Spec (`harness spec approve` ou PR Merge no Hub).
+   - **Gate 3:** Code Review e Merge do PR em cada spoke (Cross-Repo Gate **Score >= 90/100**, proibido merge direto na `main`).
+   - **Gate 4:** Retomada humana quando sensores (`just verify`) quebrarem.
+   - **Gate 5:** Fechamento transacional (`harness spec finish`) com promoção atômica de prompts para `production` no Langfuse e sincronização de `runtime_contracts`/`implemented_specs`.
+3. **Execução pela CLI (`6 Atividades Canônicas: init ➔ plan ➔ resume ➔ verify ➔ gate ➔ sync-hub`):**
    ```bash
-   # Planejamento e fan-out topológico
-   harness spec plan specs/SPEC-XXX-<slug>.md --dir specs --manifest manifest.yaml --ci
-   # Refinamento via CLI
+   harness init --path <hub_ou_spoke> --with-superpowers
+   harness spec plan specs/SPEC-XXX-<slug>.md --dir specs --manifest manifest.yaml --mode local|remote --ci
    harness spec refine SPEC-XXX --prompt "<ajustes>" --manifest manifest.yaml --ci
-   # Aprovação (Gate 2), execução autônoma e fechamento (Gate 5)
    harness spec approve SPEC-XXX
    harness spec run SPEC-XXX --agent pydantic-coder
+   harness spec sync-hub
    harness spec finish SPEC-XXX
+   harness map-all --spec-hub-dir .
+   harness audit --spec-hub-dir . --mask-sensitive-data
    ```
 
-## 3. Fluxo de Bug via CLI (`harness bug`)
+## 3. Fluxo de Bug via CLI (`harness bug` — Bottom-Up)
 
-1. **Triagem e Refinamento (`bug-workflow` + `systematic-debugging`):**
-   - Colete evidências/logs (`harness bug logs`), identifique spoke e capacidade DDD, exija RCA (Ishikawa + 5 Porquês) e contrato de teste fail-first (`Business Rule:`).
-   - Se o bug afetar prompts de IA, declare os prompts impactados (`--prompts`) para governança no Langfuse.
-2. **Execução pela CLI do Harness:**
+1. **Bug Intake & Triagem Cross-Repo (`bug-workflow` + `systematic-debugging`):**
+   - Bug gera **Issue (SSOT)** — **não** cria nova spec antes da RCA.
+   - Consulte logs diretamente via WIF (`roles/logging.viewer`, `< 500ms`) em loop iterativo (`harness bug logs --since/--start/--end/--filter`) e selecione apenas a evidência curada (`--cloud-log`).
+   - Se o spoke for incerto, abra Issue de Triagem no Hub (`bug:triage-needed`) e resolva via `capabilities/` + `manifest.yaml`.
+   - Após RCA (Ishikawa + 5 Porquês), classifique a reconciliação com specs: **Cenário A** (alterar spec + Gate 2), **Cenário B** (nova spec + Gate 2) ou **Cenário C** (spec vigente preservada).
+2. **Execução pela CLI:**
    ```bash
-   harness bug plan --prompt "<sintomas e contexto>"
+   harness bug logs --container <c> --since 2h --severity ERROR --out /tmp/curated_log.json
+   harness bug plan --prompt "<sintomas>" --cloud-log /tmp/curated_log.json [--prompts <nome>]
    harness bug ready <ISSUE-ID>
+   harness bug verify-repro tests/unit/test_<bug>.py
    harness bug run <ISSUE-ID> --agent pydantic-coder
    harness bug rca <ISSUE-ID>
    harness bug finish <ISSUE-ID>
    ```
+
+## 4. Governança de Prompts no Langfuse (SSOT — SPEC-PROMPT-01)
+
+- **Download prévio:** Baixar a versão vigente do Langfuse no início de `harness spec run` / `harness bug run`.
+- **Rascunho (`draft`):** Salvar novas versões como `draft` no Langfuse e sincronizar o arquivo local de fallback (`prompts.py`) durante a onda.
+- **Promoção Atômica (`production`):** Promover todos os prompts vinculados atomicamente para `production` somente no fechamento transacional (`harness spec finish` / `harness bug finish`) após Cross-Repo Gate aprovado (**Score >= 90/100**).

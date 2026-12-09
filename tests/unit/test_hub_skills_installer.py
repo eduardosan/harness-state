@@ -42,6 +42,11 @@ def test_install_module_harness_on_spec_hub_installs_hub_and_bug_skills(
     assert "harness spec" in hub_text
     assert "harness bug" in hub_text
     assert "prompts" in hub_text.lower()
+    assert "products/" in hub_text
+    assert "capabilities/" in hub_text
+    assert "H3" in hub_text
+    assert "Score >= 90" in hub_text
+    assert "Gate 1" in hub_text and "Gate 4" in hub_text
 
     bug_skill = skills_dir / "bug-workflow" / "SKILL.md"
     assert bug_skill.is_file()
@@ -52,6 +57,12 @@ def test_install_module_harness_on_spec_hub_installs_hub_and_bug_skills(
     assert "harness bug run" in bug_text
     assert "harness bug finish" in bug_text
     assert "rca_guidelines.md" in bug_text
+    assert "roles/logging.viewer" in bug_text
+    assert "bug:ready" in bug_text
+    assert "Cenário A" in bug_text
+    assert "Cenário B" in bug_text
+    assert "Cenário C" in bug_text
+    assert "agent/bug-issue-" in bug_text
 
     sdd_skill = skills_dir / "sdd-workflow" / "SKILL.md"
     assert sdd_skill.is_file()

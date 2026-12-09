@@ -9,17 +9,18 @@ description: >
 
 # Federated Spec-Driven Development (SDD) com Superpowers
 
-Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers** e a **Plataforma Federada SDD** (`agentic-flywheel`).
+Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers** e a **Plataforma Federada SDD** (`harness-state` + `agentic-flywheel`), conforme `docs/architecture/federated-sdd-platform.md` e `docs/architecture/bug-lifecycle-sdd-flow.md`.
 
 ## 1. Princípios Inegociáveis
 
 1. **Superpowers Obrigatório:** Toda interação de planejamento, refinamento de spec/bug ou implementação inicia consultando `using-superpowers`.
-2. **Intenção Antes de Implementação:** Jamais altere código-fonte sem uma especificação formal aprovada (Gate 2) ou plano de bug aprovado (Gate 0).
-3. **Spec Mestre no Spec-Hub (SSOT):** A especificação mestre transversal SEMPRE nasce e é mantida em `<project>-spec-hub/specs/SPEC-XXX.md`.
-4. **Sub-specs Cirúrgicas nos Spokes:** Cada repositório spoke recebe exclusivamente a sua fatia de escopo, contratos H3 e critérios Gherkin em `<spoke>/specs/<spec_id>.md` via fan-out granular.
-5. **Sincronização Reversa (Sync-Back):** Refinamentos ou alterações de regras realizados na sub-spec local do spoke devem ser reconciliados de volta na spec mestre do hub (`harness spec sync-hub`).
-6. **Governança de Prompts (Langfuse SSOT):** Specs e bugs envolvendo agentes de IA ou instruções LLM devem mapear `prompts:` no frontmatter e `§3.5`, salvando `draft` na execução e promovendo para `production` no fechamento (`harness spec finish` / `harness bug finish`).
-7. **Sensores Determinísticos:** Nenhuma branch é considerada pronta sem aprovação total no `just verify`.
+2. **Intenção Antes de Implementação:** Jamais altere código-fonte sem uma especificação formal aprovada (Gate 2) ou plano de bug aprovado (Gate 0 + `bug:ready`).
+3. **Spec Mestre no Spec-Hub (SSOT):** A especificação mestre transversal SEMPRE nasce e é mantida em `<project>-spec-hub/specs/SPEC-XXX.md`, ancorada na hierarquia DDD (`products/*.yaml` ➔ `capabilities/*/capability.yaml` ➔ `manifest.yaml`).
+4. **Sub-specs Cirúrgicas nos Spokes:** Cada repositório spoke recebe exclusivamente a sua fatia de escopo, contratos H3 e critérios Gherkin em `<spoke>/specs/<spec_id>.md` via fan-out granular (`parent_spec`, `task_id`, `wave`).
+5. **Sincronização Reversa (Sync-Back):** Refinamentos ou alterações de regras realizados na sub-spec local do spoke devem ser reconciliados de volta na spec mestre do hub (`harness spec sync-hub`) sem sobrescrever outros repositórios.
+6. **Governança de Prompts (Langfuse SSOT):** Specs e bugs envolvendo agentes de IA ou instruções LLM devem mapear `prompts:` no frontmatter e `§3.5`, baixar a versão vigente do Langfuse no início da onda, salvar `draft` com fallback local atualizado e promover atomicamente para `production` no fechamento (`harness spec finish` / `harness bug finish`).
+7. **Simetria Local/Cloud e 4 Gates Humanos:** Gate 1 (novo repo), Gate 2 (aprovação de spec), Gate 3 (review/merge de PR após Cross-Repo Gate **Score >= 90/100**), Gate 4 (retomada humana em quebra de `just verify`), além de Gate 0 (BugPlan) e Gate 5 (fechamento transacional).
+8. **Sensores Determinísticos:** Nenhuma branch é considerada pronta sem aprovação total no `just verify`.
 
 ## 2. Mapeamento do Fluxo Superpowers ➔ Federated SDD
 
@@ -27,9 +28,10 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 - Quando o usuário expressar uma nova necessidade ("Quero criar X", "Precisamos integrar Y"):
   - Invoque a metodologia de `brainstorming` para fazer perguntas socráticas e delimitar a intenção.
   - Ao convergir o design, **estruture o resultado diretamente como uma Spec Mestre** em `<project>-spec-hub/specs/SPEC-XXX.md`.
-  - Garanta os metadados no frontmatter: `spec_id`, `product`, `capability`, `scope`, `target_repositories` (com ordenação de ondas `wave: 1` para SDKs/libs e `wave: 2` para agentes/consumidores) e `prompts:` quando aplicável.
+  - Garanta os metadados no frontmatter: `spec_id`, `product`, `capability`, `scope`, `bounded_context`, `origin_module`, `target_repositories` (com ordenação de ondas `wave: 1` para SDKs/libs e `wave: 2` para agentes/consumidores) e `prompts:` quando aplicável.
+  - Organize `## 2. Escopo` e `## 3. Contratos` com **subseções H3 por repositório** para o fan-out cirúrgico.
   - Para refinar uma spec existente preservando tarefas concluídas, reescreva as seções diretamente ou execute `harness spec refine SPEC-XXX --prompt "<ajustes>"`.
-  - Obtenha a aprovação formal do usuário antes de planejar a execução.
+  - Obtenha a aprovação formal do usuário (Gate 2) antes de planejar a execução.
   - **Override de caminho (SSOT):** onde `brainstorming` indicaria gravar o
     design doc em `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`, grave
     a spec no SSOT federado: `<project>-spec-hub/specs/SPEC-XXX.md` (mestre) ou
@@ -44,10 +46,10 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
   harness spec plan specs/SPEC-XXX.md
   ```
 - O comando executa o **fan-out cirúrgico** (`harness spec fanout`), que distribui as sub-specs isoladas para a pasta `specs/` de cada spoke afetado no workspace.
-- Registra as tarefas e dependências causais no State Tracker Redis.
+- Registra as tarefas, ondas (`wave: 1` antes de `wave: 2`) e dependências causais no State Tracker Redis.
 
 ### C. Fase de Execução e TDD (`superpowers:test-driven-development`)
-- Entre no repositório da onda desbloqueada ativa (`wave: 1` primeiro).
+- Entre no repositório da onda desbloqueada ativa (`wave: 1` primeiro; `wave: 2` só após release da `wave: 1`).
 - Crie a branch de trabalho a partir da sub-spec (`git checkout -b feat/spec-xxx-...`).
 - Se precisar ajustar ou detalhar um contrato durante o desenvolvimento:
   ```bash
@@ -59,14 +61,14 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
   - Implemente o código mínimo sem funções aninhadas, sem `try...except` aninhados e seguindo PEP 8 / `isort`.
 
 ### D. Fase de Diagnóstico, Bugs e Verificação (`superpowers:systematic-debugging` + `bug-workflow`)
-- Para defeitos e regressões, siga integralmente a skill `bug-workflow` (`harness bug plan`, `harness bug ready`, `harness bug run`, `harness bug rca`, `harness bug finish`) com RCA obrigatória.
+- Para defeitos e regressões (fluxo Bottom-Up: Issue como SSOT, triagem cross-repo, logs WIF `roles/logging.viewer`, `bug:ready`, RCA Ishikawa + 5 Porquês e reconciliação Cenários A/B/C), siga integralmente a skill `bug-workflow` (`harness bug logs/plan/ready/verify-repro/run/rca/finish`).
 - Valide o pacote com a esteira canônica de sensores determinísticos:
   ```bash
   just verify
   ```
 - Se qualquer sensor falhar (`ruff`, `pyright`, `import-linter`, `pytest`), utilize o feedback prescritivo de `.harness/sensors/format_feedback.sh` para investigar a causa raiz sistematicamente antes de tentar correções pontuais.
 
-### E. Fase de Entrega e Gate Transacional (`superpowers:requesting-code-review`)
+### E. Fase de Entrega, Gate Transacional e Sync-Hub (`superpowers:requesting-code-review`)
 - Com o `just verify` 100% verde, envie a branch e abra o Pull Request (é OBRIGATÓRIO incluir `Closes #<issue>` no corpo do PR para encerramento automático da issue no merge):
   ```bash
   git push -u origin feat/spec-xxx-...
@@ -76,4 +78,4 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
   ```bash
   harness update SPEC-XXX task-1 READY --pr <URL_DO_PR>
   ```
-- O fechamento e merge transacional ocorrem após a validação de 100% no **Cross-Repo Harness Gate** (`flywheel gate`) e `harness spec finish SPEC-XXX`.
+- O fechamento e merge transacional ocorrem após aprovação (**Score >= 90/100**) no **Cross-Repo Harness Gate** (`flywheel gate` / `harness gate`) e `harness spec finish SPEC-XXX` (promovendo prompts no Langfuse e sincronizando `runtime_contracts`/`implemented_specs` no Hub).

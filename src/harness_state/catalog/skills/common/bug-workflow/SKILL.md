@@ -1,51 +1,71 @@
 ---
 name: bug-workflow
 description: >
-  Fluxo oficial de refinamento, triagem, diagnóstico RCA e resolução de defeitos
-  via `harness bug` integrado ao Superpowers (`systematic-debugging` e `test-driven-development`).
-  Use esta skill sempre que um bug, erro de produção, regressão ou falha de teste for reportado.
+  Fluxo canônico de Spec-Driven Bugfix Lifecycle (Bottom-Up): Bug Intake via prompt,
+  triagem cross-repo no Spec Hub, investigação iterativa de logs via WIF (roles/logging.viewer),
+  gatilho de status (bug:ready), TDD fail-first, RCA obrigatória (Ishikawa + 5 Porquês),
+  reconciliação com specs (Cenários A/B/C), ondas multi-repo e fechamento transacional via `harness bug`.
+  Use sempre integrado ao Superpowers (`using-superpowers`, `systematic-debugging`, `test-driven-development`).
 ---
 
-# Spec-Driven Bugfix Workflow (`harness bug`) com Superpowers
+# Spec-Driven Bugfix Lifecycle (`harness bug`) com Superpowers
 
-Esta skill governa o ciclo completo de refinamento e correção de defeitos no ecossistema federado (`agentic-flywheel` + `harness-state`), sempre operando em conjunto com o **Superpowers**.
+Ancorado em `docs/architecture/bug-lifecycle-sdd-flow.md` e `docs/architecture/federated-sdd-platform.md`, o ciclo de bugs é **Bottom-Up** e trata a **Issue como SSOT do defeito** (um bug **não** cria uma nova spec imediatamente — a reconciliação com specs ocorre após a RCA).
 
-## 1. Princípios Obrigatórios (Superpowers + RCA)
+## 1. Princípios Inegociáveis (Superpowers + RCA)
 
-1. **Superpowers Primeiro:** Invoque sempre `superpowers:using-superpowers` e `superpowers:systematic-debugging` antes de propor qualquer alteração de código.
-2. **RCA Mandatória Antes do Fix:** Leia e aplique `specs/prompts/rca_guidelines.md` (quando presente no repositório):
-   - **Triagem de Esporadicidade:** Diferencie falha transiente vs. estrutural/repetível.
-   - **Diagrama de Ishikawa:** Analise Método, Máquina/Ambiente, Agente, Material/Dependências, Medição/Testes e Meio Ambiente.
-   - **5 Porquês:** Atue exclusivamente na causa raiz estrutural — rejeite remendos no sintoma.
-3. **Proibição Absoluta de Mascaramento:** Nunca use `except: pass`, `|| true`, mocks artificiais ou defaults silenciosos para esconder falhas.
-4. **TDD Fail-First (`superpowers:test-driven-development`):** Todo defeito exige um teste unitário em `tests/unit/` com docstring iniciando por `Business Rule:` que falhe antes da correção (RED) e passe após o fix (GREEN).
+1. **Superpowers Sempre Primeiro:** Invoque `superpowers:using-superpowers` e `superpowers:systematic-debugging` antes de qualquer hipótese ou edição de código.
+2. **Proibição Absoluta de Mascaramento:** Nunca use `try...except`, `except: pass`, `|| true`, fallbacks silenciosos ou mocks artificiais para ocultar erros de ambiente ou contrato.
+3. **RCA Mandatória (`specs/prompts/rca_guidelines.md`):**
+   - **(a) Triagem de Esporadicidade:** Diferencie falha transiente vs. estrutural/repetível (RCA é mandatória para falhas repetíveis).
+   - **(b) Diagrama de Ishikawa (6 eixos):** Método, Máquina/Ambiente, Mão de Obra/Agente, Material/Dependências, Medição/Testes e Meio Ambiente.
+   - **(c) 5 Porquês (5 Whys):** Rejeite correções de sintoma; intervenha na causa raiz estrutural.
+4. **TDD Fail-First (`superpowers:test-driven-development`):** Gere e execute um teste automatizado (`Red`) em `tests/unit/` com docstring `Business Rule:` comprovando a falha por violação de regra de negócio antes de qualquer patch.
 
-## 2. Ciclo de Refinamento e Execução via CLI (`harness bug`)
+## 2. Etapas Canônicas & Comandos `harness bug`
 
-1. **Coleta de Evidências / Logs (quando houver observabilidade):**
-   ```bash
-   harness bug logs --since 1h
-   ```
-2. **Elicitação e Refinamento do Plano de Bug (Gate 0):**
-   - Refine sintomas, comportamento observado vs. esperado, spoke afetado, capacidade DDD, passos determinísticos de reprodução, teste fail-first e prompts governados (se aplicável):
-   ```bash
-   harness bug plan --prompt "<sintomas e contexto>"
-   # Para evoluir/refinar uma issue existente:
-   harness bug plan --issue <ISSUE-ID> --prompt "<ajustes>"
-   ```
-3. **Aprovação do Gate 0 (Pronto para Execução):**
-   ```bash
-   harness bug ready <ISSUE-ID>
-   ```
-4. **Execução Autônoma & Validação Fail-First:**
-   ```bash
-   harness bug verify-repro tests/unit/test_<bug>.py
-   harness bug run <ISSUE-ID> --agent pydantic-coder
-   ```
-   - Sempre execute `just verify` para validar todos os sensores determinísticos.
-5. **Revisão RCA (Gate 2) e Encerramento (Gate 5 + Langfuse):**
-   ```bash
-   harness bug rca <ISSUE-ID>
-   harness bug finish <ISSUE-ID>
-   ```
-   - Quando o defeito envolver prompts de IA, a onda de execução registra a versão `draft` e `harness bug finish` promove atomicamente para `production` no Langfuse SSOT.
+### Etapa 0 — Bug Intake Planning Mode & Gate 0
+- Nenhum bug entra como Issue crua. Elicite estruturadamente via prompt: sumário, comportamento observado vs. esperado, spoke (ou `unknown`), capacidade DDD (`capabilities/<id>/capability.yaml`), `runtime_contract`, passos determinísticos de reprodução, contrato do teste fail-first (`Business Rule:`) e `--prompts` (se afetar prompts do Langfuse).
+- Confirme o plano estruturado no **Gate 0** antes de criar/disparar a Issue (`<!-- flywheel:bug-plan:v1 -->`):
+  ```bash
+  harness bug plan --prompt "<sintomas e contexto>" [--cloud-log /tmp/curated_log.json] [--prompts <nome>]
+  # Para refinar uma issue existente:
+  harness bug plan --issue <ISSUE-ID> --prompt "<ajustes>"
+  ```
+
+### Etapa 1 — Triagem Cross-Repo & Loop Iterativo de Logs via WIF (`< 500ms`)
+- Quando o repositório de origem for incerto, abra Issue de Triagem no `<project>-spec-hub` (`bug:triage-needed`).
+- Leia configurações declarativas em `manifest.yaml` (`cloud_environments`) e consulte logs diretamente via WIF com menor privilégio estrito (`roles/logging.viewer`), variando janelas (`--since`, `--start`/`--end`, `--container`, `--severity`, `--filter`):
+  ```bash
+  harness bug logs --container <container> --since 2h --severity ERROR
+  harness bug logs --container <container> --start "<ISO>" --end "<ISO>" --out /tmp/curated_log.json
+  harness bug logs --filter "jsonPayload.trace_id=<trace_id>"
+  ```
+- **Curadoria Cirúrgica:** Incorpore à Issue **somente** o trecho de log relevante (`--cloud-log`), descartando ruídos exploratórios.
+- Cruze `capabilities/` e `manifest.yaml`: se isolado em 1 spoke, roteie para o spoke; se transversal, mantenha Issue Mestre no Hub + Fan-Out de sub-issues.
+
+### Etapa 2 e 3 — Gatilho de Status (`bug:ready`) & Reprodução Fail-First (`Red`)
+- A transição `bug:planned` ➔ `bug:ready` (`status:bug/ready`) é o **Gatilho Canônico de Disparo** da esteira:
+  ```bash
+  harness bug ready <ISSUE-ID>
+  harness bug verify-repro tests/unit/test_<bug>.py
+  ```
+- O teste deve falhar deterministicamente (`bug:reproduced`). Se passar sem correção (`False Green`), bloqueie em `bug:repro-failed`.
+
+### Etapa 4 e 5 — RCA & Reconciliação com Specs no Spec Hub
+Após isolar a causa raiz (`harness bug rca <ISSUE-ID>`), avalie o acervo `<project>-spec-hub/specs/`:
+- **Cenário A (Alteração de Spec Existente):** Regra existia mas estava ambígua/incompleta ➔ atualizar spec no Hub + **Gate 2** (`bug:spec-approval-needed`).
+- **Cenário B (Criação de Nova Spec):** Comportamento novo/caso omisso ➔ criar nova spec no Hub + **Gate 2** (`bug:spec-approval-needed`).
+- **Cenário C (Nenhuma Alteração de Spec):** Spec já estava clara; defeito puramente de implementação ➔ vincular à spec vigente (`Ref: SPEC-XXX`).
+
+### Etapa 6 e 7 — Ondas Multi-Repo, Fix (`Green`), Gate e Fechamento Transacional
+- **Download prévio de prompts (Langfuse SSOT):** `harness bug run` baixa a última versão do Langfuse, cria versão `draft` durante o fix e atualiza o fallback local.
+- **Ondas Topológicas (DAG somente-leitura via `manifest.yaml`):**
+  - Branch obrigatória de agente: `agent/bug-issue-{N}-{slug}`.
+  - Em bugs multi-repo: **Wave 1** (SDK/lib upstream) faz PR ➔ merge ➔ tag SemVer; `harness bug finish` em spoke intermediário **NÃO** fecha a Issue originária (comenta progresso e registra `UPSTREAM_MERGED`). **Wave 2** (consumidor) atualiza dependência (`uv lock --upgrade-package`), valida reprodução e abre PR com `Fixes #<issue>` e `Ref: SPEC-XXX`.
+- Execute `harness bug run <ISSUE-ID> --agent pydantic-coder` e valide `just verify` (100% verde) + Cross-Repo Gate (**Score >= 90 & APPROVED**) + **Gate 3** (Code Review).
+- Encerre transacionalmente no `origin_spoke`:
+  ```bash
+  harness bug finish <ISSUE-ID> [--pr <NUM>]
+  ```
+  Isso fecha a Issue originária, promove atomicamente os prompts vinculados para `production` no Langfuse, sincroniza contratos e emite telemetria RCA para o Elasticsearch.
