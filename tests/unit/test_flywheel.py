@@ -3,20 +3,25 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from harness_state.flywheel import (
+    FLYWHEEL_WORKFLOW_NAMES,
     check_flywheel_status,
     ensure_dir,
     init_flywheel,
     load_flywheel_config,
+    render_flywheel_workflows,
     run_command,
+    sync_flywheel_workflows,
+    update_flywheel,
     write_file,
 )
 
 EXPECTED_WORKFLOWS = (
-    Path(".github") / "workflows" / "agent.yml",
-    Path(".github") / "workflows" / "spec-dispatch.yml",
-    Path(".github") / "workflows" / "capabilities-sync.yml",
+    Path(".github") / "workflows" / "tag-code-evaluation.yml",
+    Path(".github") / "workflows" / "unit-tests.yml",
+    Path(".github") / "workflows" / "release.yml",
 )
 
 
@@ -157,3 +162,55 @@ def test_ensure_dir_e_write_file_sao_idempotentes(tmp_path: Path) -> None:
     write_file(arquivo, "conteúdo")
     write_file(arquivo, "novo conteúdo")
     assert arquivo.read_text(encoding="utf-8") == "novo conteúdo"
+
+
+def test_init_flywheel_generates_thin_callers_without_hub_or_legacy_workflows(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: init_flywheel gera apenas thin callers de Flywheel apontando para harness-state."""
+    target = tmp_path / "meu-flywheel"
+    init_flywheel(target, harness_ref="v1.3.0")
+
+    rendered = render_flywheel_workflows(harness_ref="v1.3.0")
+    assert set(rendered.keys()) == set(FLYWHEEL_WORKFLOW_NAMES)
+
+    for workflow in EXPECTED_WORKFLOWS:
+        wf_path = target / workflow
+        assert wf_path.is_file()
+        raw = wf_path.read_text(encoding="utf-8")
+        parsed = yaml.safe_load(raw)
+        assert isinstance(parsed, dict)
+        assert "eduardosan/harness-state/.github/workflows/reusable-" in raw
+        assert "@v1.3.0" in raw
+        assert "paralax-ia" not in raw
+        assert "flywheel.capabilities" not in raw
+
+    # Workflows exclusivos de Spec Hub não devem ser gerados no Flywheel
+    assert not (target / ".github" / "workflows" / "capabilities-sync.yml").exists()
+    assert not (target / ".github" / "workflows" / "spec-dispatch.yml").exists()
+    assert not (target / ".github" / "workflows" / "agent.yml").exists()
+
+
+def test_update_flywheel_regenerates_workflows_and_respects_dry_run(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: update_flywheel regenera thin callers reais de CI/CD e respeita --dry-run."""
+    target = tmp_path / "flywheel-upd"
+    init_flywheel(target, harness_ref="main")
+
+    wf_path = target / ".github" / "workflows" / "unit-tests.yml"
+    wf_path.write_text("name: Outdated Legacy Workflow\n", encoding="utf-8")
+
+    # Dry-run não deve modificar disco
+    planned = sync_flywheel_workflows(target, harness_ref="v1.4.0", dry_run=True)
+    assert ".github/workflows/unit-tests.yml" in planned
+    assert wf_path.read_text(encoding="utf-8") == "name: Outdated Legacy Workflow\n"
+
+    update_flywheel(target, harness_ref="v1.4.0", dry_run=True)
+    assert wf_path.read_text(encoding="utf-8") == "name: Outdated Legacy Workflow\n"
+
+    # Execução real regenera os thin callers com a nova ref
+    update_flywheel(target, harness_ref="v1.4.0", dry_run=False, sync_deps=False)
+    updated_text = wf_path.read_text(encoding="utf-8")
+    assert "reusable-test.yml@v1.4.0" in updated_text
+    assert "Outdated Legacy Workflow" not in updated_text

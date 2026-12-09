@@ -1077,15 +1077,23 @@ def flywheel_group() -> None:
     default=None,
     help="Arquivo de configuração customizado",
 )
-def flywheel_init(path: Path, version: str | None, config: Path | None) -> None:
+@click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+def flywheel_init(
+    path: Path, version: str | None, config: Path | None, harness_ref: str
+) -> None:
     """Inicializa um novo Flywheel Execution Engine em <path>.
 
     Cria estrutura de pastas, pyproject.toml com dependências,
-    workflows CI e config.yaml inicial.
+    workflows CI thin callers e config.yaml inicial.
     """
     from .flywheel import init_flywheel
 
-    init_flywheel(path, version=version, config_file=config)
+    init_flywheel(path, version=version, config_file=config, harness_ref=harness_ref)
 
 
 @flywheel_group.command(name="update")
@@ -1096,13 +1104,21 @@ def flywheel_init(path: Path, version: str | None, config: Path | None) -> None:
     help="Versão fixa do harness-state/agentic-flywheel (ex: 0.4.1)",
 )
 @click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+@click.option(
     "--dry-run", is_flag=True, help="Apenas mostra o que seria alterado sem aplicar"
 )
-def flywheel_update(path: Path, version: str | None, dry_run: bool) -> None:
-    """Atualiza um Flywheel existente: bump de versões, regenera workflows, valida imports."""
+def flywheel_update(
+    path: Path, version: str | None, harness_ref: str, dry_run: bool
+) -> None:
+    """Atualiza um Flywheel existente: regenera workflows thin callers, bump de versões e valida imports."""
     from .flywheel import update_flywheel
 
-    update_flywheel(path, version=version, dry_run=dry_run)
+    update_flywheel(path, version=version, dry_run=dry_run, harness_ref=harness_ref)
 
 
 @flywheel_group.command(name="status")

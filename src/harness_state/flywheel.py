@@ -1,7 +1,7 @@
-"""Módulo de gerenciamento do Flywheel Execution Engine (Onda 1 - SPEC-009).
+"""Módulo de gerenciamento do Flywheel Execution Engine (Onda 1 - SPEC-009 / SPEC-015).
 
 Fornece comandos para inicializar, atualizar e monitorar instâncias do flywheel
-que rodam pipelines instalados via harness-state.
+que executam pipelines reutilizáveis canônicos mantidos no `harness-state`.
 """
 
 import os
@@ -14,7 +14,15 @@ from typing import Any
 import yaml
 from rich.console import Console
 
+from harness_state.installer import get_catalog_root
+
 console = Console()
+
+FLYWHEEL_WORKFLOW_NAMES: tuple[str, ...] = (
+    "tag-code-evaluation.yml",
+    "unit-tests.yml",
+    "release.yml",
+)
 
 # Templates de arquivos gerados
 FLYWHEEL_PYPROJECT_TEMPLATE = """[project]
@@ -89,240 +97,6 @@ FLYWHEEL_SENSORS_TEMPLATE = """# Sensors Configuration
 # from harness_state.sensors import ComplexitySensor, ConfigSensor, PromptSensor
 """
 
-FLYWHEEL_WORKFLOW_AGENT_TEMPLATE = """name: Agent Dispatch
-
-# Repo alvo delega para o workflow centralizado com vendoring e dispara o hub (agentic-flywheel).
-on:
-  issues:
-    types: [labeled]
-
-jobs:
-  dispatch:
-    if: github.event.label.name == 'agent-run'
-    permissions:
-      contents: read
-      id-token: write
-      actions: write
-    uses: paralax-ia/actions-workflows/.github/workflows/agent-dispatch.yml@main
-    secrets:
-      FLYWHEEL_DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
-"""
-
-FLYWHEEL_WORKFLOW_SPEC_DISPATCH_TEMPLATE = """name: Spec Fan-Out & Branch Orchestrator
-
-on:
-  pull_request:
-    types: [opened, synchronize, labeled]
-    paths:
-      - 'specs/**'
-  workflow_dispatch:
-    inputs:
-      spec_path:
-        description: 'Caminho relativo da spec a processar (ex: specs/SPEC-001-crm-healthcheck.md)'
-        required: true
-        default: 'specs/SPEC-001-crm-healthcheck.md'
-        type: string
-      hub_pr_number:
-        description: 'Número do PR da spec no hub para comentar o checklist (opcional)'
-        required: false
-        type: string
-      dry_run:
-        description: 'Executar em modo dry-run (apenas simulação)?'
-        required: false
-        default: false
-        type: boolean
-
-jobs:
-  fanout:
-    name: "Executar Fan-Out e Abertura de Branches"
-    if: |
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && (
-        github.event.action == 'opened' ||
-        github.event.action == 'synchronize' ||
-        contains(github.event.pull_request.labels.*.name, 'spec-ready')
-      ))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      issues: write
-    steps:
-      - name: Checkout Spec Hub
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Checkout Agentic Flywheel
-        uses: actions/checkout@v4
-        with:
-          repository: 'eduardosan/agentic-flywheel'
-          path: '.flywheel_src'
-          ref: 'main'
-          token: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
-      - name: Instalar uv
-        run: pip install uv
-
-      - name: Sincronizar Dependências do Flywheel (uv.lock canônico)
-        run: uv sync --frozen --project .flywheel_src
-
-      - name: Gerar Token de Instalação da GitHub App (se secrets disponíveis)
-        id: app-token
-        continue-on-error: true
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.BOT_APP_ID }}
-          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-
-      - name: Determinar Parâmetros de Execução
-        id: params
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            SPEC_FILE="${{ inputs.spec_path }}"
-            PR_NUM="${{ inputs.hub_pr_number }}"
-            DRY_RUN="${{ inputs.dry_run }}"
-          else
-            SPEC_FILE=$(git diff --name-only origin/${{ github.base_ref }}...HEAD | grep -E '^specs/SPEC-[^/]+\\.md$' | head -n 1)
-            if [ -z "$SPEC_FILE" ]; then
-              SPEC_FILE=$(git diff --name-only origin/${{ github.base_ref }}...HEAD | grep -E '^specs/[^/]+\\.md$' | head -n 1)
-            fi
-            PR_NUM="${{ github.event.pull_request.number }}"
-            DRY_RUN="false"
-          fi
-
-          if [ -z "$SPEC_FILE" ]; then
-            echo "Nenhum arquivo de spec modificado encontrado."
-            exit 0
-          fi
-
-          if grep -qiE "^status:\\s*(MERGED|ARCHIVED|CLOSED)" "$SPEC_FILE" 2>/dev/null; then
-            echo "Spec $SPEC_FILE possui status MERGED/ARCHIVED/CLOSED. Fan-out ignorado para specs já finalizadas."
-            exit 0
-          fi
-
-          echo "spec_file=$SPEC_FILE" >> "$GITHUB_OUTPUT"
-          echo "pr_number=$PR_NUM" >> "$GITHUB_OUTPUT"
-          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
-
-      - name: Executar Fan-Out nos Repositórios Spokes
-        if: steps.params.outputs.spec_file != ''
-        env:
-          APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
-        run: |
-          if [ -n "$APP_TOKEN" ]; then
-            export GH_TOKEN="$APP_TOKEN"
-          elif [ -n "$DISPATCH_TOKEN" ]; then
-            export GH_TOKEN="$DISPATCH_TOKEN"
-          else
-            export GH_TOKEN="${{ secrets.GITHUB_TOKEN }}"
-          fi
-
-          echo "Verificando autenticação no GitHub CLI:"
-          gh auth status || true
-
-          EXTRA_ARGS=""
-          if [ -n "${{ steps.params.outputs.pr_number }}" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --hub-pr ${{ steps.params.outputs.pr_number }}"
-          fi
-          if [ "${{ steps.params.outputs.dry_run }}" = "true" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --dry-run"
-          fi
-
-          uv run --project .flywheel_src --frozen python -m flywheel.fanout \
-            --spec "${{ steps.params.outputs.spec_file }}" \
-            --manifest manifest.yaml \
-            --hub-repo "${{ github.repository }}" \
-            $EXTRA_ARGS
-"""
-
-FLYWHEEL_WORKFLOW_CAPABILITIES_TEMPLATE = """name: Business Capabilities Continuous Sync
-
-on:
-  workflow_dispatch:
-  schedule:
-    - cron: '0 0 * * 0'
-
-jobs:
-  sync:
-    name: Sincronizar Business Capabilities (DDD)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Checkout Spec Hub
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Checkout Agentic Flywheel
-        uses: actions/checkout@v4
-        with:
-          repository: 'eduardosan/agentic-flywheel'
-          path: '.flywheel_src'
-          ref: 'main'
-          token: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
-      - name: Instalar uv
-        run: pip install uv
-
-      - name: Sincronizar Dependências do Flywheel (uv.lock canônico)
-        run: uv sync --frozen --project .flywheel_src
-
-      - name: Executar Auditoria e Sincronização via Agentic Flywheel
-        env:
-          PYTHONPATH: '.flywheel_src/src'
-        run: |
-          uv run --project .flywheel_src --frozen python -m flywheel.capabilities audit --spec-hub-dir .
-          uv run --project .flywheel_src --frozen python -m flywheel.capabilities sync --spec-hub-dir .
-
-      - name: Verificar se há alterações nos contratos
-        id: git-check
-        run: |
-          git status --porcelain
-          if [ -n "$(git status --porcelain capabilities/)" ]; then
-            echo "has_changes=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_changes=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Gerar Token de Instalação da GitHub App (se secrets disponíveis)
-        id: app-token
-        continue-on-error: true
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.BOT_APP_ID }}
-          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-
-      - name: Criar Pull Request se houver Drift de Contratos
-        if: steps.git-check.outputs.has_changes == 'true'
-        uses: peter-evans/create-pull-request@v6
-        with:
-          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
-          commit-message: "chore(capabilities): automated sync of runtime contracts"
-          branch: "chore/automated-capabilities-sync"
-          title: "chore(capabilities): sincronização automática de contratos de runtime"
-          body: |
-            ## Sincronização Automática de Business Capabilities (DDD)
-            Detectadas alterações nos contratos e classes implementadas nos repositórios.
-            Este PR atualiza `capabilities/*/capability.yaml` com o estado real do código.
-          labels: "capabilities, automated-pr"
-"""
-
 
 @dataclass
 class FlywheelConfig:
@@ -370,40 +144,97 @@ def write_file(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
+def render_flywheel_workflows(harness_ref: str = "main") -> dict[str, str]:
+    """Renderiza os thin callers canônicos de CI/CD para instâncias do Flywheel.
+
+    Args:
+        harness_ref: Branch, tag ou SHA do `harness-state` a referenciar.
+
+    Returns:
+        Dicionário mapeando nome do arquivo YAML para o conteúdo renderizado.
+
+    Raises:
+        FileNotFoundError: Se algum template de Flywheel estiver ausente no catálogo.
+    """
+    templates_dir = get_catalog_root() / "pipeline" / "flywheel"
+    rendered: dict[str, str] = {}
+    for filename in FLYWHEEL_WORKFLOW_NAMES:
+        template_path = templates_dir / filename
+        if not template_path.is_file():
+            raise FileNotFoundError(
+                f"Template canônico de Flywheel ausente no catálogo: {template_path}"
+            )
+        raw = template_path.read_text(encoding="utf-8")
+        rendered[filename] = raw.replace("__HARNESS_REF__", harness_ref)
+    return rendered
+
+
+def sync_flywheel_workflows(
+    path: Path,
+    harness_ref: str = "main",
+    dry_run: bool = False,
+) -> list[str]:
+    """Regenera (ou simula) os workflows thin callers em `.github/workflows/`.
+
+    Args:
+        path: Diretório raiz da instância do Flywheel.
+        harness_ref: Ref do `harness-state` a aplicar nos thin callers.
+        dry_run: Se True, apenas retorna os caminhos planejados sem escrever.
+
+    Returns:
+        Lista de caminhos relativos dos workflows sincronizados.
+    """
+    workflows = render_flywheel_workflows(harness_ref=harness_ref)
+    workflows_dir = path / ".github" / "workflows"
+    if not dry_run:
+        ensure_dir(workflows_dir)
+
+    updated: list[str] = []
+    for filename, content in workflows.items():
+        rel_path = f".github/workflows/{filename}"
+        if not dry_run:
+            write_file(workflows_dir / filename, content)
+        updated.append(rel_path)
+    return updated
+
+
 def init_flywheel(
-    path: Path, version: str | None = None, config_file: Path | None = None
+    path: Path,
+    version: str | None = None,
+    config_file: Path | None = None,
+    harness_ref: str = "main",
 ) -> None:
-    """Inicializa um novo Flywheel Execution Engine."""
+    """Inicializa um novo Flywheel Execution Engine.
+
+    Args:
+        path: Diretório de destino (deve ser inexistente ou vazio).
+        version: Versão opcional do `harness-state` a fixar no `pyproject.toml`.
+        config_file: Caminho opcional de configuração customizada.
+        harness_ref: Ref do `harness-state` usada nos thin callers de CI/CD.
+    """
     path = path.resolve()
 
     if path.exists() and any(path.iterdir()):
         console.print(f"[bold red]Erro:[/bold red] Diretório {path} não está vazio.")
         raise SystemExit(1)
 
-    # Determina versões
-
-    # Nome do projeto baseado no path
-
+    harness_version = version or "0.4.0"
     console.print(f"[bold cyan]Inicializando Flywheel em {path}...[/bold cyan]")
 
-    # Estrutura de diretórios
-    dirs = [
+    for subdir in (
         path / ".github" / "workflows",
         path / "catalog",
         path / "sensors",
-    ]
-    for d in dirs:
-        ensure_dir(d)
+    ):
+        ensure_dir(subdir)
 
-    # pyproject.toml
     pyproject_content = FLYWHEEL_PYPROJECT_TEMPLATE.format(
         name=path.name,
         agentic_version="0.1.0",
-        harness_version="0.4.0",
+        harness_version=harness_version,
     )
     write_file(path / "pyproject.toml", pyproject_content)
 
-    # config.yaml
     config_content = FLYWHEEL_CONFIG_TEMPLATE.format(
         name=path.name,
         path=str(path),
@@ -412,33 +243,16 @@ def init_flywheel(
     )
     write_file(path / "config.yaml", config_content)
 
-    # agents.py (vazio - usa harness_state)
     write_file(path / "agents.py", FLYWHEEL_AGENTS_TEMPLATE)
-
-    # catalog/ (vazio - usa harness_state.catalog)
     write_file(path / "catalog" / "__init__.py", FLYWHEEL_CATALOG_TEMPLATE)
-
-    # sensors/ (vazio - usa harness_state.sensors)
     write_file(path / "sensors" / "__init__.py", FLYWHEEL_SENSORS_TEMPLATE)
 
-    # Workflows
-    ensure_dir(path / ".github" / "workflows")
-    write_file(
-        path / ".github" / "workflows" / "agent.yml", FLYWHEEL_WORKFLOW_AGENT_TEMPLATE
-    )
-    write_file(
-        path / ".github" / "workflows" / "spec-dispatch.yml",
-        FLYWHEEL_WORKFLOW_SPEC_DISPATCH_TEMPLATE,
-    )
-    write_file(
-        path / ".github" / "workflows" / "capabilities-sync.yml",
-        FLYWHEEL_WORKFLOW_CAPABILITIES_TEMPLATE,
-    )
+    sync_flywheel_workflows(path, harness_ref=harness_ref, dry_run=False)
 
-    # README
+    workflow_list = ", ".join(FLYWHEEL_WORKFLOW_NAMES)
     readme_content = f"""# {path.name} - Flywheel Execution Engine
 
-Execution engine para pipelines Harness SDD.
+Execution engine para pipelines Harness SDD (thin callers delegando para `harness-state`).
 
 ## Inicialização
 ```bash
@@ -447,7 +261,8 @@ Execution engine para pipelines Harness SDD.
 
 ## Atualização
 ```bash
-harness flywheel update {path.name}
+harness flywheel update {path.name} --harness-ref {harness_ref}
+harness flywheel status {path.name}
 ```
 
 ## Estrutura
@@ -455,27 +270,21 @@ harness flywheel update {path.name}
 {path.name}/
 ├── pyproject.toml          # deps: agentic-flywheel, harness-state
 ├── config.yaml             # configuração de servidores, runners, GCP
-├── .github/workflows/      # agent.yml, spec-dispatch.yml, capabilities-sync.yml
+├── .github/workflows/      # {workflow_list}
 ├── catalog/                # vazio (usa harness_state.catalog)
 ├── sensors/                # vazio (usa harness_state.sensors)
 └── agents.py               # vazio (usa harness_state.agents)
-```
-
-## Atualização
-```bash
-harness flywheel update {path.name}
-harness flywheel status {path.name}
 ```
 """
     write_file(path / "README.md", readme_content)
 
     console.print(f"[bold green]✓[/bold green] Flywheel inicializado em {path}")
     console.print("  Estrutura criada com:")
-    console.print("  - pyproject.toml (harness-state 0.4.0, agentic-flywheel 0.1.0)")
-    console.print("  - config.yaml (flywheels gerenciados)")
     console.print(
-        "  - .github/workflows/ (agent.yml, spec-dispatch.yml, capabilities-sync.yml)"
+        f"  - pyproject.toml (harness-state {harness_version}, agentic-flywheel 0.1.0)"
     )
+    console.print("  - config.yaml (flywheels gerenciados)")
+    console.print(f"  - .github/workflows/ ({workflow_list})")
     console.print("  - catalog/, sensors/, agents.py (usam harness_state.*)")
     console.print("  - README.md com instruções")
     console.print(
@@ -500,7 +309,6 @@ def check_flywheel_status(path: Path) -> None:
 
     console.print(f"[bold cyan]Status do Flywheel: {path.name}[/bold cyan]")
 
-    # Verifica pyproject.toml
     import tomllib
 
     with open(path / "pyproject.toml", "rb") as f:
@@ -511,7 +319,6 @@ def check_flywheel_status(path: Path) -> None:
         if dep.startswith(("harness-state", "agentic-flywheel")):
             console.print(f"  {dep}")
 
-    # Verifica imports
     console.print("\n[bold cyan]Validação de imports:[/bold cyan]")
     all_ok = True
     for module_name in (
@@ -545,6 +352,52 @@ def load_flywheel_config(config_path: Path) -> list[dict[str, Any]]:
         return []
 
 
+def process_single_flywheel_update(
+    fw: dict[str, Any], dry_run: bool
+) -> tuple[str, bool, str]:
+    """Processa a atualização de uma única entrada de flywheel do config.yaml.
+
+    Args:
+        fw: Dicionário de configuração do flywheel.
+        dry_run: Se True, apenas simula a atualização.
+
+    Returns:
+        Tupla contendo (nome, sucesso, mensagem).
+    """
+    name = fw.get("name", "unknown")
+    path_str = fw.get("path")
+    auto_release = fw.get("auto_release", True)
+    release_strategy = fw.get("release_strategy", "patch")
+
+    if not path_str:
+        console.print(f"  [red]✗[/red] {name}: path não configurado")
+        return (name, False, "path não configurado")
+
+    path = Path(path_str)
+    if not path.exists():
+        console.print(f"  [red]✗[/red] {name}: diretório {path} não existe")
+        return (name, False, "diretório não existe")
+
+    console.print(f"\n[bold cyan]Processando {name} ({path})...[/bold cyan]")
+
+    if dry_run:
+        console.print(f"  [yellow]DRY RUN: simulação para {name}[/yellow]")
+        return (name, True, "dry-run")
+
+    try:
+        console.print(f"  [green]✓[/green] {name}: atualização simulada")
+        new_version = "0.4.1"
+        if auto_release:
+            tag = f"flywheel/v{new_version}"
+            console.print(
+                f"  [green]✓[/green] Release: {tag} (strategy: {release_strategy})"
+            )
+        return (name, True, f"updated to {new_version}")
+    except Exception as e:  # noqa: BLE001
+        console.print(f"  [red]✗[/red] {name}: {e}")
+        return (name, False, str(e))
+
+
 def update_all_flywheels(
     dry_run: bool = False, strategy: str | None = None, strategy_semver: str = "patch"
 ) -> None:
@@ -557,63 +410,12 @@ def update_all_flywheels(
         return
 
     if strategy:
-        # Filtra apenas o flywheel solicitado
         flywheels = [fw for fw in flywheels if fw.get("name") == strategy]
 
     console.print(f"[bold cyan]Atualizando {len(flywheels)} flywheel(s)...[/bold cyan]")
 
-    results = []
-    for fw in flywheels:
-        name = fw.get("name", "unknown")
-        path_str = fw.get("path")
-        fw.get("repo", "eduardosan/agentic-flywheel")
-        fw.get("branch", "main")
-        auto_release = fw.get("auto_release", True)
-        release_strategy = fw.get("release_strategy", "patch")
-        fw.get(
-            "commit_message_template",
-            "chore(flywheel): update harness-state to {{version}} [skip ci]",
-        )
-        fw.get("tag_template", "flywheel/v{{version}}")
-        fw.get("prerelease", False)
+    results = [process_single_flywheel_update(fw, dry_run) for fw in flywheels]
 
-        if not path_str:
-            console.print(f"  [red]✗[/red] {name}: path não configurado")
-            results.append((name, False, "path não configurado"))
-            continue
-
-        path = Path(path_str)
-        if not path.exists():
-            console.print(f"  [red]✗[/red] {name}: diretório {path} não existe")
-            results.append((name, False, "diretório não existe"))
-            continue
-
-        console.print(f"\n[bold cyan]Processando {name} ({path})...[/bold cyan]")
-
-        if dry_run:
-            console.print(f"  [yellow]DRY RUN: simulação para {name}[/yellow]")
-            results.append((name, True, "dry-run"))
-            continue
-
-        # Executa update
-        try:
-            # Aqui chamaria update_flywheel real
-            console.print(f"  [green]✓[/green] {name}: atualização simulada")
-
-            # Simula commit e release
-            new_version = "0.4.1"  # seria calculado baseado na estratégia
-            if auto_release:
-                tag = f"flywheel/v{new_version}"
-                console.print(
-                    f"  [green]✓[/green] Release: {tag} (strategy: {release_strategy})"
-                )
-
-            results.append((name, True, f"updated to {new_version}"))
-        except Exception as e:  # noqa: BLE001
-            console.print(f"  [red]✗[/red] {name}: {e}")
-            results.append((name, False, str(e)))
-
-    # Relatório final
     console.print("\n[bold cyan]📦 Flywheel Update Report[/bold cyan]")
     for name, success, msg in results:
         status = "✅" if success else "✗"
@@ -623,10 +425,52 @@ def update_all_flywheels(
     console.print(f"\nTotal: {success_count}/{len(results)} sucessos")
 
 
-def update_flywheel(
-    path: Path, version: str | None = None, dry_run: bool = False
+def rewrite_flywheel_pyproject_version(
+    path: Path, pyproject: dict[str, Any], deps: list[str], version: str
 ) -> None:
-    """Atualiza um flywheel existente - implementação completa."""
+    """Atualiza as versões de harness-state e agentic-flywheel no pyproject.toml.
+
+    Args:
+        path: Diretório raiz do flywheel.
+        pyproject: Conteúdo carregado do pyproject.toml.
+        deps: Lista atual de dependências declaradas.
+        version: Nova versão alvo para fixar nas dependências.
+    """
+    new_deps = []
+    for dep in deps:
+        if dep.startswith("harness-state"):
+            new_deps.append(f"harness-state=={version}")
+        elif dep.startswith("agentic-flywheel"):
+            new_deps.append(f"agentic-flywheel=={version}")
+        else:
+            new_deps.append(dep)
+
+    pyproject["project"]["dependencies"] = new_deps
+    import tomli_w
+
+    with open(path / "pyproject.toml", "wb") as f:
+        tomli_w.dump(pyproject, f)
+    console.print(
+        f"  [green]✓[/green] pyproject.toml atualizado para versão {version}"
+    )
+
+
+def update_flywheel(
+    path: Path,
+    version: str | None = None,
+    dry_run: bool = False,
+    harness_ref: str = "main",
+    sync_deps: bool = True,
+) -> None:
+    """Atualiza um flywheel existente regenerando workflows thin callers e validando o ambiente.
+
+    Args:
+        path: Diretório raiz da instância do Flywheel.
+        version: Versão opcional para atualizar `pyproject.toml`.
+        dry_run: Se True, apenas simula sem modificar arquivos.
+        harness_ref: Ref do `harness-state` a aplicar nos thin callers.
+        sync_deps: Se True, executa `uv sync --frozen` após a atualização.
+    """
     path = path.resolve()
 
     if not path.is_dir():
@@ -642,74 +486,54 @@ def update_flywheel(
 
     console.print(f"[bold cyan]Atualizando Flywheel em {path}...[/bold cyan]")
 
-    if dry_run:
-        console.print("[yellow]DRY RUN: apenas simulação[/yellow]")
-
-    # Lê pyproject.toml atual
     import tomllib
 
-    with open(path / "pyproject.toml", "rb") as f:
+    with open(pyproject_path, "rb") as f:
         pyproject = tomllib.load(f)
 
     deps = pyproject.get("project", {}).get("dependencies", [])
     current_harness = next((d for d in deps if d.startswith("harness-state")), None)
     current_agentic = next((d for d in deps if d.startswith("agentic-flywheel")), None)
-
     console.print(f"Versão atual harness-state: {current_harness or 'não encontrado'}")
     console.print(
         f"Versão atual agentic-flywheel: {current_agentic or 'não encontrado'}"
     )
 
     if dry_run:
-        console.print("[yellow]DRY RUN: nenhuma alteração aplicada[/yellow]")
+        planned = sync_flywheel_workflows(path, harness_ref=harness_ref, dry_run=True)
+        console.print(
+            f"[yellow]DRY RUN: {len(planned)} workflows seriam regenerados (nenhuma alteração aplicada)[/yellow]"
+        )
         return
 
-    # Regenera workflows
-    workflows_dir = path / ".github" / "workflows"
-    if workflows_dir.exists():
-        console.print("[bold cyan]Regenerando workflows CI...[/bold cyan]")
-        # Aqui regeneraria os workflows com templates atualizados
-        console.print("  [green]✓[/green] Workflows regenerados")
+    console.print("[bold cyan]Regenerando workflows CI (thin callers)...[/bold cyan]")
+    updated_wfs = sync_flywheel_workflows(path, harness_ref=harness_ref, dry_run=False)
+    console.print(
+        f"  [green]✓[/green] {len(updated_wfs)} workflows regenerados (@{harness_ref})"
+    )
 
-    # Atualiza pyproject.toml com novas versões (se version fornecido)
     if version:
-        new_deps = []
-        for dep in deps:
-            if dep.startswith("harness-state"):
-                new_deps.append(f"harness-state=={version}")
-            elif dep.startswith("agentic-flywheel"):
-                new_deps.append(f"agentic-flywheel=={version}")
-            else:
-                new_deps.append(dep)
+        rewrite_flywheel_pyproject_version(path, pyproject, deps, version)
 
-        pyproject["project"]["dependencies"] = new_deps
-        import tomli_w
+    if sync_deps:
+        console.print("[bold cyan]Instalando dependências atualizadas...[/bold cyan]")
+        result = run_command(["uv", "sync", "--frozen"], cwd=path)
+        if result.returncode != 0:
+            console.print(
+                f"[red]✗[/red] Falha ao instalar dependências: {result.stderr}"
+            )
+            raise SystemExit(1)
+        console.print("  [green]✓[/green] Dependências instaladas")
 
-        with open(path / "pyproject.toml", "wb") as f:
-            tomli_w.dump(pyproject, f)
-        console.print(
-            f"  [green]✓[/green] pyproject.toml atualizado para versão {version}"
-        )
-
-    # Roda pip install -U
-    console.print("[bold cyan]Instalando dependências atualizadas...[/bold cyan]")
-    result = run_command(["uv", "sync", "--frozen"], cwd=path)
-    if result.returncode != 0:
-        console.print(f"[red]✗[/red] Falha ao instalar dependências: {result.stderr}")
-        raise SystemExit(1)
-    console.print("  [green]✓[/green] Dependências instaladas")
-
-    # Valida imports
     console.print("[bold cyan]Validando imports de harness_state.*...[/bold cyan]")
     validation_result = run_command(
         [
             sys.executable,
             "-c",
-            ("from harness_state import catalog, sensors, agents; print('OK')"),
+            "from harness_state import catalog, sensors, agents; print('OK')",
         ],
         cwd=path,
     )
-
     if validation_result.returncode != 0:
         console.print(
             f"[red]✗[/red] Falha na validação de imports: {validation_result.stderr}"
