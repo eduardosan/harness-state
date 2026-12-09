@@ -43,7 +43,7 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
    - **Gate 5:** Fechamento transacional (`harness spec finish`) com promoção atômica de prompts para `production` no Langfuse e sincronização de `runtime_contracts`/`implemented_specs`.
 3. **Execução pela CLI (`6 Atividades Canônicas: init ➔ plan ➔ resume ➔ verify ➔ gate ➔ sync-hub`):**
    ```bash
-   harness init --path <hub_ou_spoke> --with-superpowers
+   harness install --path <hub_ou_spoke> --with-superpowers
    harness spec plan specs/SPEC-XXX-<slug>.md --dir specs --manifest manifest.yaml --mode local|remote --ci
    harness spec refine SPEC-XXX --prompt "<ajustes>" --manifest manifest.yaml --ci
    harness spec approve SPEC-XXX

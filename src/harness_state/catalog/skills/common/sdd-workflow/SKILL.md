@@ -20,7 +20,7 @@ Alinhado a `docs/architecture/federated-sdd-platform.md`:
    - Seções com subseções H3 por repositório em Escopo e Contratos, critérios Gherkin (`Dado / Quando / Então`) e Rollout SemVer.
 3. **6 Atividades Canônicas Simétricas (Local-First vs. Cloud) com Superpowers:**
    - Invoque `superpowers:using-superpowers` e `superpowers:brainstorming` antes de redigir ou refinar a spec.
-   - `1. init`: `harness init --with-superpowers` (Tipo 1 Skills + Tipo 2 Pipeline `justfile`/sensores).
+   - `1. init`: `harness install --path . --with-superpowers` (Tipo 1 Skills + Tipo 2 Pipeline `justfile`/sensores).
    - `2. plan`: `harness spec plan specs/SPEC-XXX-<slug>.md --mode local|remote` (ondas topológicas + fan-out cirúrgico + Redis).
    - `3. resume`: `harness spec refine SPEC-XXX --prompt "<ajustes>"` / `harness spec approve SPEC-XXX` (Gate 2) / `harness spec run SPEC-XXX` (Wave 1 ➔ release ➔ Wave 2, TDD `Business Rule:`).
    - `4. verify`: `just verify` + PR + `harness update SPEC-XXX <task> READY --pr <N>`.
