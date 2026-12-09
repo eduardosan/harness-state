@@ -59,11 +59,16 @@ Após isolar a causa raiz (`harness bug rca <ISSUE-ID>`), avalie o acervo `<proj
 - **Cenário C (Nenhuma Alteração de Spec):** Spec já estava clara; defeito puramente de implementação ➔ vincular à spec vigente (`Ref: SPEC-XXX`).
 
 ### Etapa 6 e 7 — Ondas Multi-Repo, Fix (`Green`), Gate e Fechamento Transacional
-- **Download prévio de prompts (Langfuse SSOT):** `harness bug run` baixa a última versão do Langfuse, cria versão `draft` durante o fix e atualiza o fallback local.
+- **Mapeamento e Sincronização de Prompts (Langfuse SSOT — SPEC-PROMPT-01):** Sempre que o bug envolver instruções de agentes ou prompts LLM (incluindo reconciliação nos Cenários A/B com spec no Hub), mapeie explicitamente o prompt em `prompts:` (`name`, `target_repo`, `file`, `symbol`, `description`) e na seção `§3.5` da spec afetada (além de `--prompts <nome>` no `harness bug plan`). O `harness bug run` baixa a última versão do **Langfuse**, salva a versão `draft` durante o fix e atualiza o fallback local (`prompts.py`).
 - **Ondas Topológicas (DAG somente-leitura via `manifest.yaml`):**
   - Branch obrigatória de agente: `agent/bug-issue-{N}-{slug}`.
   - Em bugs multi-repo: **Wave 1** (SDK/lib upstream) faz PR ➔ merge ➔ tag SemVer; `harness bug finish` em spoke intermediário **NÃO** fecha a Issue originária (comenta progresso e registra `UPSTREAM_MERGED`). **Wave 2** (consumidor) atualiza dependência (`uv lock --upgrade-package`), valida reprodução e abre PR com `Fixes #<issue>` e `Ref: SPEC-XXX`.
 - Execute `harness bug run <ISSUE-ID> --agent pydantic-coder` e valide `just verify` (100% verde) + Cross-Repo Gate (**Score >= 90 & APPROVED**) + **Gate 3** (Code Review).
+- **Entregáveis Obrigatórios no GitHub:**
+  - Na Issue SSOT: plano (`<!-- flywheel:bug-plan:v1 -->`), evidência curada (`--cloud-log`), status (`bug:planned` ➔ `bug:ready` ➔ `bug:reproduced`) e RCA completa (`Ishikawa + 5 Porquês`).
+  - No PR do spoke (`agent/bug-issue-{N}-{slug}`): teste fail-first (`Business Rule:`), fix mínimo, fallback local de prompts (`prompts.py`) quando aplicável, revisão obrigatória pelas skills de harness da linguagem antes de abrir ou fechar o PR (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react` para TypeScript/React; além de `tdd-workflow`, `cicd-strictness` e `harness-judge-verification`), `just verify` verde, `git push -u origin agent/bug-issue-{N}-{slug}` e `gh pr create --title "fix(<escopo>): ..." --body "... Fixes #<issue> Ref: SPEC-XXX"`.
+  - No Spec Hub (Cenários A/B): PR em branch dedicada com a spec atualizada/criada + `capabilities/<id>/capability.yaml`.
+  - **Proibido ao agente:** push/commit direto na `main` e criação/envio de tags (`git tag`, `git push --tags`).
 - Encerre transacionalmente no `origin_spoke`:
   ```bash
   harness bug finish <ISSUE-ID> [--pr <NUM>]

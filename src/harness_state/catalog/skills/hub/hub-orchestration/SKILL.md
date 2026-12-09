@@ -18,8 +18,9 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
    - **Features/Specs (Top-Down):** `brainstorming` ➔ `writing-plans` ➔ `federated-sdd` ➔ `sdd-workflow`.
    - **Bugs/Anomalias (Bottom-Up):** `systematic-debugging` ➔ `test-driven-development` ➔ `bug-workflow`.
    - **Antes de concluir qualquer etapa:** `verification-before-completion`.
-2. **Sincronização Prévia em `main`:**
-   - Antes de iniciar qualquer nova spec ou bug, garanta `git checkout main && git pull --ff-only origin main` no Spec Hub e em todos os repositórios/pacotes locais listados no `manifest.yaml`.
+2. **Sincronização Prévia em `main` e Branch de Planejamento:**
+   - **Antes de iniciar o planejamento** de qualquer nova spec ou bug, garanta que o Spec Hub **e todos os repositórios/pacotes listados no `manifest.yaml`** estejam clonados, na branch `main` e atualizados via `git checkout main && git pull --ff-only origin main`.
+   - **Branch de Planejamento Obrigatória no Hub:** Jamais deixe uma spec nova ou editada untracked/suja na `main` do Spec Hub — crie/use imediatamente uma branch dedicada (`git checkout -b spec/SPEC-XXX-<slug>`) a partir da `main` atualizada.
 3. **Hierarquia DDD em 4 Camadas do Hub:**
    - `products/<product-id>.yaml` (Core Domains de Clientes)
    - `capabilities/<capability-id>/capability.yaml` (`scope`, `supported_products`, `ubiquitous_language`, `context_map`, `runtime_contracts`, `implemented_specs`)
@@ -50,10 +51,10 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
 4. **Execução pela CLI (`6 Atividades Canônicas: init ➔ plan ➔ resume ➔ verify ➔ gate ➔ sync-hub`):**
    ```bash
    harness install --path <hub_ou_spoke> --with-superpowers
-   harness spec plan specs/SPEC-XXX-<slug>.md --dir specs --manifest manifest.yaml --mode local|remote --ci
-   harness spec update SPEC-XXX --prompt "<evolução>"
+   harness spec plan --spec specs/SPEC-XXX-<slug>.md --specs-dir specs --manifest manifest.yaml
+   harness spec update SPEC-XXX --prompt "<evolução>" --specs-dir specs
    harness spec refine SPEC-XXX --prompt "<ajustes>" --manifest manifest.yaml --ci
-   harness spec approve SPEC-XXX
+   harness spec approve SPEC-XXX --specs-dir specs
    harness spec run SPEC-XXX --agent pydantic-coder
    harness spec sync-hub
    harness spec finish SPEC-XXX
@@ -79,8 +80,42 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
    harness bug finish <ISSUE-ID>
    ```
 
-## 4. Governança de Prompts no Langfuse (SSOT — SPEC-PROMPT-01)
+## 4. Mapeamento Obrigatório de Prompts na Spec e Sincronização com Langfuse (SSOT — SPEC-PROMPT-01)
 
-- **Download prévio:** Baixar a versão vigente do Langfuse no início de `harness spec run` / `harness bug run`.
-- **Rascunho (`draft`):** Salvar novas versões como `draft` no Langfuse e sincronizar o arquivo local de fallback (`prompts.py`) durante a onda.
-- **Promoção Atômica (`production`):** Promover todos os prompts vinculados atomicamente para `production` somente no fechamento transacional (`harness spec finish` / `harness bug finish`) após Cross-Repo Gate aprovado (**Score >= 90/100**).
+- **Auditoria Prévia Obrigatória em Toda Spec:** Antes de concluir o planejamento de qualquer spec, **sempre inspecione os repositórios afetados** (`prompts.py`, `instructions`, `system_prompt`, `agent.py`) e mapeie explicitamente **todos** os prompts criados, alterados ou consumidos para garantir sincronização automática com o **Langfuse**:
+  1. **Frontmatter YAML (`prompts:`):** declare cada prompt com todos os campos do contrato:
+     ```yaml
+     prompts:
+       - name: <module-name>/<prompt_name>
+         target_repo: <org>/<repo>
+         file: <caminho/para/prompts.py>
+         symbol: <CONSTANTE_DO_PROMPT>
+         description: "<papel e objetivo do prompt>"
+     ```
+  2. **Seção `§3.5. Governança de Prompts (SPEC-PROMPT-01)`:** documente nome no Langfuse, repositório-alvo, arquivo local/símbolo de fallback, papel e idioma (instruções LLM estritamente em inglês).
+  3. **Declaração Explícita Quando Não Houver Prompts:** se a spec não criar nem alterar nenhum prompt de LLM/agente, declare explicitamente `prompts: []` no frontmatter e registre em `§3.5` *"Nenhum prompt de LLM criado ou alterado nesta spec"* — **nunca omita** a verificação por esquecimento.
+- **Ciclo Transacional no Langfuse:**
+  - **Download prévio:** Baixar a versão vigente do Langfuse no início de `harness spec run` / `harness bug run`.
+  - **Rascunho (`draft`):** Salvar novas versões como `draft` no Langfuse e sincronizar o arquivo local de fallback (`prompts.py`) durante a onda.
+  - **Promoção Atômica (`production`):** Promover todos os prompts vinculados atomicamente para `production` somente no fechamento transacional (`harness spec finish` / `harness bug finish`) após Cross-Repo Gate aprovado (**Score >= 90/100**).
+
+## 5. Entregáveis Obrigatórios no GitHub (Hub, Spokes, Issues e PRs)
+
+Tudo o que precisa ser enviado ao GitHub deve obedecer estritamente às regras de proteção de branch e rastreabilidade:
+
+1. **No Spec Hub (Planejamento & Gate 2):**
+   - Crie branch dedicada a partir de `main` atualizada (`git checkout -b spec/SPEC-XXX-<slug>`) — **nunca** commite ou deixe arquivos untracked na `main`.
+   - Versione e envie: `specs/SPEC-XXX-<slug>.md` (com `prompts:` + `§3.5`), `capabilities/<capability-id>/capability.yaml` e `products/<product-id>.yaml` (atualizados no Gate 2 pelo mesmo agente autor).
+   - Envie e abra PR no Hub:
+     ```bash
+     git push -u origin spec/SPEC-XXX-<slug>
+     gh pr create --title "docs(spec): SPEC-XXX <resumo>" --body "<resumo estruturado>"
+     ```
+2. **Nos Spokes (Ondas de Implementação & Bugs):**
+   - Branch dedicada a partir de `main` (`feat/spec-xxx-<slug>` ou `agent/bug-issue-{N}-{slug}`), nunca direto na `main`.
+   - Envie: código + testes TDD (`tests/unit/` com `Business Rule:`), fallback local de prompts (`prompts.py`), sub-spec atualizada (`specs/SPEC-XXX.md`) quando refinada e `just verify` 100% verde.
+   - **Skills de Harness da Linguagem Obrigatórias Antes de Abrir ou Fechar o PR:** Em **qualquer ciclo de desenvolvimento** (spec, bugfix, refatoração ou manutenção), antes de abrir ou fechar o PR, execute obrigatoriamente a revisão segundo as skills de harness da linguagem do repositório (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react` para TypeScript/React; além de `tdd-workflow`, `cicd-strictness` e `harness-judge-verification`) e valide `just verify`.
+   - Envie a branch (`git push -u origin <branch>`) e abra o PR via `gh pr create` incluindo obrigatoriamente **`Closes #<issue>`** (ou **`Fixes #<issue>`** + `Ref: SPEC-XXX` em bugs).
+3. **Issues e Proteções Absolutas:**
+   - Specs: o fan-out cria/vincula Issues por onda/spoke (`parent_spec`, `task_id`, `wave`). Bugs: a Issue é o SSOT (`bug:planned` ➔ `bug:ready` ➔ `bug:reproduced` ➔ comentário de RCA + log curado `--cloud-log`).
+   - **Proibido ao agente:** push/commit/merge direto na `main` e criação/envio de tags (`git tag`, `git push --tags`) — tags de release são exclusivas do operador humano ou esteiras autorizadas.

@@ -18,13 +18,14 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 3. **Spec Mestre no Spec-Hub (SSOT):** A especificação mestre transversal SEMPRE nasce e é mantida em `<project>-spec-hub/specs/SPEC-XXX.md`, ancorada na hierarquia DDD (`products/*.yaml` ➔ `capabilities/*/capability.yaml` ➔ `manifest.yaml`).
 4. **Sub-specs Cirúrgicas nos Spokes:** Cada repositório spoke recebe exclusivamente a sua fatia de escopo, contratos H3 e critérios Gherkin em `<spoke>/specs/<spec_id>.md` via fan-out granular (`parent_spec`, `task_id`, `wave`).
 5. **Sincronização Reversa (Sync-Back):** Refinamentos ou alterações de regras realizados na sub-spec local do spoke devem ser reconciliados de volta na spec mestre do hub (`harness spec sync-hub`) sem sobrescrever outros repositórios.
-6. **Governança de Prompts (Langfuse SSOT):** Specs e bugs envolvendo agentes de IA ou instruções LLM devem mapear `prompts:` no frontmatter e `§3.5`, baixar a versão vigente do Langfuse no início da onda, salvar `draft` com fallback local atualizado e promover atomicamente para `production` no fechamento (`harness spec finish` / `harness bug finish`).
+6. **Mapeamento Obrigatório de Prompts na Spec (Langfuse SSOT — SPEC-PROMPT-01):** Toda spec deve auditar os repositórios impactados e mapear no frontmatter `prompts:` (`name`, `target_repo`, `file`, `symbol`, `description`) e na seção `§3.5` todos os prompts de agentes/LLMs criados ou alterados (ou declarar explicitamente `prompts: []` com justificativa em `§3.5` quando não houver impacto LLM), garantindo o ciclo completo no **Langfuse** (download prévio ➔ `draft` + fallback local durante a onda ➔ promoção atômica para `production` em `harness spec finish` / `harness bug finish`).
 7. **Simetria Local/Cloud e 4 Gates Humanos:** Gate 1 (novo repo), Gate 2 (aprovação de spec), Gate 3 (review/merge de PR após Cross-Repo Gate **Score >= 90/100**), Gate 4 (retomada humana em quebra de `just verify`), além de Gate 0 (BugPlan) e Gate 5 (fechamento transacional).
 8. **Sensores Determinísticos:** Nenhuma branch é considerada pronta sem aprovação total no `just verify`.
 
 ## 2. Mapeamento do Fluxo Superpowers ➔ Federated SDD
 
-### A. Fase de Concepção, Descoberta Prévia (SPEC-011), Brainstorming e Refinamento (`superpowers:brainstorming`)
+### A. Fase de Concepção, Sync em `main`, Branch de Planejamento, Descoberta Prévia (SPEC-011) e Refinamento (`superpowers:brainstorming`)
+- **Sincronização Prévia e Branch Obrigatória:** Antes de iniciar qualquer planejamento, atualize o Spec Hub e todos os spokes do `manifest.yaml` para `main` (`git checkout main && git pull --ff-only origin main`, clonando repositórios ausentes) e crie uma branch dedicada no Hub (`git checkout -b spec/SPEC-XXX-<slug>`) para não deixar specs untracked na `main`.
 - Quando o usuário expressar uma nova necessidade ("Quero criar X", "Precisamos integrar Y"):
   - **Descoberta Prévia Obrigatória (SPEC-011):** ANTES de criar qualquer nova spec, varra `<project>-spec-hub/specs/SPEC-*.md` comparando domínio, `capability`, `bounded_context` e contratos (§3) para verificar se o tema já existe:
     - **Similaridade Alta (`score >= 0.8`):** Evolua a spec existente (`harness spec update SPEC-XXX --prompt "<ajustes>"` / `harness spec refine SPEC-XXX`), congelando tarefas concluídas (`frozen_tasks`) e incrementando `spec_version` (SemVer).
@@ -32,7 +33,7 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
     - **Similaridade Baixa (`score < 0.5`):** Prossiga com a criação de uma nova spec sequencial (`SPEC-YYY-<slug>.md`).
   - Invoque a metodologia de `brainstorming` para fazer perguntas socráticas e delimitar a intenção.
   - Ao convergir o design, **estruture o resultado diretamente como uma Spec Mestre** em `<project>-spec-hub/specs/SPEC-XXX.md`.
-  - Garanta os metadados no frontmatter: `spec_id`, `product`, `capability`, `scope`, `bounded_context`, `origin_module`, `target_repositories` (com ordenação de ondas `wave: 1` para SDKs/libs e `wave: 2` para agentes/consumidores) e `prompts:` quando aplicável.
+  - Garanta os metadados no frontmatter: `spec_id`, `product`, `capability`, `scope`, `bounded_context`, `origin_module`, `target_repositories` (com ordenação de ondas `wave: 1` para SDKs/libs e `wave: 2` para agentes/consumidores) e `prompts:` (sempre mapeando `name`, `target_repo`, `file`, `symbol`, `description` + `§3.5` para sync no Langfuse, ou `prompts: []` quando não houver impacto em prompts LLM).
   - Organize `## 2. Escopo` e `## 3. Contratos` com **subseções H3 por repositório** para o fan-out cirúrgico.
   - Para evoluir ou refinar uma spec existente preservando tarefas concluídas (`frozen_tasks`), reescreva as seções diretamente ou execute `harness spec update SPEC-XXX --prompt "<ajustes>"` / `harness spec refine SPEC-XXX --prompt "<ajustes>"`.
   - Obtenha a aprovação formal do usuário (**Gate 2**) antes de planejar a execução. No Gate 2 (`harness spec approve`), **o mesmo agente autor** deve sincronizar `capabilities/<capability_id>/capability.yaml` e `products/<product_id>.yaml` (SPEC-011).
@@ -47,7 +48,7 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 ### B. Fase de Planejamento e Decomposição (`superpowers:writing-plans`)
 - Em vez de gerar listas de tarefas informais soltas, execute o planejador topológico do flywheel:
   ```bash
-  harness spec plan specs/SPEC-XXX.md
+  harness spec plan --spec specs/SPEC-XXX-<slug>.md --specs-dir specs --manifest manifest.yaml
   ```
 - O comando executa o **fan-out cirúrgico** (`harness spec fanout`), que distribui as sub-specs isoladas para a pasta `specs/` de cada spoke afetado no workspace.
 - Registra as tarefas, ondas (`wave: 1` antes de `wave: 2`) e dependências causais no State Tracker Redis.
@@ -73,11 +74,14 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 - Se qualquer sensor falhar (`ruff`, `pyright`, `import-linter`, `pytest`), utilize o feedback prescritivo de `.harness/sensors/format_feedback.sh` para investigar a causa raiz sistematicamente antes de tentar correções pontuais.
 
 ### E. Fase de Entrega, Gate Transacional e Sync-Hub (`superpowers:requesting-code-review`)
-- Com o `just verify` 100% verde, envie a branch e abra o Pull Request (é OBRIGATÓRIO incluir `Closes #<issue>` no corpo do PR para encerramento automático da issue no merge):
+- **No Spec Hub (Planejamento & Gate 2):** versione `specs/SPEC-XXX-<slug>.md` (com `prompts:` e `§3.5`), `capabilities/<capability_id>/capability.yaml` e `products/<product_id>.yaml` na branch dedicada `spec/SPEC-XXX-<slug>`, faça `git push -u origin spec/SPEC-XXX-<slug>` e abra PR via `gh pr create`.
+- **Skills de Harness da Linguagem (Qualquer Ciclo de Desenvolvimento):** Antes de abrir ou fechar qualquer PR (seja de spec, bugfix ou refatoração), execute obrigatoriamente as skills de harness da linguagem do repositório (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react` para TypeScript/React; além de `tdd-workflow`, `cicd-strictness` e `harness-judge-verification`) e garanta `just verify` 100% verde.
+- **Nos Spokes (Implementação):** com o `just verify` 100% verde, envie a branch (incluindo código, testes TDD, fallback local de prompts `prompts.py` e sub-spec se atualizada) e abra o Pull Request (é OBRIGATÓRIO incluir `Closes #<issue>` no corpo do PR para encerramento automático da issue no merge):
   ```bash
   git push -u origin feat/spec-xxx-...
   gh pr create --title "feat(<escopo>): implementar SPEC-XXX" --body "... Closes #<issue>"
   ```
+- **Proteções Git/GitHub:** nunca commitar, fazer merge ou push direto na `main` e **nunca** criar ou enviar tags (`git tag`, `git push --tags`).
 - Notifique o State Tracker:
   ```bash
   harness update SPEC-XXX task-1 READY --pr <URL_DO_PR>
