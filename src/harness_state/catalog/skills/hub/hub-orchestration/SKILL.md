@@ -27,24 +27,31 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
    - `<spoke>/specs/<spec_id>.md` (Sub-spec cirúrgica gerada por `harness spec fanout` com filtragem H3)
    - Leia sempre `AGENTS.md`, `manifest.yaml`, `specs/SPEC-TEMPLATE.md`, `specs/prompts/rca_guidelines.md` e `specs/SPEC-*.md` antes de decidir IDs ou arquitetura.
 
-## 2. Fluxo de Spec e Prompts via CLI (`harness spec` — Top-Down)
+## 2. Fluxo de Spec e Prompts via CLI (`harness spec` — Top-Down + SPEC-011)
 
-1. **Concepção e Refinamento Semântico:**
+1. **Descoberta Prévia Obrigatória Antes de Criar Nova Spec (SPEC-011):**
+   - **Nunca crie uma nova `SPEC-XXX.md` sem antes inspecionar todas as specs existentes em `specs/SPEC-*.md`** (título, `capability`, `bounded_context`, contratos §3 e corpo semântico).
+   - **Regra de Decisão (`SpecDiscoveryEngine`):**
+     - **Similaridade Alta (`score >= 0.8`):** Evoluir a spec existente (`harness spec update <SPEC-ID> --prompt "<ajustes>"` ou `harness spec refine <SPEC-ID>`) — proibido fragmentar criando spec duplicada.
+     - **Similaridade Média (`0.5 <= score < 0.8`):** Consultar explicitamente o operador (HITL): `[1] Evoluir SPEC-XXX existente` ou `[2] Criar nova spec independente`.
+     - **Similaridade Baixa (`score < 0.5`):** Criar nova spec sequencial (`SPEC-YYY-<slug>.md`) a partir de `specs/SPEC-TEMPLATE.md`.
+2. **Concepção, Evolução Contínua (Living Specs) e Refinamento Semântico:**
    - Estruture toda Spec Mestre em `specs/SPEC-XXX-<slug>.md` obedecendo `specs/SPEC-TEMPLATE.md`:
      - Frontmatter obrigatório: `spec_id`, `title`, `product`, `capability`, `scope` (`platform` | `product-specific`), `bounded_context`, `origin_module`, `target_repositories` (`repo`, `wave: 1|2`, `role`), `prompts` (quando envolver IA/LLM) e `status`.
      - Estruture `## 2. Escopo e Repositórios Afetados` e `## 3. Contratos de Interface` com **subseções H3 por repositório** para permitir o fan-out cirúrgico e o sync-back sem corromper outros spokes.
      - Inclua `§3.1` (Viabilidade Técnica / Spike Wave 0 quando experimental), `§3.5` (Governança de Prompts), `## 4. Critérios de Aceitação (Gherkin)` (`Dado / Quando / Então`) e `## 5. Plano de Rollout e Compatibilidade SemVer`.
-   - Ao refinar uma spec, **reescreva e consolide** as seções afetadas diretamente no Markdown (nunca apenas anexe notas brutas no rodapé deixando decisões anteriores em conflito).
-2. **Os 4 Gates Humanos Obrigatórios + Gate 5 (Simétricos Local & Cloud):**
+   - Ao evoluir ou refinar uma spec existente, **reescreva e consolide** as seções afetadas diretamente no Markdown (nunca apenas anexe notas brutas no rodapé), preservando tarefas concluídas como **congeladas (`frozen_tasks`)** e atualizando `spec_version` em SemVer (`PATCH` texto, `MINOR` novas tarefas/ondas, `MAJOR` quebra de contrato com migração).
+3. **Os 4 Gates Humanos Obrigatórios + Gate 5 e Sync de Capacidades (SPEC-011):**
    - **Gate 1:** Criação de novo repositório (`[y/N]` ou Environment Approval).
-   - **Gate 2:** Aprovação da Spec (`harness spec approve` ou PR Merge no Hub).
+   - **Gate 2:** Aprovação da Spec (`harness spec approve` ou PR Merge no Hub). **Obrigatório no Gate 2 (SPEC-011):** o **mesmo agente autor** da spec deve avaliar e atualizar `capabilities/<capability_id>/capability.yaml` (linguagem ubíqua, `context_map`, contratos e `specs: APPROVED`) e `products/<product_id>.yaml` quando aplicável.
    - **Gate 3:** Code Review e Merge do PR em cada spoke (Cross-Repo Gate **Score >= 90/100**, proibido merge direto na `main`).
    - **Gate 4:** Retomada humana quando sensores (`just verify`) quebrarem.
    - **Gate 5:** Fechamento transacional (`harness spec finish`) com promoção atômica de prompts para `production` no Langfuse e sincronização de `runtime_contracts`/`implemented_specs`.
-3. **Execução pela CLI (`6 Atividades Canônicas: init ➔ plan ➔ resume ➔ verify ➔ gate ➔ sync-hub`):**
+4. **Execução pela CLI (`6 Atividades Canônicas: init ➔ plan ➔ resume ➔ verify ➔ gate ➔ sync-hub`):**
    ```bash
    harness install --path <hub_ou_spoke> --with-superpowers
    harness spec plan specs/SPEC-XXX-<slug>.md --dir specs --manifest manifest.yaml --mode local|remote --ci
+   harness spec update SPEC-XXX --prompt "<evolução>"
    harness spec refine SPEC-XXX --prompt "<ajustes>" --manifest manifest.yaml --ci
    harness spec approve SPEC-XXX
    harness spec run SPEC-XXX --agent pydantic-coder

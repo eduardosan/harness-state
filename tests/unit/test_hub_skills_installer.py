@@ -47,6 +47,11 @@ def test_install_module_harness_on_spec_hub_installs_hub_and_bug_skills(
     assert "H3" in hub_text
     assert "Score >= 90" in hub_text
     assert "Gate 1" in hub_text and "Gate 4" in hub_text
+    assert "SPEC-011" in hub_text
+    assert "harness spec update" in hub_text
+    assert "frozen_tasks" in hub_text
+    assert "score >= 0.8" in hub_text
+    assert "mesmo agente autor" in hub_text
 
     bug_skill = skills_dir / "bug-workflow" / "SKILL.md"
     assert bug_skill.is_file()

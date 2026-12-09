@@ -24,14 +24,18 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 
 ## 2. Mapeamento do Fluxo Superpowers ➔ Federated SDD
 
-### A. Fase de Concepção, Brainstorming e Refinamento (`superpowers:brainstorming`)
+### A. Fase de Concepção, Descoberta Prévia (SPEC-011), Brainstorming e Refinamento (`superpowers:brainstorming`)
 - Quando o usuário expressar uma nova necessidade ("Quero criar X", "Precisamos integrar Y"):
+  - **Descoberta Prévia Obrigatória (SPEC-011):** ANTES de criar qualquer nova spec, varra `<project>-spec-hub/specs/SPEC-*.md` comparando domínio, `capability`, `bounded_context` e contratos (§3) para verificar se o tema já existe:
+    - **Similaridade Alta (`score >= 0.8`):** Evolua a spec existente (`harness spec update SPEC-XXX --prompt "<ajustes>"` / `harness spec refine SPEC-XXX`), congelando tarefas concluídas (`frozen_tasks`) e incrementando `spec_version` (SemVer).
+    - **Similaridade Média (`0.5 <= score < 0.8`):** Consulte o operador (HITL) entre evoluir a spec existente ou criar uma nova independente.
+    - **Similaridade Baixa (`score < 0.5`):** Prossiga com a criação de uma nova spec sequencial (`SPEC-YYY-<slug>.md`).
   - Invoque a metodologia de `brainstorming` para fazer perguntas socráticas e delimitar a intenção.
   - Ao convergir o design, **estruture o resultado diretamente como uma Spec Mestre** em `<project>-spec-hub/specs/SPEC-XXX.md`.
   - Garanta os metadados no frontmatter: `spec_id`, `product`, `capability`, `scope`, `bounded_context`, `origin_module`, `target_repositories` (com ordenação de ondas `wave: 1` para SDKs/libs e `wave: 2` para agentes/consumidores) e `prompts:` quando aplicável.
   - Organize `## 2. Escopo` e `## 3. Contratos` com **subseções H3 por repositório** para o fan-out cirúrgico.
-  - Para refinar uma spec existente preservando tarefas concluídas, reescreva as seções diretamente ou execute `harness spec refine SPEC-XXX --prompt "<ajustes>"`.
-  - Obtenha a aprovação formal do usuário (Gate 2) antes de planejar a execução.
+  - Para evoluir ou refinar uma spec existente preservando tarefas concluídas (`frozen_tasks`), reescreva as seções diretamente ou execute `harness spec update SPEC-XXX --prompt "<ajustes>"` / `harness spec refine SPEC-XXX --prompt "<ajustes>"`.
+  - Obtenha a aprovação formal do usuário (**Gate 2**) antes de planejar a execução. No Gate 2 (`harness spec approve`), **o mesmo agente autor** deve sincronizar `capabilities/<capability_id>/capability.yaml` e `products/<product_id>.yaml` (SPEC-011).
   - **Override de caminho (SSOT):** onde `brainstorming` indicaria gravar o
     design doc em `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`, grave
     a spec no SSOT federado: `<project>-spec-hub/specs/SPEC-XXX.md` (mestre) ou
