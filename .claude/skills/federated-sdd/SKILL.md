@@ -74,11 +74,13 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 - Se qualquer sensor falhar (`ruff`, `pyright`, `import-linter`, `pytest`), utilize o feedback prescritivo de `.harness/sensors/format_feedback.sh` para investigar a causa raiz sistematicamente antes de tentar correções pontuais.
 
 ### E. Fase de Entrega, Gate Transacional e Sync-Hub (`superpowers:requesting-code-review`)
-- Com o `just verify` 100% verde, envie a branch e abra o Pull Request (é OBRIGATÓRIO incluir `Closes #<issue>` no corpo do PR para encerramento automático da issue no merge):
+- **No Spec Hub (Planejamento & Gate 2):** versione `specs/SPEC-XXX-<slug>.md` (com `prompts:` e `§3.5`), `capabilities/<capability_id>/capability.yaml` e `products/<product_id>.yaml` na branch dedicada `spec/SPEC-XXX-<slug>`, faça `git push -u origin spec/SPEC-XXX-<slug>` e abra PR via `gh pr create`.
+- **Nos Spokes (Implementação):** com o `just verify` 100% verde, envie a branch (incluindo código, testes TDD, fallback local de prompts `prompts.py` e sub-spec se atualizada) e abra o Pull Request (é OBRIGATÓRIO incluir `Closes #<issue>` no corpo do PR para encerramento automático da issue no merge):
   ```bash
   git push -u origin feat/spec-xxx-...
   gh pr create --title "feat(<escopo>): implementar SPEC-XXX" --body "... Closes #<issue>"
   ```
+- **Proteções Git/GitHub:** nunca commitar, fazer merge ou push direto na `main` e **nunca** criar ou enviar tags (`git tag`, `git push --tags`).
 - Notifique o State Tracker:
   ```bash
   harness update SPEC-XXX task-1 READY --pr <URL_DO_PR>

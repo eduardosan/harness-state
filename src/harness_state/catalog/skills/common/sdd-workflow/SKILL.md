@@ -33,3 +33,7 @@ Alinhado a `docs/architecture/federated-sdd-platform.md` e `SPEC-011`:
    - `4. verify`: `just verify` + PR + `harness update SPEC-XXX <task> READY --pr <N>`.
    - `5. gate`: Cross-Repo Harness Gate (contratos + LLM-as-a-Judge **Score >= 90/100**; isenção para diffs puramente `.md`) + **Gate 3** (Code Review).
    - `6. sync-hub`: `harness spec sync-hub` + `harness spec finish SPEC-XXX` (Gate 5: promoção atômica de prompts no Langfuse para `production` e atualização de `runtime_contracts`/`implemented_specs`).
+5. **Entregáveis Obrigatórios no GitHub (Branches, PRs e Issues):**
+   - **No Spec Hub:** enviar em branch `spec/SPEC-XXX-<slug>` (`git push -u origin spec/SPEC-XXX-<slug>` + `gh pr create`) a spec mestre (`specs/SPEC-XXX-<slug>.md` com `prompts:` + `§3.5`) e os arquivos atualizados no Gate 2 (`capabilities/<id>/capability.yaml`, `products/<id>.yaml`).
+   - **Nos Spokes:** enviar em branch dedicada (`git push -u origin feat/spec-xxx-<slug>` + `gh pr create` com **`Closes #<issue>`**) código, testes TDD (`Business Rule:`), fallback local de prompts (`prompts.py`) e sub-spec atualizada após `just verify` 100% verde.
+   - **Proibido:** commitar/fazer push direto na `main` ou criar/enviar tags (`git tag`, `git push --tags`).

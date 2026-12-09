@@ -98,3 +98,23 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
   - **Download prévio:** Baixar a versão vigente do Langfuse no início de `harness spec run` / `harness bug run`.
   - **Rascunho (`draft`):** Salvar novas versões como `draft` no Langfuse e sincronizar o arquivo local de fallback (`prompts.py`) durante a onda.
   - **Promoção Atômica (`production`):** Promover todos os prompts vinculados atomicamente para `production` somente no fechamento transacional (`harness spec finish` / `harness bug finish`) após Cross-Repo Gate aprovado (**Score >= 90/100**).
+
+## 5. Entregáveis Obrigatórios no GitHub (Hub, Spokes, Issues e PRs)
+
+Tudo o que precisa ser enviado ao GitHub deve obedecer estritamente às regras de proteção de branch e rastreabilidade:
+
+1. **No Spec Hub (Planejamento & Gate 2):**
+   - Crie branch dedicada a partir de `main` atualizada (`git checkout -b spec/SPEC-XXX-<slug>`) — **nunca** commite ou deixe arquivos untracked na `main`.
+   - Versione e envie: `specs/SPEC-XXX-<slug>.md` (com `prompts:` + `§3.5`), `capabilities/<capability-id>/capability.yaml` e `products/<product-id>.yaml` (atualizados no Gate 2 pelo mesmo agente autor).
+   - Envie e abra PR no Hub:
+     ```bash
+     git push -u origin spec/SPEC-XXX-<slug>
+     gh pr create --title "docs(spec): SPEC-XXX <resumo>" --body "<resumo estruturado>"
+     ```
+2. **Nos Spokes (Ondas de Implementação & Bugs):**
+   - Branch dedicada a partir de `main` (`feat/spec-xxx-<slug>` ou `agent/bug-issue-{N}-{slug}`), nunca direto na `main`.
+   - Envie: código + testes TDD (`tests/unit/` com `Business Rule:`), fallback local de prompts (`prompts.py`), sub-spec atualizada (`specs/SPEC-XXX.md`) quando refinada e `just verify` 100% verde.
+   - Envie a branch (`git push -u origin <branch>`) e abra o PR via `gh pr create` incluindo obrigatoriamente **`Closes #<issue>`** (ou **`Fixes #<issue>`** + `Ref: SPEC-XXX` em bugs).
+3. **Issues e Proteções Absolutas:**
+   - Specs: o fan-out cria/vincula Issues por onda/spoke (`parent_spec`, `task_id`, `wave`). Bugs: a Issue é o SSOT (`bug:planned` ➔ `bug:ready` ➔ `bug:reproduced` ➔ comentário de RCA + log curado `--cloud-log`).
+   - **Proibido ao agente:** push/commit/merge direto na `main` e criação/envio de tags (`git tag`, `git push --tags`) — tags de release são exclusivas do operador humano ou esteiras autorizadas.

@@ -208,3 +208,26 @@ def test_hub_and_sdd_skills_mandate_langfuse_prompt_mapping_and_planning_branch(
     assert "symbol" in bug_text
     assert "Langfuse" in bug_text
     assert "§3.5" in bug_text
+
+
+def test_hub_and_sdd_skills_define_complete_github_delivery_contract(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Skills definem tudo que precisa ser enviado ao GitHub."""
+    (tmp_path / "manifest.yaml").write_text("repositories: []\n", encoding="utf-8")
+    install_module_harness(project_root=tmp_path)
+    skills_dir = tmp_path / ".claude" / "skills"
+
+    for skill_name in ("hub-orchestration", "sdd-workflow", "federated-sdd"):
+        text = (skills_dir / skill_name / "SKILL.md").read_text(encoding="utf-8")
+        assert "gh pr create" in text
+        assert "git push -u origin" in text
+        assert "git tag" in text
+        assert "Closes #<issue>" in text or "Closes #" in text
+        assert "capability.yaml" in text
+
+    bug_text = (skills_dir / "bug-workflow" / "SKILL.md").read_text(encoding="utf-8")
+    assert "gh pr create" in bug_text
+    assert "git push -u origin" in bug_text
+    assert "Fixes #<issue>" in bug_text
+    assert "git tag" in bug_text
