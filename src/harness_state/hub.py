@@ -258,7 +258,9 @@ def init_spec_hub(
 
     gitignore = hub_root / ".gitignore"
     if not gitignore.exists():
-        gitignore.write_text(".harness/\n__pycache__/\n*.log\n", encoding="utf-8")
+        gitignore.write_text(
+            ".harness/\n.flywheel_src/\n__pycache__/\n*.log\n", encoding="utf-8"
+        )
 
     manifest_payload = build_initial_manifest_payload(
         hub_name=hub_root.name,

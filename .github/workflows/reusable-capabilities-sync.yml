@@ -51,8 +51,8 @@ jobs:
         run: |
           set -eo pipefail
           PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}"
-          uv run --with "$PKG_SPEC" python -m harness_state.capabilities audit --spec-hub-dir .
-          uv run --with "$PKG_SPEC" python -m harness_state.capabilities sync --spec-hub-dir .
+          uv run --no-project --with "$PKG_SPEC" python -m harness_state.capabilities audit --spec-hub-dir .
+          uv run --no-project --with "$PKG_SPEC" python -m harness_state.capabilities sync --spec-hub-dir .
 
       - name: Verificar se há alterações nos contratos
         id: git-check

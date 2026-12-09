@@ -10,6 +10,11 @@ on:
         required: false
         type: string
         default: ".spectral.yaml"
+      harness_state_ref:
+        description: "Ref/tag/branch do harness-state usada para executar o sensor de CI/CD"
+        required: false
+        type: string
+        default: "main"
 
 permissions:
   contents: read
@@ -27,6 +32,14 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
       - name: Install Spec Linters
         run: |
           set -eo pipefail
@@ -43,16 +56,16 @@ jobs:
           RULESET_PATH: ${{ inputs.ruleset_path }}
         run: |
           set -eo pipefail
-          if ls specs/**/*.yaml 1> /dev/null 2>&1 || ls specs/**/*.json 1> /dev/null 2>&1; then
+          if [ -d "specs" ] && find specs -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | grep -q .; then
             spectral lint "specs/**/*.{yaml,yml,json}" --ruleset "$RULESET_PATH"
           else
             echo "Nenhum contrato OpenAPI detectado em specs/ para validar nesta execucao."
           fi
 
-      - name: Validar Sensores de CI/CD (se presentes)
+      - name: Validar Sensores de CI/CD via Harness State
+        env:
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
         run: |
           set -eo pipefail
-          if [ -f ".harness/sensors/cicd_sensor.py" ]; then
-            python3 -m pip install --quiet pyyaml
-            python3 .harness/sensors/cicd_sensor.py .
-          fi
+          PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}"
+          uv run --no-project --with "$PKG_SPEC" python -m harness_state.sensors.cicd_sensor .

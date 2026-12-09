@@ -24,6 +24,12 @@ FLYWHEEL_WORKFLOW_NAMES: tuple[str, ...] = (
     "release.yml",
 )
 
+LEGACY_FLYWHEEL_WORKFLOW_NAMES: tuple[str, ...] = (
+    "agent.yml",
+    "spec-dispatch.yml",
+    "capabilities-sync.yml",
+)
+
 # Templates de arquivos gerados
 FLYWHEEL_PYPROJECT_TEMPLATE = """[project]
 name = "{name}"
@@ -195,6 +201,13 @@ def sync_flywheel_workflows(
         if not dry_run:
             write_file(workflows_dir / filename, content)
         updated.append(rel_path)
+
+    for legacy_name in LEGACY_FLYWHEEL_WORKFLOW_NAMES:
+        if (workflows_dir / legacy_name).is_file():
+            console.print(
+                f"  [yellow]Aviso:[/yellow] workflow legado órfão detectado em "
+                f".github/workflows/{legacy_name} — remova após validar os novos thin callers."
+            )
     return updated
 
 
@@ -517,7 +530,8 @@ def update_flywheel(
 
     if sync_deps:
         console.print("[bold cyan]Instalando dependências atualizadas...[/bold cyan]")
-        result = run_command(["uv", "sync", "--frozen"], cwd=path)
+        sync_cmd = ["uv", "sync", "--frozen"] if (path / "uv.lock").is_file() else ["uv", "sync"]
+        result = run_command(sync_cmd, cwd=path)
         if result.returncode != 0:
             console.print(
                 f"[red]✗[/red] Falha ao instalar dependências: {result.stderr}"

@@ -66,14 +66,6 @@ jobs:
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
-      - name: Checkout Flywheel Execution Engine
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ inputs.flywheel_repo }}
-          path: '.flywheel_src'
-          ref: ${{ inputs.flywheel_ref }}
-          token: ${{ steps.app-token.outputs.token || secrets.FLYWHEEL_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -81,11 +73,6 @@ jobs:
 
       - name: Instalar uv
         uses: astral-sh/setup-uv@v4
-
-      - name: Sincronizar Dependências do Flywheel (uv.lock canônico)
-        run: |
-          set -eo pipefail
-          uv sync --frozen --project .flywheel_src
 
       - name: Determinar Parâmetros de Execução
         id: params
@@ -102,6 +89,10 @@ jobs:
             PR_NUM="$INPUT_HUB_PR"
             DRY_RUN="$INPUT_DRY_RUN"
           else
+            if [ -z "$BASE_REF" ]; then
+              echo "::error::spec_path é obrigatório quando executado fora de pull_request (BASE_REF vazio)."
+              exit 1
+            fi
             # Business Rule: grep retorna exit code 1 quando nenhuma spec raiz foi alterada no PR, o que é tratado explicitamente como no-op.
             SPEC_FILE=$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
             if [ -z "$SPEC_FILE" ]; then
@@ -109,7 +100,7 @@ jobs:
               SPEC_FILE=$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^specs/[^/]+\.md$' | head -n 1 || true)
             fi
             PR_NUM="$PR_NUMBER"
-            DRY_RUN="false"
+            DRY_RUN="$INPUT_DRY_RUN"
           fi
 
           if [ -z "$SPEC_FILE" ]; then
@@ -117,7 +108,12 @@ jobs:
             exit 0
           fi
 
-          if grep -qiE "^status:\s*(MERGED|ARCHIVED|CLOSED|COMPLETED)" "$SPEC_FILE" 2>/dev/null; then
+          if [ ! -f "$SPEC_FILE" ]; then
+            echo "::error::Arquivo de spec não encontrado: $SPEC_FILE"
+            exit 1
+          fi
+
+          if grep -qiE '^status:\s*["'\'']?(MERGED|ARCHIVED|CLOSED|COMPLETED)["'\'']?' "$SPEC_FILE"; then
             echo "Spec $SPEC_FILE possui status MERGED/ARCHIVED/CLOSED/COMPLETED. Fan-out ignorado para specs já finalizadas."
             exit 0
           fi
@@ -131,6 +127,9 @@ jobs:
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
+          FALLBACK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FLYWHEEL_REPO: ${{ inputs.flywheel_repo }}
+          FLYWHEEL_REF: ${{ inputs.flywheel_ref }}
           SPEC_FILE: ${{ steps.params.outputs.spec_file }}
           PR_NUM: ${{ steps.params.outputs.pr_number }}
           DRY_RUN: ${{ steps.params.outputs.dry_run }}
@@ -141,29 +140,23 @@ jobs:
           elif [ -n "$DISPATCH_TOKEN" ]; then
             export GH_TOKEN="$DISPATCH_TOKEN"
           else
-            export GH_TOKEN="${{ secrets.GITHUB_TOKEN }}"
+            export GH_TOKEN="$FALLBACK_TOKEN"
           fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "DRY RUN: fan-out validado para ${SPEC_FILE} (hub=${GITHUB_REPOSITORY}, pr=${PR_NUM:-n/a}, flywheel=${FLYWHEEL_REPO}@${FLYWHEEL_REF}). Nenhuma alteração remota executada."
+            exit 0
+          fi
+
+          FLYWHEEL_DIR="${RUNNER_TEMP}/flywheel_src"
+          rm -rf "$FLYWHEEL_DIR"
+          git clone --depth 1 --branch "$FLYWHEEL_REF" "https://x-access-token:${GH_TOKEN}@github.com/${FLYWHEEL_REPO}.git" "$FLYWHEEL_DIR"
+          uv sync --frozen --project "$FLYWHEEL_DIR"
 
           echo "Verificando autenticação no GitHub CLI:"
           # Business Rule: Verificação não-bloqueante de autenticação para fins de telemetria e diagnóstico.
           gh auth status || true
 
-          EXTRA_ARGS=""
-          if [ -n "$PR_NUM" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --hub-pr $PR_NUM"
-          fi
-          if [ "$DRY_RUN" = "true" ]; then
-            EXTRA_ARGS="$EXTRA_ARGS --dry-run"
-          fi
-
-          if uv run --project .flywheel_src python -c "import flywheel.fanout" >/dev/null 2>&1; then
-            uv run --project .flywheel_src --frozen python -m flywheel.fanout \
-              --spec "$SPEC_FILE" \
-              --manifest manifest.yaml \
-              --hub-repo "${{ github.repository }}" \
-              $EXTRA_ARGS
-          else
-            uv run --project .flywheel_src --frozen harness spec fanout \
-              "$SPEC_FILE" \
-              -m manifest.yaml
-          fi
+          uv run --project "$FLYWHEEL_DIR" --frozen harness spec fanout \
+            "$SPEC_FILE" \
+            -m manifest.yaml

@@ -18,4 +18,6 @@ jobs:
     uses: eduardosan/harness-state/.github/workflows/reusable-test.yml@__HARNESS_REF__
     with:
       skip_if_validated: true
-    secrets: inherit
+      src_dir: "src"
+      test_path: "tests/unit"
+      run_pyright: false

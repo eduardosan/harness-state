@@ -531,7 +531,7 @@ class DomainInspector:
                         "methods": method_names,
                     }
                 )
-            contracts: dict[str, Any] = dict(capability.runtime_contracts)
+            contracts: dict[str, Any] = dict(capability.runtime_contracts or {})
             contracts["classes"] = formatted_classes
             capability.runtime_contracts = contracts
 

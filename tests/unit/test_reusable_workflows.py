@@ -220,6 +220,8 @@ def test_reusable_spec_dispatch_and_lint_contracts() -> None:
     assert "MERGED|ARCHIVED|CLOSED|COMPLETED" in dispatch_content
     assert "BOT_APP_ID" in dispatch_content
     assert "harness spec fanout" in dispatch_content
+    assert '[ ! -f "$SPEC_FILE" ]' in dispatch_content
+    assert 'if [ "$DRY_RUN" = "true" ]; then' in dispatch_content
     dispatch_validator = CICDValidator(repo_root)
     dispatch_validator.validate_file(dispatch_path)
     assert dispatch_validator.violations == []
@@ -228,14 +230,42 @@ def test_reusable_spec_dispatch_and_lint_contracts() -> None:
     assert "workflow_call" in lint_content
     assert "markdownlint" in lint_content
     assert "spectral" in lint_content
+    assert "pip install" not in lint_content
+    assert "astral-sh/setup-uv" in lint_content
+    assert "find specs" in lint_content
+    assert "harness_state.sensors.cicd_sensor" in lint_content
     lint_validator = CICDValidator(repo_root)
     lint_validator.validate_file(lint_path)
     assert lint_validator.violations == []
 
 
+def test_reusable_test_and_release_support_flywheel_inputs() -> None:
+    """Business Rule: reusable-test.yml e reusable-release.yml aceitam inputs para consumo por Flywheels."""
+    repo_root = Path(__file__).resolve().parents[2]
+    test_wf = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "reusable-test.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    release_wf = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "reusable-release.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    test_inputs = test_wf[True]["workflow_call"]["inputs"]
+    assert "src_dir" in test_inputs
+    assert "test_path" in test_inputs
+    assert "run_pyright" in test_inputs
+
+    release_inputs = release_wf[True]["workflow_call"]["inputs"]
+    assert "test_path" in release_inputs
+    assert "run_pyright" in release_inputs
+
+
 def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
-    """Business Rule: Catálogo deve fornecer thin callers válidos de Hub e Flywheel apontando para harness-state."""
+    """Business Rule: Catálogo deve fornecer thin callers válidos de Hub e Flywheel com secrets explícitos."""
     from harness_state.installer import get_catalog_root
+    from harness_state.sensors.cicd_sensor import CICDValidator
 
     catalog_pipeline = get_catalog_root() / "pipeline"
     expected_templates = {
@@ -263,7 +293,19 @@ def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
         )
         assert "paralax-ia" not in rendered
         assert "flywheel.capabilities" not in rendered
-        for job_cfg in parsed.get("jobs", {}).values():
-            assert "uses" in job_cfg
-            assert "steps" not in job_cfg
+        assert "secrets: inherit" not in rendered
+        assert "SPEC-001-crm-healthcheck.md" not in rendered
+        validator = CICDValidator(catalog_pipeline)
+        validator.validate_file(template_path)
+        assert validator.violations == [], f"{role}/{filename}: {validator.violations}"
+
+        if (role, filename) == ("flywheel", "tag-code-evaluation.yml"):
+            assert "repository_dispatch" in rendered
+            assert "BOT_APP_ID" in rendered
+            assert "evaluate-tag" in parsed["jobs"]
+            assert "uses" in parsed["jobs"]["evaluate-tag"]
+        else:
+            for job_cfg in parsed.get("jobs", {}).values():
+                assert "uses" in job_cfg
+                assert "steps" not in job_cfg
 

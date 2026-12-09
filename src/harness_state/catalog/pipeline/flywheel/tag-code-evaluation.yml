@@ -1,6 +1,7 @@
 name: Tag Code Evaluation Gate
 
 # Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-015).
+# Gera token efêmero via GitHub App (BOT_APP_ID) e delega a avaliação ao reusable-tag-evaluation.yml.
 
 on:
   push:
@@ -22,19 +23,48 @@ on:
         required: false
         default: ""
         type: string
+      fast:
+        description: "Executar avaliação rápida com voto único (< 1 min)"
+        required: false
+        default: true
+        type: boolean
+  repository_dispatch:
+    types: [tag-code-evaluation, cross-repo-gate]
+
+concurrency:
+  group: tag-evaluation-${{ github.event.client_payload.tag || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
   statuses: write
 
 jobs:
-  tag-gate:
+  generate-token:
+    name: "Gerar Token Temporário de Instalação da GitHub App"
+    runs-on: ubuntu-latest
+    outputs:
+      token: ${{ steps.app-token.outputs.token }}
+    steps:
+      - name: Gerar Token da GitHub App
+        id: app-token
+        # Business Rule: Token da app é opcional quando executado sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+  evaluate-tag:
     name: "Harness Tag Gate"
+    needs: generate-token
     uses: eduardosan/harness-state/.github/workflows/reusable-tag-evaluation.yml@__HARNESS_REF__
     with:
-      tag: ${{ inputs.tag || github.ref_name }}
-      target_repo: ${{ inputs.target_repo || '' }}
-      commit_sha: ${{ inputs.commit_sha || '' }}
-      fast: true
+      tag: ${{ inputs.tag || github.event.client_payload.tag || github.ref_name }}
+      target_repo: ${{ inputs.target_repo || github.event.client_payload.target_repo || '' }}
+      commit_sha: ${{ inputs.commit_sha || github.event.client_payload.commit_sha || '' }}
+      fast: ${{ inputs.fast != false && github.event.client_payload.fast != false }}
       runs_on: self-hosted
-    secrets: inherit
+    secrets:
+      token: ${{ needs.generate-token.outputs.token || secrets.GITHUB_TOKEN }}

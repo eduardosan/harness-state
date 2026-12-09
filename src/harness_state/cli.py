@@ -1112,13 +1112,30 @@ def flywheel_init(
 @click.option(
     "--dry-run", is_flag=True, help="Apenas mostra o que seria alterado sem aplicar"
 )
+@click.option(
+    "--sync/--no-sync",
+    "sync_deps",
+    default=True,
+    show_default=True,
+    help="Executa `uv sync` após regenerar workflows (use --no-sync para atualizar apenas CI/CD)",
+)
 def flywheel_update(
-    path: Path, version: str | None, harness_ref: str, dry_run: bool
+    path: Path,
+    version: str | None,
+    harness_ref: str,
+    dry_run: bool,
+    sync_deps: bool,
 ) -> None:
     """Atualiza um Flywheel existente: regenera workflows thin callers, bump de versões e valida imports."""
     from .flywheel import update_flywheel
 
-    update_flywheel(path, version=version, dry_run=dry_run, harness_ref=harness_ref)
+    update_flywheel(
+        path,
+        version=version,
+        dry_run=dry_run,
+        harness_ref=harness_ref,
+        sync_deps=sync_deps,
+    )
 
 
 @flywheel_group.command(name="status")

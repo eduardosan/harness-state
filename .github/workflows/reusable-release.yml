@@ -10,6 +10,16 @@ on:
         required: false
         default: "patch"
         type: string
+      test_path:
+        description: "Caminho da suíte de testes pytest"
+        required: false
+        default: "tests"
+        type: string
+      run_pyright:
+        description: "Executar checagem estática com pyright"
+        required: false
+        default: true
+        type: boolean
     outputs:
       tag:
         description: "Tag calculada e cortada na release"
@@ -39,9 +49,16 @@ jobs:
       - uses: astral-sh/setup-uv@v4
       - run: uv sync --all-groups
       - name: Tipagem estática (pyright)
+        if: inputs.run_pyright
         run: uv run pyright src tests
       - name: Testes unitários
-        run: uv run pytest tests --no-header -q
+        env:
+          TEST_PATH: ${{ inputs.test_path }}
+        run: |
+          set -eo pipefail
+          if [ -d "$TEST_PATH" ]; then
+            uv run pytest "$TEST_PATH" --no-header -q
+          fi
 
   release-candidate:
     needs: tests

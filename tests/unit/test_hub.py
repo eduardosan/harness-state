@@ -75,6 +75,7 @@ def test_init_spec_hub_scaffolds_full_structure_and_thin_callers(
 
     assert not (hub_dir / ".github" / "workflows" / "bug-post-merge.yml").exists()
     assert not (hub_dir / ".github" / "workflows" / "tag-gate.yml").exists()
+    assert ".flywheel_src/" in (hub_dir / ".gitignore").read_text(encoding="utf-8")
 
 
 def test_init_spec_hub_refuses_non_empty_directory(tmp_path: Path) -> None:

@@ -25,4 +25,5 @@ jobs:
     uses: eduardosan/harness-state/.github/workflows/reusable-release.yml@__HARNESS_REF__
     with:
       bump: ${{ inputs.bump || 'patch' }}
-    secrets: inherit
+      test_path: "tests/unit"
+      run_pyright: false

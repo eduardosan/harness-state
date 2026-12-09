@@ -214,3 +214,31 @@ def test_update_flywheel_regenerates_workflows_and_respects_dry_run(
     updated_text = wf_path.read_text(encoding="utf-8")
     assert "reusable-test.yml@v1.4.0" in updated_text
     assert "Outdated Legacy Workflow" not in updated_text
+
+
+def test_cli_flywheel_update_supports_no_sync_flag_and_warns_legacy_workflows(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: `harness flywheel update --no-sync` funciona sem uv.lock e alerta sobre workflows legados órfãos."""
+    from click.testing import CliRunner
+
+    from harness_state.cli import main
+
+    target = tmp_path / "cli-flywheel"
+    init_flywheel(target, harness_ref="main")
+    legacy_agent = target / ".github" / "workflows" / "agent.yml"
+    legacy_agent.write_text("name: Legacy Agent\n", encoding="utf-8")
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        ["flywheel", "update", str(target), "--harness-ref", "v1.5.0", "--no-sync"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "agent.yml" in res.output
+    assert (
+        "reusable-test.yml@v1.5.0"
+        in (target / ".github" / "workflows" / "unit-tests.yml").read_text(
+            encoding="utf-8"
+        )
+    )

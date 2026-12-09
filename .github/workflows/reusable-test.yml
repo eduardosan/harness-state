@@ -1,12 +1,27 @@
 name: Reusable Test Suite and CI Gate
 
-# Suíte de testes e validação contínua com desduplicação de CI no merge da main (SPEC-012).
+# Suíte de testes e validação contínua com desduplicação de CI no merge da main (SPEC-012 / SPEC-015).
 
 on:
   workflow_call:
     inputs:
       skip_if_validated:
         description: "Pular execução se o commit já foi aprovado em check run anterior"
+        required: false
+        type: boolean
+        default: true
+      src_dir:
+        description: "Diretório fonte para sensores AST, ruff e isort"
+        required: false
+        type: string
+        default: "src/harness_state/"
+      test_path:
+        description: "Caminho da suíte de testes pytest"
+        required: false
+        type: string
+        default: "tests"
+      run_pyright:
+        description: "Executar checagem estática com pyright"
         required: false
         type: boolean
         default: true
@@ -27,6 +42,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -eo pipefail
+          # Business Rule: Ausência de check-run prévio aprovado apenas indica que a suíte deve ser executada normalmente.
           PREV_CHECK=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
             --jq '.check_runs[] | select(.name == "Test" or .name == "unit-tests" or .name == "Testes unitários") | select(.conclusion == "success") | .id' 2>/dev/null | head -n 1 || true)
 
@@ -43,25 +60,45 @@ jobs:
       - uses: astral-sh/setup-uv@v4
         if: steps.check-dedup.outputs.skip != 'true'
 
-      - name: Instalar dependências (incl. dev = pyright)
+      - name: Instalar dependências (incl. dev)
         if: steps.check-dedup.outputs.skip != 'true'
         run: uv sync --all-groups
 
       - name: Tipagem estática (pyright)
-        if: steps.check-dedup.outputs.skip != 'true'
+        if: steps.check-dedup.outputs.skip != 'true' && inputs.run_pyright
         run: uv run pyright src tests
 
       - name: "Sensores determinísticos de AST (Python Fluente, PYF001-PYF007)"
         if: steps.check-dedup.outputs.skip != 'true'
+        env:
+          SRC_DIR: ${{ inputs.src_dir }}
         run: |
-          uv run python -m harness_state.sensors.ast_sensor src/harness_state/
+          set -eo pipefail
+          if [ -d "$SRC_DIR" ]; then
+            uv run python -m harness_state.sensors.ast_sensor "$SRC_DIR"
+          fi
 
       - name: Testes unitários
         if: steps.check-dedup.outputs.skip != 'true'
-        run: uv run pytest tests --no-header -q
+        env:
+          TEST_PATH: ${{ inputs.test_path }}
+        run: |
+          set -eo pipefail
+          if [ -d "$TEST_PATH" ]; then
+            uv run pytest "$TEST_PATH" --no-header -q
+          fi
 
       - name: Estilo (ruff + isort)
         if: steps.check-dedup.outputs.skip != 'true'
+        env:
+          SRC_DIR: ${{ inputs.src_dir }}
+          TEST_PATH: ${{ inputs.test_path }}
         run: |
-          uv run ruff check src tests
-          uv run isort --check-only src tests
+          set -eo pipefail
+          TARGETS=""
+          if [ -d "$SRC_DIR" ]; then TARGETS="$TARGETS $SRC_DIR"; fi
+          if [ -d "$TEST_PATH" ]; then TARGETS="$TARGETS $TEST_PATH"; fi
+          if [ -n "$TARGETS" ]; then
+            uv run ruff check $TARGETS
+            uv run isort --check-only $TARGETS
+          fi
