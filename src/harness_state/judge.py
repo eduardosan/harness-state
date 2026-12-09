@@ -727,6 +727,11 @@ MAINTENANCE_POSITIVE_PHRASES = (
     "includes new tests",
     "new tests that enforce",
     "tests that enforce",
+    "do not violate any guideline",
+    "does not violate any guideline",
+    "not directly related to the guideline",
+    "not related to the guideline",
+    "introduces new test functions",
 )
 
 MAINTENANCE_NEGATIVE_REASONS = (
@@ -1304,15 +1309,21 @@ def build_single_rule_metric(model: OpenAIModel, rule: str, name: str) -> GEval:
         ),
         evaluation_steps=[
             "1. Identify the one guideline stated in the criteria.",
-            "2. Decide whether the code follows or violates that guideline.",
+            (
+                "2. Check strictly whether the code contains a concrete "
+                "violation of that guideline. If the diff only touches docs, "
+                "skills, or unit tests unrelated to the guideline, there is no "
+                "violation."
+            ),
             (
                 "3. Do not penalize the absence of anything unrelated "
                 "to the guideline; never require the snippet to be a "
                 "single function."
             ),
             (
-                "4. Score 1.0 if the guideline is followed; deduct "
-                "points only for a direct violation of it."
+                "4. Score 1.0 whenever no direct violation of the guideline is "
+                "found (including when the guideline is not applicable to the "
+                "diff); deduct points ONLY for a direct, concrete violation."
             ),
         ],
         evaluation_params=[
