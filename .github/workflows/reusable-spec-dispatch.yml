@@ -111,15 +111,15 @@ jobs:
             PR_NUM="$INPUT_HUB_PR"
             DRY_RUN="$INPUT_DRY_RUN"
           else
-            if [ -z "$BASE_REF" ]; then
-              echo "::error::spec_path é obrigatório quando executado fora de pull_request (BASE_REF vazio)."
-              exit 1
+            DIFF_RANGE="HEAD~1..HEAD"
+            if [ -n "$BASE_REF" ]; then
+              DIFF_RANGE="origin/${BASE_REF}...HEAD"
             fi
-            # Business Rule: grep retorna exit code 1 quando nenhuma spec raiz foi alterada no PR, o que é tratado explicitamente como no-op.
-            SPEC_FILE=$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
+            # Business Rule: grep retorna exit code 1 quando nenhuma spec raiz foi alterada, o que é tratado explicitamente como no-op.
+            SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
             if [ -z "$SPEC_FILE" ]; then
               # Business Rule: fallback de descoberta para specs sem prefixo SPEC-; ausência de correspondência resulta em no-op.
-              SPEC_FILE=$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^specs/[^/]+\.md$' | head -n 1 || true)
+              SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^specs/[^/]+\.md$' | head -n 1 || true)
             fi
             PR_NUM="$PR_NUMBER"
             DRY_RUN="$INPUT_DRY_RUN"
