@@ -1,0 +1,82 @@
+name: Agentic Hub Orchestrator
+
+# Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-016).
+
+on:
+  repository_dispatch:
+    types: [agent-run]
+  workflow_dispatch:
+    inputs:
+      target_repo:
+        description: "Repositório alvo (ex: org/repo)"
+        required: true
+        type: string
+      issue_number:
+        description: "Número da issue no repositório alvo"
+        required: true
+        type: string
+      spec_id:
+        description: "Identificador da spec no State Tracker (opcional)"
+        required: false
+        default: ""
+        type: string
+      task_id:
+        description: "Identificador da subtarefa na spec (opcional)"
+        required: false
+        default: ""
+        type: string
+      origin_run_id:
+        description: "ID do workflow de origem que gerou artefatos de vendor"
+        required: false
+        default: ""
+        type: string
+      has_vendor:
+        description: "Flag indicando se há artefatos de vendor wheels"
+        required: false
+        default: "false"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-${{ github.event.client_payload.repo || inputs.target_repo }}-${{ github.event.client_payload.issue_number || inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  orchestrate:
+    name: "Orquestração Headless do Agente"
+    uses: eduardosan/harness-state/.github/workflows/reusable-agentic-harness.yml@__HARNESS_REF__
+    with:
+      target_repo: ${{ github.event.client_payload.repo || inputs.target_repo }}
+      issue_number: ${{ github.event.client_payload.issue_number || inputs.issue_number }}
+      spec_id: ${{ github.event.client_payload.spec_id || inputs.spec_id || '' }}
+      task_id: ${{ github.event.client_payload.task_id || inputs.task_id || '' }}
+      origin_run_id: ${{ github.event.client_payload.origin_run_id || inputs.origin_run_id || '' }}
+      has_vendor: ${{ github.event.client_payload.has_vendor || inputs.has_vendor || 'false' }}
+      origin: ${{ github.event.client_payload.origin || '' }}
+      spec_hub_repo: ${{ vars.SPEC_HUB_REPO }}
+      spec_hub_org: ${{ vars.SPEC_HUB_ORG || github.repository_owner }}
+      flywheel_repo: ${{ vars.FLYWHEEL_REPO || github.repository }}
+      runs_on: self-hosted
+      harness_redis_host: ${{ vars.HARNESS_REDIS_HOST }}
+      harness_redis_port: ${{ vars.HARNESS_REDIS_PORT || '6379' }}
+      es_internal_url: ${{ vars.ES_INTERNAL_URL }}
+      es_external_url: ${{ vars.ES_EXTERNAL_URL }}
+      es_index: ${{ vars.ES_INDEX }}
+      llm_internal_base_url: ${{ vars.LLM_INTERNAL_BASE_URL || vars.OPENAI_BASE_URL }}
+      llm_external_base_url: ${{ vars.LLM_EXTERNAL_BASE_URL }}
+      llm_default_model: ${{ vars.LLM_DEFAULT_MODEL || 'opencode/glm-5.3-flash-free' }}
+      llm_judge_model: ${{ vars.LLM_JUDGE_MODEL }}
+      llm_judge_fallback_model: ${{ vars.LLM_JUDGE_FALLBACK_MODEL }}
+      langfuse_host: ${{ vars.LANGFUSE_HOST }}
+    secrets:
+      BOT_APP_ID: ${{ secrets.BOT_APP_ID }}
+      BOT_PRIVATE_KEY: ${{ secrets.BOT_PRIVATE_KEY }}
+      FLYWHEEL_DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      ES_TOKEN: ${{ secrets.ES_TOKEN }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}

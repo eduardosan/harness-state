@@ -280,7 +280,13 @@ def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
         ("hub", "spec-lint.yml"): "reusable-spec-lint.yml@main",
         ("flywheel", "tag-code-evaluation.yml"): "reusable-tag-evaluation.yml@main",
         ("flywheel", "unit-tests.yml"): "reusable-test.yml@main",
-        ("flywheel", "release.yml"): "reusable-release.yml@main",
+        ("flywheel", "release.yml"): "reusable-flywheel-release.yml@main",
+        ("flywheel", "dependency-update.yml"): "reusable-dependency-update.yml@main",
+        ("flywheel", "cross-repo-gate.yml"): "reusable-cross-repo-gate.yml@main",
+        ("flywheel", "bug-post-merge.yml"): "reusable-bug-post-merge.yml@main",
+        ("flywheel", "agentic-harness.yml"): "reusable-agentic-harness.yml@main",
+        ("flywheel", "flywheel-learner.yml"): "reusable-flywheel-learner.yml@main",
+        ("flywheel", "spec-ci.yml"): "reusable-spec-ci.yml@main",
     }
 
     for (role, filename), expected_target in expected_templates.items():
@@ -298,6 +304,7 @@ def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
             f"eduardosan/harness-state/.github/workflows/{expected_target}" in rendered
         )
         assert "paralax-ia" not in rendered
+        assert "192.168." not in rendered
         assert "flywheel.capabilities" not in rendered
         assert "secrets: inherit" not in rendered
         assert "SPEC-001-crm-healthcheck.md" not in rendered

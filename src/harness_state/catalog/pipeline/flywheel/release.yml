@@ -1,8 +1,12 @@
-name: Release
+name: Tag and Release from Main (post-squash only)
 
-# Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-015).
+# Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-016).
+# Delega para `reusable-flywheel-release.yml` no `harness-state`.
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       bump:
@@ -14,16 +18,24 @@ on:
           - patch
           - minor
           - major
+  pull_request_review:
+    types: [submitted]
 
 permissions:
   contents: write
-  actions: write
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   release:
-    name: "Orquestração de Release SemVer"
-    uses: eduardosan/harness-state/.github/workflows/reusable-release.yml@__HARNESS_REF__
+    name: "Release Pós-Squash (Harness State Reusable Workflow)"
+    uses: eduardosan/harness-state/.github/workflows/reusable-flywheel-release.yml@__HARNESS_REF__
     with:
-      bump: ${{ inputs.bump || 'patch' }}
-      test_path: "tests/unit"
-      run_pyright: false
+      bump: ${{ inputs.bump || '' }}
+      runs_on_gate: self-hosted
+      fast: true
+    secrets:
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

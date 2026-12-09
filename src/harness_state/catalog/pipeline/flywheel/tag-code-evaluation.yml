@@ -68,3 +68,5 @@ jobs:
       runs_on: self-hosted
     secrets:
       token: ${{ needs.generate-token.outputs.token || secrets.GITHUB_TOKEN }}
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
