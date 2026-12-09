@@ -25,15 +25,27 @@ on:
         required: false
         type: string
         default: "eduardosan/agentic-flywheel"
+      flywheel_owner:
+        description: "Owner/org do repositório Flywheel para geração do token da GitHub App"
+        required: false
+        type: string
+        default: "eduardosan"
       flywheel_ref:
         description: "Branch ou tag do repositório Flywheel"
         required: false
         type: string
         default: "main"
-    secrets:
-      FLYWHEEL_DISPATCH_TOKEN:
-        description: "Token opcional com permissão de leitura no repositório Flywheel privado"
+      redis_host:
+        description: "Host do Redis remoto do State Tracker (opcional; sem container Redis efêmero)"
         required: false
+        type: string
+        default: ""
+      redis_port:
+        description: "Porta do Redis remoto do State Tracker (opcional)"
+        required: false
+        type: string
+        default: ""
+    secrets:
       BOT_APP_ID:
         description: "App ID da GitHub App do ecossistema (opcional)"
         required: false
@@ -56,15 +68,25 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Gerar Token de Instalação da GitHub App (se secrets disponíveis)
+      - name: Gerar Token de Instalação da GitHub App (org do Spec Hub)
         id: app-token
-        # Business Rule: Token da app é opcional quando executado em forks ou sem segredos de app configurados; usa FLYWHEEL_DISPATCH_TOKEN ou GITHUB_TOKEN como fallback.
+        # Business Rule: Token da app é opcional quando executado em forks ou sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
         continue-on-error: true
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+
+      - name: Gerar Token de Instalação da GitHub App (org do Flywheel)
+        id: flywheel-app-token
+        # Business Rule: Token da app para a org do Flywheel é opcional quando já estamos na mesma org ou rodando em fork; usa app-token como fallback.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ inputs.flywheel_owner }}
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -126,21 +148,28 @@ jobs:
         if: steps.params.outputs.spec_file != ''
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
+          FLYWHEEL_APP_TOKEN: ${{ steps.flywheel-app-token.outputs.token }}
           FALLBACK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLYWHEEL_REPO: ${{ inputs.flywheel_repo }}
           FLYWHEEL_REF: ${{ inputs.flywheel_ref }}
           SPEC_FILE: ${{ steps.params.outputs.spec_file }}
           PR_NUM: ${{ steps.params.outputs.pr_number }}
           DRY_RUN: ${{ steps.params.outputs.dry_run }}
+          INPUT_REDIS_HOST: ${{ inputs.redis_host }}
+          INPUT_REDIS_PORT: ${{ inputs.redis_port }}
         run: |
           set -eo pipefail
           if [ -n "$APP_TOKEN" ]; then
             export GH_TOKEN="$APP_TOKEN"
-          elif [ -n "$DISPATCH_TOKEN" ]; then
-            export GH_TOKEN="$DISPATCH_TOKEN"
           else
             export GH_TOKEN="$FALLBACK_TOKEN"
+          fi
+
+          if [ -n "$INPUT_REDIS_HOST" ]; then
+            export HARNESS_REDIS_HOST="$INPUT_REDIS_HOST"
+          fi
+          if [ -n "$INPUT_REDIS_PORT" ]; then
+            export HARNESS_REDIS_PORT="$INPUT_REDIS_PORT"
           fi
 
           if [ "$DRY_RUN" = "true" ]; then
@@ -148,9 +177,10 @@ jobs:
             exit 0
           fi
 
+          FLYWHEEL_CLONE_TOKEN="${FLYWHEEL_APP_TOKEN:-$GH_TOKEN}"
           FLYWHEEL_DIR="${RUNNER_TEMP}/flywheel_src"
           rm -rf "$FLYWHEEL_DIR"
-          git clone --depth 1 --branch "$FLYWHEEL_REF" "https://x-access-token:${GH_TOKEN}@github.com/${FLYWHEEL_REPO}.git" "$FLYWHEEL_DIR"
+          git clone --depth 1 --branch "$FLYWHEEL_REF" "https://x-access-token:${FLYWHEEL_CLONE_TOKEN}@github.com/${FLYWHEEL_REPO}.git" "$FLYWHEEL_DIR"
           uv sync --frozen --project "$FLYWHEEL_DIR"
 
           echo "Verificando autenticação no GitHub CLI:"

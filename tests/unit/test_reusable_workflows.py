@@ -436,3 +436,23 @@ def test_reusable_flywheel_release_exports_tag_output() -> None:
     assert "event_type=flywheel-released" in raw
 
 
+def test_reusable_spec_dispatch_uses_github_app_for_flywheel_and_no_ephemeral_redis() -> (
+    None
+):
+    """Business Rule: reusable-spec-dispatch usa GitHub App (sem PAT) e sem Redis efêmero."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-spec-dispatch.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    on_block = data.get("on") or data.get(True)
+    inputs = on_block["workflow_call"]["inputs"]
+    assert "redis_host" in inputs
+    assert "redis_port" in inputs
+    assert "flywheel_owner" in inputs
+    assert "redis:alpine" not in raw
+    assert 'FLYWHEEL_CLONE_TOKEN="${FLYWHEEL_APP_TOKEN:-$GH_TOKEN}"' in raw
+    assert "DISPATCH_TOKEN" not in raw
+    assert "harness spec fanout" in raw
+
+
+
