@@ -417,3 +417,15 @@ def test_spec_016_critical_and_important_workflow_safeguards() -> None:
     )
     assert dep_text.index("sed -i") < dep_text.index("uv lock --upgrade-package")
 
+
+def test_reusable_flywheel_release_exports_tag_output() -> None:
+    """Business Rule: reusable-flywheel-release exporta tag para dispatch ao bot."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-release.yml"
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    on_block = data.get("on") or data.get(True)
+    outputs = on_block["workflow_call"]["outputs"]
+    assert "tag" in outputs
+    assert outputs["tag"]["value"] == "${{ jobs.calculate-next-tag.outputs.tag }}"
+
+
