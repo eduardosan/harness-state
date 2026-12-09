@@ -59,7 +59,7 @@ Após isolar a causa raiz (`harness bug rca <ISSUE-ID>`), avalie o acervo `<proj
 - **Cenário C (Nenhuma Alteração de Spec):** Spec já estava clara; defeito puramente de implementação ➔ vincular à spec vigente (`Ref: SPEC-XXX`).
 
 ### Etapa 6 e 7 — Ondas Multi-Repo, Fix (`Green`), Gate e Fechamento Transacional
-- **Download prévio de prompts (Langfuse SSOT):** `harness bug run` baixa a última versão do Langfuse, cria versão `draft` durante o fix e atualiza o fallback local.
+- **Mapeamento e Sincronização de Prompts (Langfuse SSOT — SPEC-PROMPT-01):** Sempre que o bug envolver instruções de agentes ou prompts LLM (incluindo reconciliação nos Cenários A/B com spec no Hub), mapeie explicitamente o prompt em `prompts:` (`name`, `target_repo`, `file`, `symbol`, `description`) e na seção `§3.5` da spec afetada (além de `--prompts <nome>` no `harness bug plan`). O `harness bug run` baixa a última versão do **Langfuse**, salva a versão `draft` durante o fix e atualiza o fallback local (`prompts.py`).
 - **Ondas Topológicas (DAG somente-leitura via `manifest.yaml`):**
   - Branch obrigatória de agente: `agent/bug-issue-{N}-{slug}`.
   - Em bugs multi-repo: **Wave 1** (SDK/lib upstream) faz PR ➔ merge ➔ tag SemVer; `harness bug finish` em spoke intermediário **NÃO** fecha a Issue originária (comenta progresso e registra `UPSTREAM_MERGED`). **Wave 2** (consumidor) atualiza dependência (`uv lock --upgrade-package`), valida reprodução e abre PR com `Fixes #<issue>` e `Ref: SPEC-XXX`.

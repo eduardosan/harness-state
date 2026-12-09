@@ -183,3 +183,28 @@ def test_harness_install_cli_defaults_to_with_superpowers_true(
         )
         assert res_opt_out.exit_code == 0
         assert mock_install.call_args.kwargs["with_superpowers"] is False
+
+
+def test_hub_and_sdd_skills_mandate_langfuse_prompt_mapping_and_planning_branch(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Skills exigem mapeamento de prompts Langfuse e branch na spec."""
+    (tmp_path / "manifest.yaml").write_text("repositories: []\n", encoding="utf-8")
+    install_module_harness(project_root=tmp_path)
+    skills_dir = tmp_path / ".claude" / "skills"
+
+    for skill_name in ("hub-orchestration", "sdd-workflow", "federated-sdd"):
+        text = (skills_dir / skill_name / "SKILL.md").read_text(encoding="utf-8")
+        assert "target_repo:" in text or "target_repo" in text
+        assert "symbol" in text
+        assert "prompts: []" in text
+        assert "Langfuse" in text
+        assert "§3.5" in text
+        assert "spec/SPEC-" in text or "spec/<spec-id>" in text.lower()
+        assert "harness spec plan --spec" in text
+
+    bug_text = (skills_dir / "bug-workflow" / "SKILL.md").read_text(encoding="utf-8")
+    assert "prompts:" in bug_text
+    assert "symbol" in bug_text
+    assert "Langfuse" in bug_text
+    assert "§3.5" in bug_text

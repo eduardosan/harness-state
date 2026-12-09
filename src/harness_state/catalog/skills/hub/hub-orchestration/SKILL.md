@@ -18,8 +18,9 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
    - **Features/Specs (Top-Down):** `brainstorming` ➔ `writing-plans` ➔ `federated-sdd` ➔ `sdd-workflow`.
    - **Bugs/Anomalias (Bottom-Up):** `systematic-debugging` ➔ `test-driven-development` ➔ `bug-workflow`.
    - **Antes de concluir qualquer etapa:** `verification-before-completion`.
-2. **Sincronização Prévia em `main`:**
-   - Antes de iniciar qualquer nova spec ou bug, garanta `git checkout main && git pull --ff-only origin main` no Spec Hub e em todos os repositórios/pacotes locais listados no `manifest.yaml`.
+2. **Sincronização Prévia em `main` e Branch de Planejamento:**
+   - **Antes de iniciar o planejamento** de qualquer nova spec ou bug, garanta que o Spec Hub **e todos os repositórios/pacotes listados no `manifest.yaml`** estejam clonados, na branch `main` e atualizados via `git checkout main && git pull --ff-only origin main`.
+   - **Branch de Planejamento Obrigatória no Hub:** Jamais deixe uma spec nova ou editada untracked/suja na `main` do Spec Hub — crie/use imediatamente uma branch dedicada (`git checkout -b spec/SPEC-XXX-<slug>`) a partir da `main` atualizada.
 3. **Hierarquia DDD em 4 Camadas do Hub:**
    - `products/<product-id>.yaml` (Core Domains de Clientes)
    - `capabilities/<capability-id>/capability.yaml` (`scope`, `supported_products`, `ubiquitous_language`, `context_map`, `runtime_contracts`, `implemented_specs`)
@@ -50,10 +51,10 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
 4. **Execução pela CLI (`6 Atividades Canônicas: init ➔ plan ➔ resume ➔ verify ➔ gate ➔ sync-hub`):**
    ```bash
    harness install --path <hub_ou_spoke> --with-superpowers
-   harness spec plan specs/SPEC-XXX-<slug>.md --dir specs --manifest manifest.yaml --mode local|remote --ci
-   harness spec update SPEC-XXX --prompt "<evolução>"
+   harness spec plan --spec specs/SPEC-XXX-<slug>.md --specs-dir specs --manifest manifest.yaml
+   harness spec update SPEC-XXX --prompt "<evolução>" --specs-dir specs
    harness spec refine SPEC-XXX --prompt "<ajustes>" --manifest manifest.yaml --ci
-   harness spec approve SPEC-XXX
+   harness spec approve SPEC-XXX --specs-dir specs
    harness spec run SPEC-XXX --agent pydantic-coder
    harness spec sync-hub
    harness spec finish SPEC-XXX
@@ -79,8 +80,21 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
    harness bug finish <ISSUE-ID>
    ```
 
-## 4. Governança de Prompts no Langfuse (SSOT — SPEC-PROMPT-01)
+## 4. Mapeamento Obrigatório de Prompts na Spec e Sincronização com Langfuse (SSOT — SPEC-PROMPT-01)
 
-- **Download prévio:** Baixar a versão vigente do Langfuse no início de `harness spec run` / `harness bug run`.
-- **Rascunho (`draft`):** Salvar novas versões como `draft` no Langfuse e sincronizar o arquivo local de fallback (`prompts.py`) durante a onda.
-- **Promoção Atômica (`production`):** Promover todos os prompts vinculados atomicamente para `production` somente no fechamento transacional (`harness spec finish` / `harness bug finish`) após Cross-Repo Gate aprovado (**Score >= 90/100**).
+- **Auditoria Prévia Obrigatória em Toda Spec:** Antes de concluir o planejamento de qualquer spec, **sempre inspecione os repositórios afetados** (`prompts.py`, `instructions`, `system_prompt`, `agent.py`) e mapeie explicitamente **todos** os prompts criados, alterados ou consumidos para garantir sincronização automática com o **Langfuse**:
+  1. **Frontmatter YAML (`prompts:`):** declare cada prompt com todos os campos do contrato:
+     ```yaml
+     prompts:
+       - name: <module-name>/<prompt_name>
+         target_repo: <org>/<repo>
+         file: <caminho/para/prompts.py>
+         symbol: <CONSTANTE_DO_PROMPT>
+         description: "<papel e objetivo do prompt>"
+     ```
+  2. **Seção `§3.5. Governança de Prompts (SPEC-PROMPT-01)`:** documente nome no Langfuse, repositório-alvo, arquivo local/símbolo de fallback, papel e idioma (instruções LLM estritamente em inglês).
+  3. **Declaração Explícita Quando Não Houver Prompts:** se a spec não criar nem alterar nenhum prompt de LLM/agente, declare explicitamente `prompts: []` no frontmatter e registre em `§3.5` *"Nenhum prompt de LLM criado ou alterado nesta spec"* — **nunca omita** a verificação por esquecimento.
+- **Ciclo Transacional no Langfuse:**
+  - **Download prévio:** Baixar a versão vigente do Langfuse no início de `harness spec run` / `harness bug run`.
+  - **Rascunho (`draft`):** Salvar novas versões como `draft` no Langfuse e sincronizar o arquivo local de fallback (`prompts.py`) durante a onda.
+  - **Promoção Atômica (`production`):** Promover todos os prompts vinculados atomicamente para `production` somente no fechamento transacional (`harness spec finish` / `harness bug finish`) após Cross-Repo Gate aprovado (**Score >= 90/100**).
