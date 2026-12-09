@@ -12,12 +12,37 @@ on:
         required: false
         type: string
         default: "evals-guidelines"
+      eval_paths:
+        description: "Caminhos de testes DeepEval separados por espaço"
+        required: false
+        type: string
+        default: "tests/evals/test_fluent_python_phase1.py tests/evals/test_fluent_python_phase2.py tests/evals/test_fluent_python_phase3.py tests/evals/test_fluent_python_phase4.py tests/evals/test_system_prompts.py"
+      runs_on:
+        description: "Runner de execução dos evals (ex: self-hosted)"
+        required: false
+        type: string
+        default: "self-hosted"
+      llm_internal_base_url:
+        description: "Base URL opcional do provedor LLM (vazio usa vars.LLM_INTERNAL_BASE_URL)"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      OLLAMA_API_KEY:
+        description: "Chave opcional do servidor Ollama"
+        required: false
+      OPENAI_API_KEY:
+        description: "Chave opcional OpenAI-compatible"
+        required: false
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   guidelines-eval:
     name: "Avaliação de Diretrizes e Python Fluente (DeepEval + Cache)"
-    runs-on: self-hosted
+    runs-on: ${{ inputs.runs_on || 'self-hosted' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,7 +52,14 @@ jobs:
       - name: Calcular Hash das Diretrizes e Evals
         id: guideline-hash
         run: |
-          HASH=$(find specs/ tests/evals/ -type f 2>/dev/null | sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
+          set -eo pipefail
+          # Business Rule: Ausência de specs/ ou tests/evals/ é tratada de forma determinística produzindo hash vazio controlado.
+          FILES=$(find specs/ tests/evals/ -type f 2>/dev/null | sort || true)
+          if [ -n "$FILES" ]; then
+            HASH=$(echo "$FILES" | xargs sha256sum | sha256sum | cut -d' ' -f1)
+          else
+            HASH="empty"
+          fi
           echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
           echo "Guideline & Eval hash: ${HASH}"
 
@@ -42,18 +74,16 @@ jobs:
         if: steps.eval-cache.outputs.cache-hit != 'true'
         env:
           DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
-          OPENAI_BASE_URL: ${{ vars.LLM_INTERNAL_BASE_URL }}
+          OPENAI_BASE_URL: ${{ inputs.llm_internal_base_url || vars.LLM_INTERNAL_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
           LLM_JUDGE_MODEL: ${{ vars.LLM_JUDGE_MODEL }}
           LLM_JUDGE_FALLBACK_MODEL: ${{ vars.LLM_JUDGE_FALLBACK_MODEL }}
+          EVAL_PATHS: ${{ inputs.eval_paths || 'tests/evals/' }}
         run: |
+          set -eo pipefail
           mkdir -p .harness
-          uv run pytest \
-            tests/evals/test_fluent_python_phase1.py \
-            tests/evals/test_fluent_python_phase2.py \
-            tests/evals/test_fluent_python_phase3.py \
-            tests/evals/test_fluent_python_phase4.py \
-            tests/evals/test_system_prompts.py -v
+          # shellcheck disable=SC2086
+          uv run pytest $EVAL_PATHS -v
           touch .harness/eval_cache_passed
 
       - name: Confirmar Evals (Cache Hit)

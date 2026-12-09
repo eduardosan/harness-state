@@ -1,0 +1,136 @@
+name: Reusable Bug Post-Merge Transacional (Passo 15)
+
+# Pipeline canônico de fechamento transacional de bugs e telemetria pós-merge (SPEC-016).
+
+on:
+  workflow_call:
+    inputs:
+      issue_id:
+        description: "ID da Issue no GitHub (ex: 24)"
+        required: true
+        type: string
+      spoke:
+        description: "Spoke do defeito"
+        required: true
+        type: string
+      pr_number:
+        description: "Número do Pull Request mesclado (opcional)"
+        required: false
+        default: ""
+        type: string
+      repo:
+        description: "Repositório GitHub (ex: org/repo)"
+        required: false
+        default: ""
+        type: string
+      spec_hub_org:
+        description: "Owner/organização para emissão do token da GitHub App"
+        required: false
+        default: ""
+        type: string
+      runs_on:
+        description: "Runner de execução (ex: self-hosted)"
+        required: false
+        default: "self-hosted"
+        type: string
+      harness_redis_host:
+        description: "Host do Redis State Tracker"
+        required: false
+        default: ""
+        type: string
+      harness_redis_port:
+        description: "Porta do Redis State Tracker"
+        required: false
+        default: "6379"
+        type: string
+      es_internal_url:
+        description: "URL interna do Elasticsearch"
+        required: false
+        default: ""
+        type: string
+      es_index:
+        description: "Índice do Elasticsearch para telemetria de bugs"
+        required: false
+        default: "harness-bug-telemetry"
+        type: string
+      langfuse_host:
+        description: "Endpoint do Langfuse"
+        required: false
+        default: ""
+        type: string
+    secrets:
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema"
+        required: true
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema"
+        required: true
+      LANGFUSE_PUBLIC_KEY:
+        description: "Chave pública do Langfuse"
+        required: false
+      LANGFUSE_SECRET_KEY:
+        description: "Chave secreta do Langfuse"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  post-merge:
+    name: "Passo 15: Fechamento Transacional & Telemetria"
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 10
+    env:
+      HARNESS_REDIS_HOST: ${{ inputs.harness_redis_host }}
+      HARNESS_REDIS_PORT: ${{ inputs.harness_redis_port }}
+      ES_INTERNAL_URL: ${{ inputs.es_internal_url }}
+      ES_INDEX: ${{ inputs.es_index }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      LANGFUSE_HOST: ${{ inputs.langfuse_host }}
+      PYTHONPATH: src
+    steps:
+      - name: Checkout Flywheel Hub
+        uses: actions/checkout@v4
+
+      - name: Sincronizar Dependências com uv
+        run: uv sync
+
+      - name: Determinar Owner da GitHub App
+        id: owner-info
+        env:
+          EXPLICIT_ORG: ${{ inputs.spec_hub_org }}
+          TARGET_REPO: ${{ inputs.repo }}
+        run: |
+          set -eo pipefail
+          if [ -n "$EXPLICIT_ORG" ]; then
+            OWNER="$EXPLICIT_ORG"
+          elif [ -n "$TARGET_REPO" ]; then
+            OWNER="${TARGET_REPO%%/*}"
+          else
+            OWNER="${GITHUB_REPOSITORY_OWNER}"
+          fi
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+
+      - name: Gerar Token de GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ steps.owner-info.outputs.owner }}
+
+      - name: Executar Fechamento e Envio de Telemetria (Passo 15)
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_ID: ${{ inputs.issue_id }}
+          SPOKE: ${{ inputs.spoke }}
+          PR_NUM: ${{ inputs.pr_number }}
+          REPO: ${{ inputs.repo }}
+        run: |
+          set -eo pipefail
+          echo "Executando Passo 15: Fechando Issue #${ISSUE_ID} e registrando telemetria..."
+          uv run harness bug finish "${ISSUE_ID}" \
+            ${PR_NUM:+--pr "$PR_NUM"} \
+            ${SPOKE:+--spoke "$SPOKE"} \
+            ${REPO:+--repo "$REPO"}

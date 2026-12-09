@@ -35,6 +35,12 @@ on:
       token:
         description: "Token do GitHub App ou GitHub Token com acesso ao target_repo"
         required: false
+      OLLAMA_API_KEY:
+        description: "Chave opcional para servidor Ollama/LLM"
+        required: false
+      OPENAI_API_KEY:
+        description: "Chave opcional OpenAI-compatible para o Judge"
+        required: false
     outputs:
       status:
         description: "Veredito da avaliação (APPROVED ou REJECTED)"

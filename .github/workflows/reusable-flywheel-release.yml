@@ -1,0 +1,159 @@
+name: Reusable Flywheel Post-Squash Release
+
+# Pipeline canônico de release pós-squash na main para instâncias do Flywheel (SPEC-006 §3.D2 / SPEC-016).
+
+on:
+  workflow_call:
+    inputs:
+      bump:
+        description: "Tipo de incremento SemVer explícito (patch, minor, major; vazio deriva do título do commit)"
+        required: false
+        default: ""
+        type: string
+      runs_on_gate:
+        description: "Runner usado no tag gate soberano (ex: self-hosted)"
+        required: false
+        default: "self-hosted"
+        type: string
+      fast:
+        description: "Executar avaliação rápida com voto único (< 1 min)"
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      OLLAMA_API_KEY:
+        description: "Chave opcional para servidor Ollama/LLM"
+        required: false
+      OPENAI_API_KEY:
+        description: "Chave opcional OpenAI-compatible para o Judge"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  acknowledge-review:
+    name: "Review aprovado — release espera o merge na main"
+    if: >-
+      github.event_name == 'pull_request_review' &&
+      github.event.review.state == 'approved'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comentar que o release fica condicionado ao merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          set -eo pipefail
+          gh pr comment "${PR_NUM}" --body "✅ **Revisão aprovada!** Branch liberada para merge. A tag será cortada do SHA pós-squash na \`main\` (SPEC-006 §3.D2), nunca do head deste PR."
+
+  calculate-next-tag:
+    name: "Calcular Próxima Tag SemVer (a partir da main)"
+    if: >-
+      github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.semver.outputs.tag }}
+    steps:
+      - name: Checkout da main com histórico completo
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Sincronizar ambiente Python
+        run: uv sync
+
+      - name: Calcular Próxima Tag SemVer
+        id: semver
+        env:
+          PYTHONPATH: src
+          COMMIT_TITLE: ${{ github.event.head_commit.message }}
+          EXPLICIT_BUMP: ${{ inputs.bump }}
+        run: |
+          set -eo pipefail
+          git fetch --tags --force
+          # Business Rule: Em repositórios sem tags prévias, git tag retorna vazio e harness_state.release inicia em v0.0.1.
+          LATEST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+          echo "Última tag encontrada: ${LATEST_TAG:-nenhuma}"
+          TITLE="${COMMIT_TITLE:-$(git log -1 --pretty=%s "${GITHUB_SHA}")}"
+          echo "Título do commit squash: ${TITLE}"
+          uv run python -m harness_state.release \
+            --latest-tag "${LATEST_TAG}" \
+            --pr-title "${TITLE}" \
+            --bump "${EXPLICIT_BUMP}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  tag-gate:
+    name: "Harness Tag Gate"
+    needs: calculate-next-tag
+    uses: ./.github/workflows/reusable-tag-evaluation.yml
+    with:
+      tag: ${{ needs.calculate-next-tag.outputs.tag }}
+      fast: ${{ inputs.fast }}
+      runs_on: ${{ inputs.runs_on_gate }}
+    secrets:
+      token: ${{ secrets.GITHUB_TOKEN }}
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+  build-and-release:
+    name: "Build, Tag e Release (SHA pós-squash da main)"
+    needs: [calculate-next-tag, tag-gate]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do SHA do push
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Sincronizar ambiente Python
+        run: uv sync
+
+      - name: Sincronizar versão do pacote com a tag
+        env:
+          NEXT_TAG: ${{ needs.calculate-next-tag.outputs.tag }}
+        run: |
+          set -eo pipefail
+          if [ -f "pyproject.toml" ]; then
+            sed -i "s/^version = .*/version = \"${NEXT_TAG#v}\"/" pyproject.toml
+            grep "^version = " pyproject.toml
+          fi
+
+      - name: Construir Pacotes Wheel e Sdist
+        run: uv build
+
+      - name: Criar Tag Git Anotada no SHA da main
+        env:
+          NEXT_TAG: ${{ needs.calculate-next-tag.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -eo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags --force
+          if git rev-parse "${NEXT_TAG}" >/dev/null 2>&1; then
+            echo "Tag ${NEXT_TAG} já existe no repositório — idempotente."
+          else
+            git tag -a "${NEXT_TAG}" "${TARGET_SHA}" -m "Release ${NEXT_TAG} (main @ ${TARGET_SHA})"
+            git push origin "${NEXT_TAG}"
+          fi
+
+      - name: Criar GitHub Release Vinculada à Tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_TAG: ${{ needs.calculate-next-tag.outputs.tag }}
+        run: |
+          set -eo pipefail
+          gh release create "${NEXT_TAG}" dist/* \
+            --verify-tag \
+            --title "${NEXT_TAG}" \
+            --generate-notes

@@ -18,6 +18,12 @@ def test_reusable_workflows_exist_and_are_valid_yaml() -> None:
         "reusable-capabilities-sync.yml",
         "reusable-spec-dispatch.yml",
         "reusable-spec-lint.yml",
+        "reusable-flywheel-release.yml",
+        "reusable-dependency-update.yml",
+        "reusable-cross-repo-gate.yml",
+        "reusable-bug-post-merge.yml",
+        "reusable-agentic-harness.yml",
+        "reusable-flywheel-learner.yml",
     ]
 
     for workflow_name in reusable_workflows:
@@ -308,4 +314,40 @@ def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
             for job_cfg in parsed.get("jobs", {}).values():
                 assert "uses" in job_cfg
                 assert "steps" not in job_cfg
+
+
+def test_flywheel_operational_reusable_workflows_are_12factor_and_cicd_strict() -> None:
+    """Business Rule: Workflows reutilizáveis operacionais do Flywheel cumprem 12-Factor e cicd-strictness."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+
+    operational_workflows = {
+        "reusable-flywheel-release.yml": "harness_state.release",
+        "reusable-dependency-update.yml": "uv lock --upgrade-package",
+        "reusable-cross-repo-gate.yml": "harness_state.judge",
+        "reusable-bug-post-merge.yml": "harness bug finish",
+        "reusable-agentic-harness.yml": "harness_state.prepare",
+        "reusable-flywheel-learner.yml": "flywheel.learner",
+        "reusable-spec-ci.yml": "eval_paths",
+    }
+
+    for filename, expected_marker in operational_workflows.items():
+        wf_path = workflows_dir / filename
+        assert wf_path.is_file(), f"Workflow operacional ausente: {filename}"
+        content = wf_path.read_text(encoding="utf-8")
+        parsed = yaml.safe_load(content)
+        assert isinstance(parsed, dict)
+        assert "workflow_call" in content
+        assert expected_marker in content, f"{filename} deve conter {expected_marker}"
+        assert "paralax-ia" not in content, f"{filename} não deve hardcodar paralax-ia"
+        assert "192.168." not in content, f"{filename} não deve hardcodar IPs internos"
+        assert "secrets: inherit" not in content, (
+            f"{filename} não deve usar secrets: inherit"
+        )
+        assert "pip install" not in content, f"{filename} não deve usar pip install"
+        validator = CICDValidator(repo_root)
+        validator.validate_file(wf_path)
+        assert validator.violations == [], f"{filename}: {validator.violations}"
 

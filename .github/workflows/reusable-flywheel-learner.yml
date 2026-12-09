@@ -1,0 +1,102 @@
+name: Reusable Flywheel Continuous Self-Learning
+
+# Pipeline canônico de síntese periódica de regras prescritivas a partir de telemetria (SPEC-016).
+
+on:
+  workflow_call:
+    inputs:
+      days:
+        description: "Janela temporal de análise em dias"
+        required: false
+        default: "7"
+        type: string
+      es_url:
+        description: "URL do Elasticsearch para consulta de telemetria"
+        required: false
+        default: ""
+        type: string
+      target_guide:
+        description: "Caminho do guia arquitetural atualizado pelo learner"
+        required: false
+        default: ".harness/guides/architecture.md"
+        type: string
+      runs_on:
+        description: "Runner de execução (ex: self-hosted)"
+        required: false
+        default: "self-hosted"
+        type: string
+    secrets:
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema (opcional; fallback GITHUB_TOKEN)"
+        required: false
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema (opcional)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  synthesize-rules:
+    name: "Síntese de Regras de Telemetria (Elasticsearch)"
+    runs-on: ${{ inputs.runs_on }}
+    steps:
+      - name: Checkout Flywheel Hub
+        uses: actions/checkout@v4
+
+      - name: Sincronizar Dependências com uv
+        run: uv sync
+
+      - name: Executar Síntese de Regras Prescritivas
+        env:
+          ES_URL: ${{ inputs.es_url }}
+          TARGET_GUIDE: ${{ inputs.target_guide }}
+          DAYS: ${{ inputs.days }}
+          PYTHONPATH: src
+        run: |
+          set -eo pipefail
+          echo "Consultando telemetria e sintetizando regras arquiteturais..."
+          uv run python -m flywheel.learner \
+            --es-url "$ES_URL" \
+            --target-guide "$TARGET_GUIDE" \
+            --days "$DAYS"
+
+      - name: Verificar se há novas regras aprendidas
+        id: diff-check
+        env:
+          TARGET_GUIDE: ${{ inputs.target_guide }}
+        run: |
+          set -eo pipefail
+          if [ -n "$(git status --porcelain "$TARGET_GUIDE")" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Gerar Token de Instalação da GitHub App
+        id: app-token
+        if: steps.diff-check.outputs.has_changes == 'true'
+        # Business Rule: Token da app é opcional quando executado sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Criar Pull Request com Novas Regras Aprendidas
+        if: steps.diff-check.outputs.has_changes == 'true'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          add-paths: ${{ inputs.target_guide }}
+          branch: chore/telemetry-learned-rules
+          commit-message: "chore(harness): sintetizar diretrizes aprendidas com a telemetria do cluster"
+          title: "chore(harness): diretrizes arquiteturais aprendidas automaticamente"
+          body: |
+            ## Síntese de Aprendizado Contínuo (Flywheel Telemetry)
+
+            Este Pull Request foi sintetizado automaticamente pelo motor `flywheel.learner` com base nos eventos e falhas capturados pelo Elasticsearch.
+
+            As regras incrementam `${{ inputs.target_guide }}` para prevenir regressões recorrentes nos agentes autônomos.

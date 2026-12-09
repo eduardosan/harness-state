@@ -1,0 +1,525 @@
+name: Reusable Agentic Hub Orchestrator
+
+# Pipeline canônico de preparação e execução headless de agentes em runner self-hosted (SPEC-016).
+
+on:
+  workflow_call:
+    inputs:
+      target_repo:
+        description: "Repositório alvo (ex: org/repo)"
+        required: true
+        type: string
+      issue_number:
+        description: "Número da issue no repositório alvo"
+        required: true
+        type: string
+      spec_id:
+        description: "Identificador da spec no State Tracker (opcional)"
+        required: false
+        default: ""
+        type: string
+      task_id:
+        description: "Identificador da subtarefa na spec (opcional)"
+        required: false
+        default: ""
+        type: string
+      origin_run_id:
+        description: "ID do workflow de origem que gerou artefatos vendor (opcional)"
+        required: false
+        default: ""
+        type: string
+      has_vendor:
+        description: "Flag indicando se há artefatos de vendor wheels"
+        required: false
+        default: "false"
+        type: string
+      origin:
+        description: "Origem opcional do dispatch (ex: release-gate)"
+        required: false
+        default: ""
+        type: string
+      spec_hub_repo:
+        description: "Repositório do Spec Hub (ex: org/project-spec-hub)"
+        required: false
+        default: ""
+        type: string
+      spec_hub_org:
+        description: "Organização/owner do Spec Hub"
+        required: false
+        default: ""
+        type: string
+      flywheel_repo:
+        description: "Repositório do Flywheel chamador (vazio usa github.repository)"
+        required: false
+        default: ""
+        type: string
+      runs_on:
+        description: "Runner de execução do agente (ex: self-hosted)"
+        required: false
+        default: "self-hosted"
+        type: string
+      harness_redis_host:
+        description: "Host do Redis State Tracker"
+        required: false
+        default: ""
+        type: string
+      harness_redis_port:
+        description: "Porta do Redis State Tracker"
+        required: false
+        default: "6379"
+        type: string
+      es_internal_url:
+        description: "URL interna do Elasticsearch"
+        required: false
+        default: ""
+        type: string
+      es_external_url:
+        description: "URL externa do Elasticsearch"
+        required: false
+        default: ""
+        type: string
+      es_index:
+        description: "Índice do Elasticsearch"
+        required: false
+        default: ""
+        type: string
+      llm_internal_base_url:
+        description: "Base URL interna do provedor LLM/Ollama"
+        required: false
+        default: ""
+        type: string
+      llm_external_base_url:
+        description: "Base URL externa do provedor LLM"
+        required: false
+        default: ""
+        type: string
+      llm_default_model:
+        description: "Modelo LLM padrão do agente"
+        required: false
+        default: "opencode/glm-5.3-flash-free"
+        type: string
+      llm_judge_model:
+        description: "Modelo LLM primário do Judge"
+        required: false
+        default: ""
+        type: string
+      llm_judge_fallback_model:
+        description: "Modelo LLM fallback do Judge"
+        required: false
+        default: ""
+        type: string
+      langfuse_host:
+        description: "Endpoint do Langfuse"
+        required: false
+        default: ""
+        type: string
+    secrets:
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema"
+        required: true
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema"
+        required: true
+      FLYWHEEL_DISPATCH_TOKEN:
+        description: "Token opcional para callbacks cross-repo (release-gate-result)"
+        required: false
+      OLLAMA_API_KEY:
+        description: "Chave opcional do servidor Ollama"
+        required: false
+      OPENAI_API_KEY:
+        description: "Chave opcional OpenAI-compatible"
+        required: false
+      OPENCODE_API_KEY:
+        description: "Chave opcional do provedor OpenCode"
+        required: false
+      ES_TOKEN:
+        description: "Token opcional do Elasticsearch"
+        required: false
+      LANGFUSE_PUBLIC_KEY:
+        description: "Chave pública do Langfuse"
+        required: false
+      LANGFUSE_SECRET_KEY:
+        description: "Chave secreta do Langfuse"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: "Validação e Preparação da Tarefa"
+    runs-on: ubuntu-latest
+    outputs:
+      proceed: ${{ steps.prepare-step.outputs.proceed }}
+      language: ${{ steps.prepare-step.outputs.language }}
+      base_branch: ${{ steps.prepare-step.outputs.base_branch }}
+      target_repo: ${{ steps.target-info.outputs.repo }}
+      issue_number: ${{ steps.target-info.outputs.issue_number }}
+      spec_id: ${{ steps.prepare-step.outputs.spec_id }}
+      task_id: ${{ steps.prepare-step.outputs.task_id }}
+      origin_run_id: ${{ steps.target-info.outputs.origin_run_id }}
+      has_vendor: ${{ steps.target-info.outputs.has_vendor }}
+      is_bug: ${{ steps.prepare-step.outputs.is_bug }}
+    steps:
+      - name: Checkout Flywheel Hub
+        uses: actions/checkout@v4
+
+      - name: Determinar Parâmetros do Alvo
+        id: target-info
+        env:
+          TARGET_FULL: ${{ inputs.target_repo }}
+          ISSUE_NUM: ${{ inputs.issue_number }}
+          SPEC_ID: ${{ inputs.spec_id }}
+          TASK_ID: ${{ inputs.task_id }}
+          ORIGIN_RUN_ID: ${{ inputs.origin_run_id }}
+          HAS_VENDOR: ${{ inputs.has_vendor }}
+        run: |
+          set -eo pipefail
+          TARGET_OWNER="${TARGET_FULL%%/*}"
+          TARGET_NAME="${TARGET_FULL##*/}"
+          echo "repo=${TARGET_FULL}" >> "$GITHUB_OUTPUT"
+          echo "owner=${TARGET_OWNER}" >> "$GITHUB_OUTPUT"
+          echo "repo_name=${TARGET_NAME}" >> "$GITHUB_OUTPUT"
+          echo "issue_number=${ISSUE_NUM}" >> "$GITHUB_OUTPUT"
+          echo "spec_id=${SPEC_ID}" >> "$GITHUB_OUTPUT"
+          echo "task_id=${TASK_ID}" >> "$GITHUB_OUTPUT"
+          echo "origin_run_id=${ORIGIN_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "has_vendor=${HAS_VENDOR}" >> "$GITHUB_OUTPUT"
+
+      - name: Gerar Token de Instalação da GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ steps.target-info.outputs.owner }}
+          repositories: ${{ steps.target-info.outputs.repo_name }}
+
+      - name: Baixar Detalhes da Issue via GitHub API
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET_REPO: ${{ steps.target-info.outputs.repo }}
+          ISSUE_NUM: ${{ steps.target-info.outputs.issue_number }}
+        run: |
+          set -eo pipefail
+          gh api "repos/${TARGET_REPO}/issues/${ISSUE_NUM}" > issue.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Sincronizar Dependências do Hub
+        run: uv sync --frozen
+
+      - name: Executar Validação e Geração de Prompt
+        id: prepare-step
+        env:
+          TARGET_REPO: ${{ steps.target-info.outputs.repo }}
+          SPEC_ID: ${{ steps.target-info.outputs.spec_id }}
+          TASK_ID: ${{ steps.target-info.outputs.task_id }}
+        run: |
+          set -eo pipefail
+          uv run --frozen python -m harness_state.prepare \
+            --allowlist repos.yml \
+            --repo "${TARGET_REPO}" \
+            --issue-file issue.json \
+            --out-dir task_artifacts \
+            --spec-id "${SPEC_ID}" \
+            --task-id "${TASK_ID}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Fazer Upload do Prompt de Tarefa
+        if: steps.prepare-step.outputs.proceed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-prompt
+          path: task_artifacts/prompt.md
+
+  agent:
+    name: "Execução do Agente (Runner Self-Hosted)"
+    needs: prepare
+    if: needs.prepare.outputs.proceed == 'true'
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 60
+    env:
+      HARNESS_REDIS_HOST: ${{ inputs.harness_redis_host }}
+      HARNESS_REDIS_PORT: ${{ inputs.harness_redis_port }}
+      ES_INTERNAL_URL: ${{ inputs.es_internal_url }}
+      ES_EXTERNAL_URL: ${{ inputs.es_external_url }}
+      ES_INDEX: ${{ inputs.es_index }}
+      LLM_INTERNAL_BASE_URL: ${{ inputs.llm_internal_base_url }}
+      LLM_EXTERNAL_BASE_URL: ${{ inputs.llm_external_base_url }}
+      LLM_DEFAULT_MODEL: ${{ inputs.llm_default_model }}
+      LLM_JUDGE_MODEL: ${{ inputs.llm_judge_model }}
+      LLM_JUDGE_FALLBACK_MODEL: ${{ inputs.llm_judge_fallback_model }}
+      SPEC_HUB_ORG: ${{ inputs.spec_hub_org }}
+      SPEC_HUB_REPO: ${{ inputs.spec_hub_repo }}
+      FLYWHEEL_REPO: ${{ inputs.flywheel_repo || github.repository }}
+      OPENAI_BASE_URL: ${{ inputs.llm_internal_base_url }}
+      OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY }}
+      ES_TOKEN: ${{ secrets.ES_TOKEN }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      LANGFUSE_HOST: ${{ inputs.langfuse_host }}
+    steps:
+      - name: Validar dependências do ambiente (Runner)
+        run: |
+          set -eo pipefail
+          for cmd in gh just uv aider; do
+            if ! command -v "$cmd" >/dev/null 2>&1; then
+              echo "ERRO: O comando '$cmd' não está instalado ou não está no PATH do Runner."
+              exit 1
+            fi
+          done
+          echo "Todas as dependências estão instaladas:"
+          gh --version | head -n 1
+          just --version
+          uv --version
+          aider --version
+
+      - name: Baixar Artefato do Prompt
+        uses: actions/download-artifact@v4
+        with:
+          name: task-prompt
+          path: runner_task
+
+      - name: Determinar Parâmetros do Alvo
+        id: target-info-agent
+        env:
+          TARGET_FULL: ${{ needs.prepare.outputs.target_repo }}
+        run: |
+          set -eo pipefail
+          echo "owner=${TARGET_FULL%%/*}" >> "$GITHUB_OUTPUT"
+          echo "repo_name=${TARGET_FULL##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Gerar Token de Instalação da GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ steps.target-info-agent.outputs.owner }}
+          repositories: ${{ steps.target-info-agent.outputs.repo_name }}
+
+      - name: Checkout do Repositório Alvo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.prepare.outputs.target_repo }}
+          token: ${{ steps.app-token.outputs.token }}
+          path: target-repo
+          clean: true
+
+      - name: Baixar Wheels Privados do Workflow de Origem (Vendor Artifacts)
+        if: needs.prepare.outputs.has_vendor == 'true' && needs.prepare.outputs.origin_run_id != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ORIGIN_REPO: ${{ needs.prepare.outputs.target_repo }}
+          ORIGIN_RUN_ID: ${{ needs.prepare.outputs.origin_run_id }}
+        run: |
+          set -eo pipefail
+          echo "Baixando artefatos vendor-wheels do run $ORIGIN_RUN_ID em $ORIGIN_REPO..."
+          mkdir -p target-repo/.vendor_wheels
+          if gh run download "$ORIGIN_RUN_ID" -R "$ORIGIN_REPO" -n vendor-wheels --dir target-repo/.vendor_wheels; then
+            echo "Wheels privados baixados com sucesso:"
+            ls -la target-repo/.vendor_wheels
+          else
+            echo "AVISO: Falha ao baixar artefatos vendor-wheels ou artefato não encontrado."
+          fi
+
+      - name: Executar Agente via Harness Entrypoint
+        id: run-agent-step
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          LLM_MODEL: ${{ inputs.llm_default_model }}
+          ISSUE_NUM: ${{ needs.prepare.outputs.issue_number }}
+          IS_BUG: ${{ needs.prepare.outputs.is_bug }}
+        run: |
+          set -eo pipefail
+          cd target-repo
+
+          git config user.name "Agentic Flywheel[bot]"
+          git config user.email "bot@cloud-harness.local"
+
+          if [ -d ".vendor_wheels" ] && [ "$(ls -A .vendor_wheels 2>/dev/null)" ]; then
+            export UV_FIND_LINKS="$(pwd)/.vendor_wheels"
+            echo "Injetado UV_FIND_LINKS=$UV_FIND_LINKS"
+          fi
+
+          BRANCH_NAME="agent/issue-${ISSUE_NUM}-$(date +%s)"
+          git checkout -b "$BRANCH_NAME"
+
+          if command -v harness >/dev/null 2>&1; then
+            # Business Rule: Instalação de sensores locais é idempotente; ausência de catálogo global não bloqueia se o repositório já possui sensores.
+            harness install --path . --no-superpowers || true
+          fi
+
+          if [[ "$IS_BUG" == "true" ]]; then
+            echo "Iniciando execução do ciclo de Bugfix via CLI oficial: harness bug run..."
+            # Business Rule: Captura o exit code do agente para reportar o status real (PR draft/falha) no passo subsequente.
+            set +e
+            flock -w 60 /var/lock/llm.lock harness bug run "${ISSUE_NUM}" --ci
+            EXIT_CODE=$?
+            set -e
+          else
+            echo "Iniciando execução do agente OpenCode Headless sob lock atômico..."
+            # Business Rule: Captura exit code do agente primário para acionar fallback determinístico (aider) e abrir PR draft quando just verify reprovar (exit 10).
+            set +e
+            AGENT_EXIT=1
+            if command -v opencode >/dev/null 2>&1; then
+              flock -w 60 /var/lock/llm.lock opencode run --model "${LLM_MODEL}" --auto "$(cat ../runner_task/prompt.md)"
+              AGENT_EXIT=$?
+            else
+              echo "OpenCode não encontrado no runner; indo direto para o fallback."
+            fi
+
+            if [[ $AGENT_EXIT -ne 0 ]]; then
+              echo "Recursos indisponíveis ou falha no OpenCode (exit code $AGENT_EXIT); executando fallback via aider + openai/agentic-qwen:7b..."
+              flock -w 60 /var/lock/llm.lock aider \
+                --model "openai/agentic-qwen:7b" \
+                --yes-always --no-show-model-warnings --no-check-update --no-analytics \
+                --message-file ../runner_task/prompt.md
+              AGENT_EXIT=$?
+            fi
+
+            if [[ $AGENT_EXIT -ne 0 ]]; then
+              echo "Falha crítica durante a execução do agente (exit code $AGENT_EXIT)."
+              EXIT_CODE=1
+            elif just verify; then
+              echo "Verificação canônica concluída com sucesso!"
+              EXIT_CODE=0
+            else
+              echo "Sensores determinísticos reprovaram o diff após as alterações do agente."
+              EXIT_CODE=10
+            fi
+            set -e
+          fi
+
+          echo "agent_exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+          echo "branch_name=${BRANCH_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Reportar Início no State Tracker (Opcional)
+        env:
+          SPEC_ID: ${{ needs.prepare.outputs.spec_id }}
+          TASK_ID: ${{ needs.prepare.outputs.task_id }}
+          RUNNER_NAME: ${{ runner.name }}
+        run: |
+          set -eo pipefail
+          if [[ -n "$SPEC_ID" && -n "$TASK_ID" ]]; then
+            if command -v harness >/dev/null 2>&1; then
+              echo "Atualizando State Tracker: ${SPEC_ID} / ${TASK_ID} -> IN_PROGRESS"
+              # Business Rule: Telemetria de estado no Redis é não-bloqueante caso o State Tracker esteja indisponível.
+              harness update "${SPEC_ID}" "${TASK_ID}" "IN_PROGRESS" --worker "runner-${RUNNER_NAME}" || true
+            fi
+          fi
+
+      - name: Submeter Alterações e Abrir Pull Request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          FLYWHEEL_DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
+          TARGET_REPO: ${{ needs.prepare.outputs.target_repo }}
+          BASE_BRANCH: ${{ needs.prepare.outputs.base_branch }}
+          BRANCH_NAME: ${{ steps.run-agent-step.outputs.branch_name }}
+          EXIT_CODE: ${{ steps.run-agent-step.outputs.agent_exit_code }}
+          ISSUE_NUM: ${{ needs.prepare.outputs.issue_number }}
+          IS_BUG: ${{ needs.prepare.outputs.is_bug }}
+          SPEC_ID: ${{ needs.prepare.outputs.spec_id }}
+          TASK_ID: ${{ needs.prepare.outputs.task_id }}
+          HUB_REPO: ${{ inputs.spec_hub_repo }}
+          FLYWHEEL_REPO_TARGET: ${{ inputs.flywheel_repo || github.repository }}
+          RUNNER_NAME: ${{ runner.name }}
+        run: |
+          set -eo pipefail
+          ROOT_DIR=$(pwd)
+          cd target-repo
+
+          if [[ "$IS_BUG" == "true" ]]; then
+            echo "Ciclo de bugfix concluído pela CLI oficial. PR e State Tracker gerenciados pelo harness bug run."
+            exit "$EXIT_CODE"
+          fi
+
+          if [[ -n $(git status -s) ]]; then
+            git add .
+            git commit -m "feat(agent): resolucao automatica da issue #${ISSUE_NUM}"
+          fi
+
+          if [[ $(git rev-parse HEAD) != $(git rev-parse "origin/${BASE_BRANCH}") ]]; then
+            git push origin "$BRANCH_NAME"
+
+            PR_BODY="Pull request gerado autonomamente pelo Agentic Flywheel para a issue #${ISSUE_NUM}. Closes #${ISSUE_NUM}."
+
+            if [[ "$EXIT_CODE" -eq 10 ]]; then
+              echo "A verificação (just verify) falhou após o loop. Abrindo PR como DRAFT via gh CLI."
+              PR_URL=$(gh pr create --repo "$TARGET_REPO" \
+                --title "fix(agent): [DRAFT] resolucao para issue #${ISSUE_NUM}" \
+                --body "${PR_BODY}"$'\n\n'"> **Nota:** Aberto como rascunho (draft) pois os sensores ou testes reprovaram o diff." \
+                --head "$BRANCH_NAME" \
+                --base "$BASE_BRANCH" \
+                --draft)
+              # Business Rule: Extração best-effort do número do PR a partir da URL para registro opcional no State Tracker.
+              PR_NUM=$(echo "$PR_URL" | grep -oE '[0-9]+$' || echo "")
+              if [[ -n "$SPEC_ID" && -n "$TASK_ID" ]] && command -v harness >/dev/null 2>&1; then
+                # Business Rule: Atualização de State Tracker após PR draft é informativa e não invalida o PR criado.
+                harness update "${SPEC_ID}" "${TASK_ID}" "IN_PROGRESS" --worker "runner-${RUNNER_NAME}" --pr "${PR_NUM:-0}" || true
+              fi
+            elif [[ "$EXIT_CODE" -eq 0 ]]; then
+              echo "Verificação concluída com sucesso. Abrindo PR padrão via gh CLI."
+              PR_URL=$(gh pr create --repo "$TARGET_REPO" \
+                --title "fix(agent): resolucao para issue #${ISSUE_NUM}" \
+                --body "$PR_BODY" \
+                --head "$BRANCH_NAME" \
+                --base "$BASE_BRANCH")
+              # Business Rule: Extração best-effort do número do PR a partir da URL para registro opcional no State Tracker.
+              PR_NUM=$(echo "$PR_URL" | grep -oE '[0-9]+$' || echo "")
+              if [[ -n "$SPEC_ID" && -n "$TASK_ID" ]] && command -v harness >/dev/null 2>&1; then
+                # Business Rule: Atualização de State Tracker para READY é informativa e não invalida o PR criado.
+                harness update "${SPEC_ID}" "${TASK_ID}" "READY" --worker "runner-${RUNNER_NAME}" --pr "${PR_NUM:-0}" || true
+              fi
+
+              if [[ -n "$SPEC_ID" && -n "$HUB_REPO" ]]; then
+                echo "Verificando se a spec ${SPEC_ID} está pronta para a avaliação do Cross-Repo Harness Gate..."
+                # Business Rule: Disparo oportunista do Cross-Repo Gate só dispara quando todas as subtarefas estão READY; falha não invalida o PR já aberto.
+                (cd "$ROOT_DIR" && uv run python -m harness_state.gate trigger-if-ready --spec-id "${SPEC_ID}" --hub-repo "${HUB_REPO}" --flywheel-repo "${FLYWHEEL_REPO_TARGET}") || true
+              fi
+            else
+              echo "Falha crítica durante a execução do agente (exit code $EXIT_CODE)."
+              if [[ -n "$SPEC_ID" && -n "$TASK_ID" ]] && command -v harness >/dev/null 2>&1; then
+                # Business Rule: Registra FAILED no State Tracker antes de propagar exit code 1.
+                harness update "${SPEC_ID}" "${TASK_ID}" "FAILED" --worker "runner-${RUNNER_NAME}" || true
+              fi
+              exit 1
+            fi
+          else
+            echo "Nenhuma alteração persistida pelo agente."
+          fi
+
+      - name: Devolver resultado ao origin da release-gate (call-and-back)
+        if: always() && inputs.origin == 'release-gate'
+        env:
+          GH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN || steps.app-token.outputs.token }}
+          STATE_REPO: ${{ needs.prepare.outputs.target_repo }}
+          CONCLUSION: ${{ job.status }}
+          ISSUE_NUMBER: ${{ needs.prepare.outputs.issue_number }}
+          ORIGIN_RUN_ID: ${{ needs.prepare.outputs.origin_run_id }}
+          EVAL_SHA: ${{ github.sha }}
+        run: |
+          set -eo pipefail
+          gh api "repos/${STATE_REPO}/dispatches" \
+            -X POST \
+            -f event_type=release-gate-result \
+            -F "client_payload[origin]=release-gate" \
+            -F "client_payload[conclusion]=${CONCLUSION}" \
+            -F "client_payload[issue_number]=${ISSUE_NUMBER}" \
+            -F "client_payload[origin_run_id]=${ORIGIN_RUN_ID}" \
+            -F "client_payload[eval_sha]=${EVAL_SHA}"
+
+      - name: Limpeza Obrigatória do Ambiente de Execução (LXC Sanitization)
+        if: always()
+        run: |
+          set -eo pipefail
+          echo "Sanitizando workspace do runner persistente..."
+          rm -rf target-repo runner_task task_artifacts issue.json
