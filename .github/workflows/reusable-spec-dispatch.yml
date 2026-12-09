@@ -1,0 +1,169 @@
+name: Reusable Spec Fan-Out & Branch Orchestrator
+
+# Pipeline canônico de fan-out cirúrgico de specs mestres para repositórios spokes (SPEC-015).
+
+on:
+  workflow_call:
+    inputs:
+      spec_path:
+        description: "Caminho relativo da spec a processar (ex: specs/SPEC-015.md); vazio detecta via git diff no PR"
+        required: false
+        type: string
+        default: ""
+      hub_pr_number:
+        description: "Número do PR da spec no hub para comentar o checklist (opcional)"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Executar em modo dry-run (apenas simulação)?"
+        required: false
+        type: boolean
+        default: false
+      flywheel_repo:
+        description: "Repositório do Flywheel Execution Engine responsável pelo fan-out"
+        required: false
+        type: string
+        default: "eduardosan/agentic-flywheel"
+      flywheel_ref:
+        description: "Branch ou tag do repositório Flywheel"
+        required: false
+        type: string
+        default: "main"
+    secrets:
+      FLYWHEEL_DISPATCH_TOKEN:
+        description: "Token opcional com permissão de leitura no repositório Flywheel privado"
+        required: false
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema (opcional)"
+        required: false
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema (opcional)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  fanout:
+    name: "Executar Fan-Out e Abertura de Branches"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Spec Hub
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gerar Token de Instalação da GitHub App (se secrets disponíveis)
+        id: app-token
+        # Business Rule: Token da app é opcional quando executado em forks ou sem segredos de app configurados; usa FLYWHEEL_DISPATCH_TOKEN ou GITHUB_TOKEN como fallback.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Checkout Flywheel Execution Engine
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.flywheel_repo }}
+          path: '.flywheel_src'
+          ref: ${{ inputs.flywheel_ref }}
+          token: ${{ steps.app-token.outputs.token || secrets.FLYWHEEL_DISPATCH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Sincronizar Dependências do Flywheel (uv.lock canônico)
+        run: |
+          set -eo pipefail
+          uv sync --frozen --project .flywheel_src
+
+      - name: Determinar Parâmetros de Execução
+        id: params
+        env:
+          INPUT_SPEC_PATH: ${{ inputs.spec_path }}
+          INPUT_HUB_PR: ${{ inputs.hub_pr_number }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -eo pipefail
+          if [ -n "$INPUT_SPEC_PATH" ]; then
+            SPEC_FILE="$INPUT_SPEC_PATH"
+            PR_NUM="$INPUT_HUB_PR"
+            DRY_RUN="$INPUT_DRY_RUN"
+          else
+            # Business Rule: grep retorna exit code 1 quando nenhuma spec raiz foi alterada no PR, o que é tratado explicitamente como no-op.
+            SPEC_FILE=$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
+            if [ -z "$SPEC_FILE" ]; then
+              # Business Rule: fallback de descoberta para specs sem prefixo SPEC-; ausência de correspondência resulta em no-op.
+              SPEC_FILE=$(git diff --name-only "origin/${BASE_REF}...HEAD" | grep -E '^specs/[^/]+\.md$' | head -n 1 || true)
+            fi
+            PR_NUM="$PR_NUMBER"
+            DRY_RUN="false"
+          fi
+
+          if [ -z "$SPEC_FILE" ]; then
+            echo "Nenhum arquivo de spec modificado encontrado."
+            exit 0
+          fi
+
+          if grep -qiE "^status:\s*(MERGED|ARCHIVED|CLOSED|COMPLETED)" "$SPEC_FILE" 2>/dev/null; then
+            echo "Spec $SPEC_FILE possui status MERGED/ARCHIVED/CLOSED/COMPLETED. Fan-out ignorado para specs já finalizadas."
+            exit 0
+          fi
+
+          echo "spec_file=$SPEC_FILE" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUM" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+
+      - name: Executar Fan-Out nos Repositórios Spokes
+        if: steps.params.outputs.spec_file != ''
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
+          SPEC_FILE: ${{ steps.params.outputs.spec_file }}
+          PR_NUM: ${{ steps.params.outputs.pr_number }}
+          DRY_RUN: ${{ steps.params.outputs.dry_run }}
+        run: |
+          set -eo pipefail
+          if [ -n "$APP_TOKEN" ]; then
+            export GH_TOKEN="$APP_TOKEN"
+          elif [ -n "$DISPATCH_TOKEN" ]; then
+            export GH_TOKEN="$DISPATCH_TOKEN"
+          else
+            export GH_TOKEN="${{ secrets.GITHUB_TOKEN }}"
+          fi
+
+          echo "Verificando autenticação no GitHub CLI:"
+          # Business Rule: Verificação não-bloqueante de autenticação para fins de telemetria e diagnóstico.
+          gh auth status || true
+
+          EXTRA_ARGS=""
+          if [ -n "$PR_NUM" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --hub-pr $PR_NUM"
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --dry-run"
+          fi
+
+          if uv run --project .flywheel_src python -c "import flywheel.fanout" >/dev/null 2>&1; then
+            uv run --project .flywheel_src --frozen python -m flywheel.fanout \
+              --spec "$SPEC_FILE" \
+              --manifest manifest.yaml \
+              --hub-repo "${{ github.repository }}" \
+              $EXTRA_ARGS
+          else
+            uv run --project .flywheel_src --frozen harness spec fanout \
+              "$SPEC_FILE" \
+              -m manifest.yaml
+          fi
