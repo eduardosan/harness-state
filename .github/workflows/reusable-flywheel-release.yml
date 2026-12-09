@@ -24,12 +24,23 @@ on:
         required: false
         default: true
         type: boolean
+      slackbot_repo:
+        description: "Repositório do Slack Bot (owner/repo) para dispatch flywheel-released (vazio desabilita)"
+        required: false
+        default: ""
+        type: string
     secrets:
       OLLAMA_API_KEY:
         description: "Chave opcional para servidor Ollama/LLM"
         required: false
       OPENAI_API_KEY:
         description: "Chave opcional OpenAI-compatible para o Judge"
+        required: false
+      BOT_APP_ID:
+        description: "App ID da GitHub App para repository_dispatch cross-repo ao Slack Bot"
+        required: false
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App para repository_dispatch cross-repo ao Slack Bot"
         required: false
 
 permissions:
@@ -165,3 +176,35 @@ jobs:
             --verify-tag \
             --title "${NEXT_TAG}" \
             --generate-notes
+
+  notify-slackbot:
+    name: "Disparar deploy no Slack Bot (flywheel-released)"
+    needs: [calculate-next-tag, build-and-release]
+    if: >-
+      inputs.slackbot_repo != '' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gerar token de instalação da GitHub App (dispatch cross-repo ao slackbot)
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: repository_dispatch flywheel-released ao slackbot (dispara deploy atualizado)
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SLACKBOT_REPO: ${{ inputs.slackbot_repo }}
+          TAG: ${{ needs.calculate-next-tag.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eo pipefail
+          VERSION="${TAG#v}"
+          gh api "repos/${SLACKBOT_REPO}/dispatches" \
+            -X POST \
+            -f event_type=flywheel-released \
+            -f "client_payload[version]=${VERSION}" \
+            -f "client_payload[conclusion]=success" \
+            -f "client_payload[eval_sha]=${SHA}"

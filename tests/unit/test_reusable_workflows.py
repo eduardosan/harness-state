@@ -419,13 +419,20 @@ def test_spec_016_critical_and_important_workflow_safeguards() -> None:
 
 
 def test_reusable_flywheel_release_exports_tag_output() -> None:
-    """Business Rule: reusable-flywheel-release exporta tag para dispatch ao bot."""
+    """Business Rule: reusable-flywheel-release exporta tag e notifica Slack Bot."""
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-release.yml"
-    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    raw = wf_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
     on_block = data.get("on") or data.get(True)
-    outputs = on_block["workflow_call"]["outputs"]
-    assert "tag" in outputs
-    assert outputs["tag"]["value"] == "${{ jobs.calculate-next-tag.outputs.tag }}"
+    wf_call = on_block["workflow_call"]
+    assert wf_call["outputs"]["tag"]["value"] == (
+        "${{ jobs.calculate-next-tag.outputs.tag }}"
+    )
+    assert "slackbot_repo" in wf_call["inputs"]
+    assert "BOT_APP_ID" in wf_call["secrets"]
+    assert "BOT_PRIVATE_KEY" in wf_call["secrets"]
+    assert "notify-slackbot" in data["jobs"]
+    assert "event_type=flywheel-released" in raw
 
 
