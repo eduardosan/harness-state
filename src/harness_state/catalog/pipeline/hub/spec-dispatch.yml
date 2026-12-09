@@ -3,8 +3,9 @@ name: Spec Fan-Out & Branch Orchestrator
 # Thin caller canônico gerenciado por `harness hub init/update` (SPEC-015).
 
 on:
-  pull_request:
-    types: [opened, synchronize, labeled]
+  push:
+    branches:
+      - main
     paths:
       - 'specs/**'
   workflow_dispatch:
@@ -31,13 +32,6 @@ permissions:
 jobs:
   fanout:
     name: "Executar Fan-Out e Abertura de Branches"
-    if: |
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && (
-        github.event.action == 'opened' ||
-        github.event.action == 'synchronize' ||
-        contains(github.event.pull_request.labels.*.name, 'spec-ready')
-      ))
     uses: eduardosan/harness-state/.github/workflows/reusable-spec-dispatch.yml@__HARNESS_REF__
     with:
       spec_path: ${{ inputs.spec_path || '' }}
