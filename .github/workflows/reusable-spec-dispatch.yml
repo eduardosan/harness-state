@@ -248,9 +248,12 @@ jobs:
               git -C "$spoke_dir" checkout -B "$TARGET_BRANCH"
               git -C "$spoke_dir" add specs/
               git -C "$spoke_dir" commit -m "docs(spec): fan-out ${SPEC_ID} para ${repo_name}"
-              # Business Rule: clone --depth 1 não traz refs remotas da branch alvo; refspec explícito atualiza refs/remotes/origin/ para --force-with-lease sem usar --force.
-              git -C "$spoke_dir" fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}" || true
-              git -C "$spoke_dir" push --force-with-lease -u origin "$TARGET_BRANCH"
+              if git -C "$spoke_dir" ls-remote --exit-code --heads origin "$TARGET_BRANCH" >/dev/null 2>&1; then
+                git -C "$spoke_dir" fetch origin "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+                git -C "$spoke_dir" push --force-with-lease -u origin "$TARGET_BRANCH"
+              else
+                git -C "$spoke_dir" push -u origin "$TARGET_BRANCH"
+              fi
               PUSHED_COUNT=$((PUSHED_COUNT + 1))
               echo "✓ Branch ${TARGET_BRANCH} publicada em ${repo_slug}"
             fi
