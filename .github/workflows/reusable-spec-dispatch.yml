@@ -258,6 +258,8 @@ jobs:
               git -C "$spoke_dir" checkout -B "$TARGET_BRANCH"
               git -C "$spoke_dir" add specs/
               git -C "$spoke_dir" commit -m "docs(spec): fan-out ${SPEC_ID} para ${repo_name}"
+              # Business Rule: branch remota pode não existir ainda; fetch garante ref atualizada para --force-with-lease.
+              git -C "$spoke_dir" fetch origin "$TARGET_BRANCH" || true
               git -C "$spoke_dir" push --force-with-lease -u origin "$TARGET_BRANCH"
               PUSHED_COUNT=$((PUSHED_COUNT + 1))
               echo "✓ Branch ${TARGET_BRANCH} publicada em ${repo_slug}"
