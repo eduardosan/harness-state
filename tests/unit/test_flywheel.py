@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from harness_state.flywheel import (
     check_flywheel_status,
@@ -157,3 +158,46 @@ def test_ensure_dir_e_write_file_sao_idempotentes(tmp_path: Path) -> None:
     write_file(arquivo, "conteúdo")
     write_file(arquivo, "novo conteúdo")
     assert arquivo.read_text(encoding="utf-8") == "novo conteúdo"
+
+
+def test_capabilities_workflow_template_uses_harness_state_and_cicd_strictness(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: capabilities-sync.yml gerado usa harness_state.capabilities e fail-fast.
+
+    O módulo `flywheel.capabilities` foi removido na SPEC-009F; o template gerado por
+    `init_flywheel` deve invocar `harness_state.capabilities`, manter `set -eo pipefail`,
+    documentar `continue-on-error` com `# Business Rule:` e limitar `add-paths`.
+    """
+    target = tmp_path / "meu-flywheel"
+    init_flywheel(target)
+
+    workflow_path = target / ".github" / "workflows" / "capabilities-sync.yml"
+    raw = workflow_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+
+    assert isinstance(parsed, dict)
+    assert "flywheel.capabilities" not in raw
+    assert "PYTHONPATH" not in raw
+    assert (
+        "uv run --project .flywheel_src --frozen python -m harness_state.capabilities "
+        "audit --spec-hub-dir ."
+    ) in raw
+    assert (
+        "uv run --project .flywheel_src --frozen python -m harness_state.capabilities "
+        "sync --spec-hub-dir ."
+    ) in raw
+    assert "# Business Rule:" in raw
+
+    steps = parsed["jobs"]["sync"]["steps"]
+    for step in steps:
+        run_script = step.get("run", "")
+        if "\n" in run_script.strip():
+            assert run_script.lstrip().startswith("set -eo pipefail"), step.get("name")
+
+    pr_step = next(
+        step
+        for step in steps
+        if step.get("uses", "").startswith("peter-evans/create-pull-request")
+    )
+    assert pr_step["with"].get("add-paths") == "capabilities/"

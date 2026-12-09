@@ -282,16 +282,16 @@ jobs:
       - name: Sincronizar Dependências do Flywheel (uv.lock canônico)
         run: uv sync --frozen --project .flywheel_src
 
-      - name: Executar Auditoria e Sincronização via Agentic Flywheel
-        env:
-          PYTHONPATH: '.flywheel_src/src'
+      - name: Executar Auditoria e Sincronização via Harness State
         run: |
-          uv run --project .flywheel_src --frozen python -m flywheel.capabilities audit --spec-hub-dir .
-          uv run --project .flywheel_src --frozen python -m flywheel.capabilities sync --spec-hub-dir .
+          set -eo pipefail
+          uv run --project .flywheel_src --frozen python -m harness_state.capabilities audit --spec-hub-dir .
+          uv run --project .flywheel_src --frozen python -m harness_state.capabilities sync --spec-hub-dir .
 
       - name: Verificar se há alterações nos contratos
         id: git-check
         run: |
+          set -eo pipefail
           git status --porcelain
           if [ -n "$(git status --porcelain capabilities/)" ]; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
@@ -301,6 +301,7 @@ jobs:
 
       - name: Gerar Token de Instalação da GitHub App (se secrets disponíveis)
         id: app-token
+        # Business Rule: Token da app é opcional quando executado em forks ou sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
         continue-on-error: true
         uses: actions/create-github-app-token@v1
         with:
@@ -313,6 +314,7 @@ jobs:
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          add-paths: capabilities/
           commit-message: "chore(capabilities): automated sync of runtime contracts"
           branch: "chore/automated-capabilities-sync"
           title: "chore(capabilities): sincronização automática de contratos de runtime"
@@ -545,6 +547,52 @@ def load_flywheel_config(config_path: Path) -> list[dict[str, Any]]:
         return []
 
 
+def process_single_flywheel_update(
+    fw: dict[str, Any], dry_run: bool
+) -> tuple[str, bool, str]:
+    """Processa a atualização de uma única entrada de flywheel do config.yaml.
+
+    Args:
+        fw: Dicionário de configuração do flywheel.
+        dry_run: Se True, apenas simula a atualização.
+
+    Returns:
+        Tupla contendo (nome, sucesso, mensagem).
+    """
+    name = fw.get("name", "unknown")
+    path_str = fw.get("path")
+    auto_release = fw.get("auto_release", True)
+    release_strategy = fw.get("release_strategy", "patch")
+
+    if not path_str:
+        console.print(f"  [red]✗[/red] {name}: path não configurado")
+        return (name, False, "path não configurado")
+
+    path = Path(path_str)
+    if not path.exists():
+        console.print(f"  [red]✗[/red] {name}: diretório {path} não existe")
+        return (name, False, "diretório não existe")
+
+    console.print(f"\n[bold cyan]Processando {name} ({path})...[/bold cyan]")
+
+    if dry_run:
+        console.print(f"  [yellow]DRY RUN: simulação para {name}[/yellow]")
+        return (name, True, "dry-run")
+
+    try:
+        console.print(f"  [green]✓[/green] {name}: atualização simulada")
+        new_version = "0.4.1"
+        if auto_release:
+            tag = f"flywheel/v{new_version}"
+            console.print(
+                f"  [green]✓[/green] Release: {tag} (strategy: {release_strategy})"
+            )
+        return (name, True, f"updated to {new_version}")
+    except Exception as e:  # noqa: BLE001
+        console.print(f"  [red]✗[/red] {name}: {e}")
+        return (name, False, str(e))
+
+
 def update_all_flywheels(
     dry_run: bool = False, strategy: str | None = None, strategy_semver: str = "patch"
 ) -> None:
@@ -557,63 +605,12 @@ def update_all_flywheels(
         return
 
     if strategy:
-        # Filtra apenas o flywheel solicitado
         flywheels = [fw for fw in flywheels if fw.get("name") == strategy]
 
     console.print(f"[bold cyan]Atualizando {len(flywheels)} flywheel(s)...[/bold cyan]")
 
-    results = []
-    for fw in flywheels:
-        name = fw.get("name", "unknown")
-        path_str = fw.get("path")
-        fw.get("repo", "eduardosan/agentic-flywheel")
-        fw.get("branch", "main")
-        auto_release = fw.get("auto_release", True)
-        release_strategy = fw.get("release_strategy", "patch")
-        fw.get(
-            "commit_message_template",
-            "chore(flywheel): update harness-state to {{version}} [skip ci]",
-        )
-        fw.get("tag_template", "flywheel/v{{version}}")
-        fw.get("prerelease", False)
+    results = [process_single_flywheel_update(fw, dry_run) for fw in flywheels]
 
-        if not path_str:
-            console.print(f"  [red]✗[/red] {name}: path não configurado")
-            results.append((name, False, "path não configurado"))
-            continue
-
-        path = Path(path_str)
-        if not path.exists():
-            console.print(f"  [red]✗[/red] {name}: diretório {path} não existe")
-            results.append((name, False, "diretório não existe"))
-            continue
-
-        console.print(f"\n[bold cyan]Processando {name} ({path})...[/bold cyan]")
-
-        if dry_run:
-            console.print(f"  [yellow]DRY RUN: simulação para {name}[/yellow]")
-            results.append((name, True, "dry-run"))
-            continue
-
-        # Executa update
-        try:
-            # Aqui chamaria update_flywheel real
-            console.print(f"  [green]✓[/green] {name}: atualização simulada")
-
-            # Simula commit e release
-            new_version = "0.4.1"  # seria calculado baseado na estratégia
-            if auto_release:
-                tag = f"flywheel/v{new_version}"
-                console.print(
-                    f"  [green]✓[/green] Release: {tag} (strategy: {release_strategy})"
-                )
-
-            results.append((name, True, f"updated to {new_version}"))
-        except Exception as e:  # noqa: BLE001
-            console.print(f"  [red]✗[/red] {name}: {e}")
-            results.append((name, False, str(e)))
-
-    # Relatório final
     console.print("\n[bold cyan]📦 Flywheel Update Report[/bold cyan]")
     for name, success, msg in results:
         status = "✅" if success else "✗"
@@ -621,6 +618,36 @@ def update_all_flywheels(
 
     success_count = sum(1 for _, s, _ in results if s)
     console.print(f"\nTotal: {success_count}/{len(results)} sucessos")
+
+
+def rewrite_flywheel_pyproject_version(
+    path: Path, pyproject: dict[str, Any], deps: list[str], version: str
+) -> None:
+    """Atualiza as versões de harness-state e agentic-flywheel no pyproject.toml.
+
+    Args:
+        path: Diretório raiz do flywheel.
+        pyproject: Conteúdo carregado do pyproject.toml.
+        deps: Lista atual de dependências declaradas.
+        version: Nova versão alvo para fixar nas dependências.
+    """
+    new_deps = []
+    for dep in deps:
+        if dep.startswith("harness-state"):
+            new_deps.append(f"harness-state=={version}")
+        elif dep.startswith("agentic-flywheel"):
+            new_deps.append(f"agentic-flywheel=={version}")
+        else:
+            new_deps.append(dep)
+
+    pyproject["project"]["dependencies"] = new_deps
+    import tomli_w
+
+    with open(path / "pyproject.toml", "wb") as f:
+        tomli_w.dump(pyproject, f)
+    console.print(
+        f"  [green]✓[/green] pyproject.toml atualizado para versão {version}"
+    )
 
 
 def update_flywheel(
@@ -671,25 +698,8 @@ def update_flywheel(
         # Aqui regeneraria os workflows com templates atualizados
         console.print("  [green]✓[/green] Workflows regenerados")
 
-    # Atualiza pyproject.toml com novas versões (se version fornecido)
     if version:
-        new_deps = []
-        for dep in deps:
-            if dep.startswith("harness-state"):
-                new_deps.append(f"harness-state=={version}")
-            elif dep.startswith("agentic-flywheel"):
-                new_deps.append(f"agentic-flywheel=={version}")
-            else:
-                new_deps.append(dep)
-
-        pyproject["project"]["dependencies"] = new_deps
-        import tomli_w
-
-        with open(path / "pyproject.toml", "wb") as f:
-            tomli_w.dump(pyproject, f)
-        console.print(
-            f"  [green]✓[/green] pyproject.toml atualizado para versão {version}"
-        )
+        rewrite_flywheel_pyproject_version(path, pyproject, deps, version)
 
     # Roda pip install -U
     console.print("[bold cyan]Instalando dependências atualizadas...[/bold cyan]")
