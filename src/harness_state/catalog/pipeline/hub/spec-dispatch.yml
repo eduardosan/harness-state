@@ -1,0 +1,50 @@
+name: Spec Fan-Out & Branch Orchestrator
+
+# Thin caller canônico gerenciado por `harness hub init/update` (SPEC-015).
+
+on:
+  pull_request:
+    types: [opened, synchronize, labeled]
+    paths:
+      - 'specs/**'
+  workflow_dispatch:
+    inputs:
+      spec_path:
+        description: 'Caminho relativo da spec a processar (ex: specs/SPEC-015.md)'
+        required: true
+        type: string
+      hub_pr_number:
+        description: 'Número do PR da spec no hub para comentar o checklist (opcional)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Executar em modo dry-run (apenas simulação)?'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  fanout:
+    name: "Executar Fan-Out e Abertura de Branches"
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && (
+        github.event.action == 'opened' ||
+        github.event.action == 'synchronize' ||
+        contains(github.event.pull_request.labels.*.name, 'spec-ready')
+      ))
+    uses: eduardosan/harness-state/.github/workflows/reusable-spec-dispatch.yml@__HARNESS_REF__
+    with:
+      spec_path: ${{ inputs.spec_path || '' }}
+      hub_pr_number: ${{ inputs.hub_pr_number || '' }}
+      dry_run: ${{ inputs.dry_run || false }}
+      flywheel_repo: '__FLYWHEEL_REPO__'
+    secrets:
+      FLYWHEEL_DISPATCH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN }}
+      BOT_APP_ID: ${{ secrets.BOT_APP_ID }}
+      BOT_PRIVATE_KEY: ${{ secrets.BOT_PRIVATE_KEY }}

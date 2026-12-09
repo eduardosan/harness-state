@@ -15,6 +15,9 @@ def test_reusable_workflows_exist_and_are_valid_yaml() -> None:
         "reusable-tag-evaluation.yml",
         "reusable-release.yml",
         "reusable-test.yml",
+        "reusable-capabilities-sync.yml",
+        "reusable-spec-dispatch.yml",
+        "reusable-spec-lint.yml",
     ]
 
     for workflow_name in reusable_workflows:
@@ -168,4 +171,141 @@ def test_installer_provisions_bug_post_merge_with_bot_app_id(
     installed_content = installed_path.read_text(encoding="utf-8")
     assert "BOT_APP_ID" in installed_content
     assert "paralax-ia" not in installed_content
+
+
+def test_reusable_capabilities_sync_uses_harness_state_directly_without_flywheel_src() -> (
+    None
+):
+    """Business Rule: reusable-capabilities-sync.yml executa harness_state.capabilities sem .flywheel_src.
+
+    O workflow reutilizável canônico de sincronização de capacidades do Spec Hub deve
+    consumir `harness-state` diretamente via `uv`, auditar e sincronizar capabilities,
+    restringir `add-paths` a `capabilities/` e passar no sensor de CI/CD sem violações.
+    """
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow_path = (
+        repo_root / ".github" / "workflows" / "reusable-capabilities-sync.yml"
+    )
+    assert workflow_path.is_file()
+
+    content = workflow_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(content)
+    assert isinstance(parsed, dict)
+    assert "workflow_call" in content
+    assert "harness_state.capabilities audit --spec-hub-dir ." in content
+    assert "harness_state.capabilities sync --spec-hub-dir ." in content
+    assert "add-paths: capabilities/" in content
+    assert ".flywheel_src" not in content
+    assert "flywheel.capabilities" not in content
+    validator = CICDValidator(repo_root)
+    validator.validate_file(workflow_path)
+    assert validator.violations == []
+
+
+def test_reusable_spec_dispatch_and_lint_contracts() -> None:
+    """Business Rule: reusable-spec-dispatch.yml e reusable-spec-lint.yml cumprem workflow_call e cicd-strictness."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dispatch_path = repo_root / ".github" / "workflows" / "reusable-spec-dispatch.yml"
+    lint_path = repo_root / ".github" / "workflows" / "reusable-spec-lint.yml"
+
+    assert dispatch_path.is_file()
+    assert lint_path.is_file()
+
+    dispatch_content = dispatch_path.read_text(encoding="utf-8")
+    assert "workflow_call" in dispatch_content
+    assert "MERGED|ARCHIVED|CLOSED|COMPLETED" in dispatch_content
+    assert "BOT_APP_ID" in dispatch_content
+    assert "harness spec fanout" in dispatch_content
+    assert '[ ! -f "$SPEC_FILE" ]' in dispatch_content
+    assert 'if [ "$DRY_RUN" = "true" ]; then' in dispatch_content
+    dispatch_validator = CICDValidator(repo_root)
+    dispatch_validator.validate_file(dispatch_path)
+    assert dispatch_validator.violations == []
+
+    lint_content = lint_path.read_text(encoding="utf-8")
+    assert "workflow_call" in lint_content
+    assert "markdownlint" in lint_content
+    assert "spectral" in lint_content
+    assert "pip install" not in lint_content
+    assert "astral-sh/setup-uv" in lint_content
+    assert "find specs" in lint_content
+    assert "harness_state.sensors.cicd_sensor" in lint_content
+    lint_validator = CICDValidator(repo_root)
+    lint_validator.validate_file(lint_path)
+    assert lint_validator.violations == []
+
+
+def test_reusable_test_and_release_support_flywheel_inputs() -> None:
+    """Business Rule: reusable-test.yml e reusable-release.yml aceitam inputs para consumo por Flywheels."""
+    repo_root = Path(__file__).resolve().parents[2]
+    test_wf = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "reusable-test.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    release_wf = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "reusable-release.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    test_inputs = test_wf[True]["workflow_call"]["inputs"]
+    assert "src_dir" in test_inputs
+    assert "test_path" in test_inputs
+    assert "run_pyright" in test_inputs
+
+    release_inputs = release_wf[True]["workflow_call"]["inputs"]
+    assert "test_path" in release_inputs
+    assert "run_pyright" in release_inputs
+
+
+def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
+    """Business Rule: Catálogo deve fornecer thin callers válidos de Hub e Flywheel com secrets explícitos."""
+    from harness_state.installer import get_catalog_root
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    catalog_pipeline = get_catalog_root() / "pipeline"
+    expected_templates = {
+        ("hub", "capabilities-sync.yml"): "reusable-capabilities-sync.yml@main",
+        ("hub", "spec-dispatch.yml"): "reusable-spec-dispatch.yml@main",
+        ("hub", "spec-lint.yml"): "reusable-spec-lint.yml@main",
+        ("flywheel", "tag-code-evaluation.yml"): "reusable-tag-evaluation.yml@main",
+        ("flywheel", "unit-tests.yml"): "reusable-test.yml@main",
+        ("flywheel", "release.yml"): "reusable-release.yml@main",
+    }
+
+    for (role, filename), expected_target in expected_templates.items():
+        template_path = catalog_pipeline / role / filename
+        assert template_path.is_file(), f"Template ausente: {role}/{filename}"
+
+        rendered = (
+            template_path.read_text(encoding="utf-8")
+            .replace("__HARNESS_REF__", "main")
+            .replace("__FLYWHEEL_REPO__", "eduardosan/agentic-flywheel")
+        )
+        parsed = yaml.safe_load(rendered)
+        assert isinstance(parsed, dict)
+        assert (
+            f"eduardosan/harness-state/.github/workflows/{expected_target}" in rendered
+        )
+        assert "paralax-ia" not in rendered
+        assert "flywheel.capabilities" not in rendered
+        assert "secrets: inherit" not in rendered
+        assert "SPEC-001-crm-healthcheck.md" not in rendered
+        validator = CICDValidator(catalog_pipeline)
+        validator.validate_file(template_path)
+        assert validator.violations == [], f"{role}/{filename}: {validator.violations}"
+
+        if (role, filename) == ("flywheel", "tag-code-evaluation.yml"):
+            assert "repository_dispatch" in rendered
+            assert "BOT_APP_ID" in rendered
+            assert "evaluate-tag" in parsed["jobs"]
+            assert "uses" in parsed["jobs"]["evaluate-tag"]
+        else:
+            for job_cfg in parsed.get("jobs", {}).values():
+                assert "uses" in job_cfg
+                assert "steps" not in job_cfg
 

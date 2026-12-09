@@ -1,0 +1,91 @@
+name: Reusable Business Capabilities Continuous Sync
+
+# Pipeline canônico de auditoria e sincronização de Business Capabilities (DDD) para Spec Hubs (SPEC-015).
+
+on:
+  workflow_call:
+    inputs:
+      harness_state_ref:
+        description: "Ref/tag/branch do harness-state usado para executar harness_state.capabilities"
+        required: false
+        type: string
+        default: "main"
+      capabilities_branch:
+        description: "Branch do PR automático quando houver drift em capabilities/"
+        required: false
+        type: string
+        default: "chore/automated-capabilities-sync"
+    secrets:
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema (opcional; fallback para GITHUB_TOKEN)"
+        required: false
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema (opcional)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    name: Sincronizar Business Capabilities (DDD)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Spec Hub
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Executar Auditoria e Sincronização via Harness State
+        env:
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
+        run: |
+          set -eo pipefail
+          PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}"
+          uv run --no-project --with "$PKG_SPEC" python -m harness_state.capabilities audit --spec-hub-dir .
+          uv run --no-project --with "$PKG_SPEC" python -m harness_state.capabilities sync --spec-hub-dir .
+
+      - name: Verificar se há alterações nos contratos
+        id: git-check
+        run: |
+          set -eo pipefail
+          git status --porcelain
+          if [ -n "$(git status --porcelain capabilities/)" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Gerar Token de Instalação da GitHub App (se secrets disponíveis)
+        id: app-token
+        # Business Rule: Token da app é opcional quando executado em forks ou sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Criar Pull Request se houver Drift de Contratos
+        if: steps.git-check.outputs.has_changes == 'true'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          add-paths: capabilities/
+          commit-message: "chore(capabilities): automated sync of runtime contracts"
+          branch: ${{ inputs.capabilities_branch }}
+          title: "chore(capabilities): sincronização automática de contratos de runtime"
+          body: |
+            ## Sincronização Automática de Business Capabilities (DDD)
+            Detectadas alterações nos contratos e classes implementadas nos repositórios.
+            Este PR atualiza `capabilities/*/capability.yaml` com o estado real do código.
+          labels: "capabilities, automated-pr"

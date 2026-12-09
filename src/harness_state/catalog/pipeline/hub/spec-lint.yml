@@ -1,0 +1,21 @@
+name: Spec Governance & Linting
+
+# Thin caller canônico gerenciado por `harness hub init/update` (SPEC-015).
+
+on:
+  pull_request:
+    paths:
+      - 'specs/**'
+      - 'capabilities/**'
+      - '.spectral.yaml'
+      - '.github/workflows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  lint-specs:
+    name: Lint OpenAPI, Markdown & CI/CD Specs
+    uses: eduardosan/harness-state/.github/workflows/reusable-spec-lint.yml@__HARNESS_REF__
+    with:
+      harness_state_ref: '__HARNESS_REF__'

@@ -1077,15 +1077,23 @@ def flywheel_group() -> None:
     default=None,
     help="Arquivo de configuração customizado",
 )
-def flywheel_init(path: Path, version: str | None, config: Path | None) -> None:
+@click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+def flywheel_init(
+    path: Path, version: str | None, config: Path | None, harness_ref: str
+) -> None:
     """Inicializa um novo Flywheel Execution Engine em <path>.
 
     Cria estrutura de pastas, pyproject.toml com dependências,
-    workflows CI e config.yaml inicial.
+    workflows CI thin callers e config.yaml inicial.
     """
     from .flywheel import init_flywheel
 
-    init_flywheel(path, version=version, config_file=config)
+    init_flywheel(path, version=version, config_file=config, harness_ref=harness_ref)
 
 
 @flywheel_group.command(name="update")
@@ -1096,13 +1104,38 @@ def flywheel_init(path: Path, version: str | None, config: Path | None) -> None:
     help="Versão fixa do harness-state/agentic-flywheel (ex: 0.4.1)",
 )
 @click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+@click.option(
     "--dry-run", is_flag=True, help="Apenas mostra o que seria alterado sem aplicar"
 )
-def flywheel_update(path: Path, version: str | None, dry_run: bool) -> None:
-    """Atualiza um Flywheel existente: bump de versões, regenera workflows, valida imports."""
+@click.option(
+    "--sync/--no-sync",
+    "sync_deps",
+    default=True,
+    show_default=True,
+    help="Executa `uv sync` após regenerar workflows (use --no-sync para atualizar apenas CI/CD)",
+)
+def flywheel_update(
+    path: Path,
+    version: str | None,
+    harness_ref: str,
+    dry_run: bool,
+    sync_deps: bool,
+) -> None:
+    """Atualiza um Flywheel existente: regenera workflows thin callers, bump de versões e valida imports."""
     from .flywheel import update_flywheel
 
-    update_flywheel(path, version=version, dry_run=dry_run)
+    update_flywheel(
+        path,
+        version=version,
+        dry_run=dry_run,
+        harness_ref=harness_ref,
+        sync_deps=sync_deps,
+    )
 
 
 @flywheel_group.command(name="status")
@@ -1135,6 +1168,109 @@ def flywheel_update_all(dry_run: bool, strategy: str, only: str | None) -> None:
 
 
 main.add_command(flywheel_group)
+
+
+@click.group(name="hub")
+def hub_group() -> None:
+    """Gerencia a criação e atualização de CI/CD de Spec Hubs federados (SPEC-015)."""
+
+
+@hub_group.command(name="init")
+@click.argument("path", type=click.Path(path_type=Path))
+@click.option(
+    "--project",
+    required=True,
+    help="Nome lógico do projeto no ecossistema (ex: harness)",
+)
+@click.option(
+    "--org",
+    default="eduardosan",
+    show_default=True,
+    help="Organização ou usuário GitHub proprietário do Spec Hub",
+)
+@click.option(
+    "--flywheel-repo",
+    default="eduardosan/agentic-flywheel",
+    show_default=True,
+    help="Repositório org/repo do Flywheel Execution Engine",
+)
+@click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+@click.option(
+    "--with-superpowers/--no-superpowers",
+    "with_superpowers",
+    default=False,
+    help="Baixa skills upstream do Superpowers junto com o catálogo local",
+)
+def hub_init_cmd(
+    path: Path,
+    project: str,
+    org: str,
+    flywheel_repo: str,
+    harness_ref: str,
+    with_superpowers: bool,
+) -> None:
+    """Instancia um novo Spec Hub federado em <path>."""
+    from .hub import init_spec_hub
+
+    init_spec_hub(
+        path=path,
+        project=project,
+        org=org,
+        flywheel_repo=flywheel_repo,
+        harness_ref=harness_ref,
+        with_superpowers=with_superpowers,
+    )
+
+
+@hub_group.command(name="update")
+@click.argument("path", type=click.Path(path_type=Path), default=Path("."))
+@click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+@click.option(
+    "--flywheel-repo",
+    default=None,
+    help="Sobrescreve o repositório org/repo do Flywheel (padrão: inferido do manifest.yaml)",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Apenas exibe os workflows que seriam atualizados sem alterar o disco",
+)
+@click.option(
+    "--with-superpowers/--no-superpowers",
+    "with_superpowers",
+    default=False,
+    help="Sincroniza skills upstream do Superpowers",
+)
+def hub_update_cmd(
+    path: Path,
+    harness_ref: str,
+    flywheel_repo: str | None,
+    dry_run: bool,
+    with_superpowers: bool,
+) -> None:
+    """Atualiza os workflows thin callers e sensores de um Spec Hub existente."""
+    from .hub import update_spec_hub
+
+    update_spec_hub(
+        path=path,
+        harness_ref=harness_ref,
+        flywheel_repo=flywheel_repo,
+        dry_run=dry_run,
+        with_superpowers=with_superpowers,
+    )
+
+
+main.add_command(hub_group)
 
 
 @main.command(name="install")

@@ -1,0 +1,71 @@
+name: Reusable Spec Governance & Linting
+
+# Pipeline canônico de governança e lint (Markdown, OpenAPI e CI/CD) para Spec Hubs (SPEC-015).
+
+on:
+  workflow_call:
+    inputs:
+      ruleset_path:
+        description: "Caminho relativo do ruleset do Spectral para contratos OpenAPI"
+        required: false
+        type: string
+        default: ".spectral.yaml"
+      harness_state_ref:
+        description: "Ref/tag/branch do harness-state usada para executar o sensor de CI/CD"
+        required: false
+        type: string
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  lint-specs:
+    name: Lint OpenAPI, Markdown & CI/CD Specs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install Spec Linters
+        run: |
+          set -eo pipefail
+          npm install -g @stoplight/spectral-cli @redocly/cli markdownlint-cli
+
+      - name: Lint Markdown Files
+        run: |
+          set -eo pipefail
+          # Business Rule: markdownlint emite avisos não-bloqueantes para formatações estilísticas secundárias
+          markdownlint "specs/**/*.md" --ignore node_modules || true
+
+      - name: Lint OpenAPI Contracts
+        env:
+          RULESET_PATH: ${{ inputs.ruleset_path }}
+        run: |
+          set -eo pipefail
+          if [ -d "specs" ] && find specs -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) | grep -q .; then
+            spectral lint "specs/**/*.{yaml,yml,json}" --ruleset "$RULESET_PATH"
+          else
+            echo "Nenhum contrato OpenAPI detectado em specs/ para validar nesta execucao."
+          fi
+
+      - name: Validar Sensores de CI/CD via Harness State
+        env:
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
+        run: |
+          set -eo pipefail
+          PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}"
+          uv run --no-project --with "$PKG_SPEC" python -m harness_state.sensors.cicd_sensor .
