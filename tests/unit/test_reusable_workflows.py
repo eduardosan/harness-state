@@ -232,3 +232,38 @@ def test_reusable_spec_dispatch_and_lint_contracts() -> None:
     lint_validator.validate_file(lint_path)
     assert lint_validator.violations == []
 
+
+def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
+    """Business Rule: Catálogo deve fornecer thin callers válidos de Hub e Flywheel apontando para harness-state."""
+    from harness_state.installer import get_catalog_root
+
+    catalog_pipeline = get_catalog_root() / "pipeline"
+    expected_templates = {
+        ("hub", "capabilities-sync.yml"): "reusable-capabilities-sync.yml@main",
+        ("hub", "spec-dispatch.yml"): "reusable-spec-dispatch.yml@main",
+        ("hub", "spec-lint.yml"): "reusable-spec-lint.yml@main",
+        ("flywheel", "tag-code-evaluation.yml"): "reusable-tag-evaluation.yml@main",
+        ("flywheel", "unit-tests.yml"): "reusable-test.yml@main",
+        ("flywheel", "release.yml"): "reusable-release.yml@main",
+    }
+
+    for (role, filename), expected_target in expected_templates.items():
+        template_path = catalog_pipeline / role / filename
+        assert template_path.is_file(), f"Template ausente: {role}/{filename}"
+
+        rendered = (
+            template_path.read_text(encoding="utf-8")
+            .replace("__HARNESS_REF__", "main")
+            .replace("__FLYWHEEL_REPO__", "eduardosan/agentic-flywheel")
+        )
+        parsed = yaml.safe_load(rendered)
+        assert isinstance(parsed, dict)
+        assert (
+            f"eduardosan/harness-state/.github/workflows/{expected_target}" in rendered
+        )
+        assert "paralax-ia" not in rendered
+        assert "flywheel.capabilities" not in rendered
+        for job_cfg in parsed.get("jobs", {}).values():
+            assert "uses" in job_cfg
+            assert "steps" not in job_cfg
+

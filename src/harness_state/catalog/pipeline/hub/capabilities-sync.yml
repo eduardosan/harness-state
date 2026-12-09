@@ -1,0 +1,21 @@
+name: Business Capabilities Continuous Sync
+
+# Thin caller canônico gerenciado por `harness hub init/update` (SPEC-015).
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Executa todo domingo à meia-noite UTC
+    - cron: '0 0 * * 0'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    name: Sincronizar Business Capabilities (DDD)
+    uses: eduardosan/harness-state/.github/workflows/reusable-capabilities-sync.yml@__HARNESS_REF__
+    with:
+      harness_state_ref: '__HARNESS_REF__'
+    secrets: inherit

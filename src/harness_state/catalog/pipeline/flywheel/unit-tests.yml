@@ -1,0 +1,21 @@
+name: Unit Tests & CI Gate
+
+# Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-015).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read
+
+jobs:
+  unit-tests:
+    name: "Suíte de Testes e Sensores"
+    uses: eduardosan/harness-state/.github/workflows/reusable-test.yml@__HARNESS_REF__
+    with:
+      skip_if_validated: true
+    secrets: inherit
