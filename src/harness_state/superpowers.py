@@ -9,6 +9,7 @@ from harness_state.installer import (
     copy_skill_group,
     get_catalog_root,
     install_agent_guidelines,
+    is_spec_hub_root,
 )
 
 DEFAULT_SUPERPOWERS_REPO = "https://github.com/obra/superpowers.git"
@@ -125,15 +126,24 @@ def install_superpowers_from_upstream(
     )
 
     catalog_root = get_catalog_root()
-    federated_sdd_dir = catalog_root / "skills" / "common" / "federated-sdd"
-    if federated_sdd_dir.is_dir():
-        dest_federated = target_skills_dir / "federated-sdd"
-        if dest_federated.exists():
-            shutil.rmtree(dest_federated)
-        shutil.copytree(federated_sdd_dir, dest_federated)
-        for sub_file in sorted(dest_federated.rglob("*")):
-            if sub_file.is_file():
-                installed_files.append(str(sub_file.relative_to(resolved_root)))
+    common_skill_names = ("federated-sdd", "bug-workflow")
+    for skill_name in common_skill_names:
+        src_skill_dir = catalog_root / "skills" / "common" / skill_name
+        if src_skill_dir.is_dir():
+            dest_skill_dir = target_skills_dir / skill_name
+            if dest_skill_dir.exists():
+                shutil.rmtree(dest_skill_dir)
+            shutil.copytree(src_skill_dir, dest_skill_dir)
+            for sub_file in sorted(dest_skill_dir.rglob("*")):
+                if sub_file.is_file():
+                    installed_files.append(str(sub_file.relative_to(resolved_root)))
+
+    if is_spec_hub_root(resolved_root):
+        installed_files.extend(
+            copy_skill_group(
+                catalog_root / "skills" / "hub", target_skills_dir, resolved_root
+            )
+        )
 
     guidelines_files = install_agent_guidelines(resolved_root)
     installed_files.extend(guidelines_files)

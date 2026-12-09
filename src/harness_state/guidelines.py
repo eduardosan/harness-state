@@ -29,9 +29,13 @@ como metodologia de engenharia e execução autônoma de agentes de IA.
      prescritivo é gerado por `.harness/sensors/format_feedback.sh`.
    - **Sync-Back:** Sincronize qualquer ajuste na sub-spec local de volta ao hub via
      `harness spec sync-hub`.
-3. **Análise de Bugs (RCA Mandatória):** Ao diagnosticar qualquer falha, erro de
-   pipeline ou teste vermelho, **antes de qualquer alteração de código**, leia e
-   aplique `specs/prompts/rca_guidelines.md` (quando presente no repositório):
+3. **Análise de Bugs (RCA Mandatória):** Ao diagnosticar ou refinar
+   qualquer falha, erro de pipeline ou teste vermelho, **antes de qualquer alteração
+   de código**, consulte `.claude/skills/bug-workflow/SKILL.md` (e
+   `hub-orchestration` quando no Spec Hub), invoque `superpowers:systematic-debugging`
+   e aplique `specs/prompts/rca_guidelines.md` (quando presente no repositório):
+   - **Fluxo CLI de Bug:** utilize `harness bug logs`, `harness bug plan`,
+     `harness bug ready`, `harness bug run`, `harness bug rca` e `harness bug finish`.
    - **Proibição de Mascaramento:** é terminantemente proibido usar
      `try...except`, `except: pass`, `|| true` ou mocks artificiais apenas para
      fazer a pipeline passar — a exceção indica um desvio real a diagnosticar.

@@ -1,19 +1,33 @@
 ---
 name: sdd-workflow
 description: >
-  Fluxo de Spec-Driven Development (SDD) Federado e Orquestrador Semi-Automatizado (`harness spec run`).
-  Use esta skill sempre que for criar ou atualizar uma especificação na pasta `specs/` do módulo,
-  planejar ondas de execução ou avançar a esteira local/remota.
+  Fluxo de Spec-Driven Development (SDD) Federado e as 6 atividades canônicas simétricas
+  (`init`, `plan`, `resume`, `verify`, `gate`, `sync-hub`) via CLI `harness spec`.
+  Use esta skill sempre que for criar, refinar ou atualizar uma especificação no Spec Hub
+  ou spoke, planejar ondas topológicas ou avançar a esteira local/cloud.
 ---
 
-# Spec-Driven Development (SDD) no Módulo
+# Spec-Driven Development (SDD) Federado (`harness spec`)
 
-1. **Hospedagem da Spec no Módulo de Origem (`specs/SPEC-XXX.md`):**
-   - Toda funcionalidade ou evolução de contrato deste módulo nasce e é mantida em `specs/SPEC-XXX-nome.md` na raiz deste pacote.
-   - O repositório `<project>-spec-hub` guarda apenas a organização de Produtos (`products/*.yaml`), Business Capabilities (`capabilities/*/capability.yaml`) e o `manifest.yaml`.
-2. **Frontmatter Obrigatório da Spec:**
-   - Declare sempre `spec_id`, `title`, `product`, `capability`, `scope` (`platform` ou `product-specific`), `origin_module` e `target_repositories` (com `wave: 1` para SDKs/libs e `wave: 2` para aplicações/agentes).
-3. **Orquestrador Semi-Automatizado (`harness spec run`):**
-   - Nunca tente executar passos isolados de memória. Utilize o motor de esteira:
-     - `harness init`: Baixa ou atualiza as skills da linguagem e o pipeline de verificação (`justfile` + `.harness/sensors/`).
-     - `harness spec run specs/SPEC-XXX.md`: Executa a esteira guiada por estado (planejamento no Redis, preparação da branch da onda ativa, validação com `just verify`, abertura de PR, atualização de estado e sincronização com o `spec-hub`).
+Alinhado a `docs/architecture/federated-sdd-platform.md` e `SPEC-011`:
+
+1. **Descoberta Prévia Obrigatória Antes de Criar Nova Spec (SPEC-011):**
+   - Antes de criar qualquer nova spec, **sempre varra `<project>-spec-hub/specs/SPEC-*.md`** avaliando título, `capability`, `bounded_context` e contratos (§3) para verificar se o tema já é governado por uma spec existente.
+   - **Similaridade Alta (`score >= 0.8`):** Evolua a spec existente (`harness spec update SPEC-XXX --prompt "..."` / `harness spec refine`), congelando tarefas concluídas (`frozen_tasks`) e incrementando `spec_version` (SemVer).
+   - **Similaridade Média (`0.5 <= score < 0.8`):** Confirme com o operador (HITL) entre evoluir a spec existente ou criar uma nova.
+   - **Similaridade Baixa (`score < 0.5`):** Crie uma nova spec sequencial (`SPEC-YYY-<slug>.md`).
+2. **SSOT da Spec Mestre no Spec Hub (`<project>-spec-hub/specs/SPEC-XXX-<slug>.md`):**
+   - Toda especificação mestre transversal nasce e é aprovada em `<project>-spec-hub/specs/SPEC-XXX-<slug>.md`, seguindo `specs/SPEC-TEMPLATE.md` e correlacionando `products/*.yaml`, `capabilities/*/capability.yaml` e `manifest.yaml`.
+   - Cada spoke recebe sua sub-spec cirúrgica em `<spoke>/specs/<spec_id>.md` via `harness spec fanout` (filtrando apenas as subseções H3 de Escopo e Contratos pertinentes àquele repositório).
+   - Qualquer evolução local na sub-spec do spoke é reconciliada de volta no Hub via `harness spec sync-hub` sem corromper os demais spokes.
+3. **Anatomia e Frontmatter Obrigatório da Spec:**
+   - Frontmatter: `spec_id`, `title`, `product`, `capability`, `scope` (`platform` | `product-specific`), `bounded_context`, `origin_module`, `target_repositories` (`repo`, `wave: 1` para SDKs/libs e `wave: 2` para consumidores/agentes, `role`), `prompts` (quando houver IA/LLM — Langfuse SSOT `§3.5`) e `status`.
+   - Seções com subseções H3 por repositório em Escopo e Contratos, critérios Gherkin (`Dado / Quando / Então`) e Rollout SemVer.
+4. **6 Atividades Canônicas Simétricas (Local-First vs. Cloud) com Superpowers:**
+   - Invoque `superpowers:using-superpowers` e `superpowers:brainstorming` antes de redigir ou refinar a spec.
+   - `1. init`: `harness install --path . --with-superpowers` (Tipo 1 Skills + Tipo 2 Pipeline `justfile`/sensores).
+   - `2. plan`: `harness spec plan specs/SPEC-XXX-<slug>.md --mode local|remote` (descoberta prévia SPEC-011 + ondas topológicas + fan-out cirúrgico + Redis).
+   - `3. resume`: `harness spec update SPEC-XXX` / `harness spec refine SPEC-XXX` / `harness spec approve SPEC-XXX` (Gate 2 + atualização do mapa `capabilities/<id>/capability.yaml` pelo mesmo agente autor) / `harness spec run SPEC-XXX` (Wave 1 ➔ release ➔ Wave 2, TDD `Business Rule:`).
+   - `4. verify`: `just verify` + PR + `harness update SPEC-XXX <task> READY --pr <N>`.
+   - `5. gate`: Cross-Repo Harness Gate (contratos + LLM-as-a-Judge **Score >= 90/100**; isenção para diffs puramente `.md`) + **Gate 3** (Code Review).
+   - `6. sync-hub`: `harness spec sync-hub` + `harness spec finish SPEC-XXX` (Gate 5: promoção atômica de prompts no Langfuse para `production` e atualização de `runtime_contracts`/`implemented_specs`).
