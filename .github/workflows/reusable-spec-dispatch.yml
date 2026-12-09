@@ -30,6 +30,16 @@ on:
         required: false
         type: string
         default: "main"
+      redis_host:
+        description: "Host do Redis remoto do State Tracker (opcional; sem container Redis efêmero)"
+        required: false
+        type: string
+        default: ""
+      redis_port:
+        description: "Porta do Redis remoto do State Tracker (opcional)"
+        required: false
+        type: string
+        default: ""
     secrets:
       FLYWHEEL_DISPATCH_TOKEN:
         description: "Token opcional com permissão de leitura no repositório Flywheel privado"
@@ -133,6 +143,8 @@ jobs:
           SPEC_FILE: ${{ steps.params.outputs.spec_file }}
           PR_NUM: ${{ steps.params.outputs.pr_number }}
           DRY_RUN: ${{ steps.params.outputs.dry_run }}
+          INPUT_REDIS_HOST: ${{ inputs.redis_host }}
+          INPUT_REDIS_PORT: ${{ inputs.redis_port }}
         run: |
           set -eo pipefail
           if [ -n "$APP_TOKEN" ]; then
@@ -143,14 +155,22 @@ jobs:
             export GH_TOKEN="$FALLBACK_TOKEN"
           fi
 
+          if [ -n "$INPUT_REDIS_HOST" ]; then
+            export HARNESS_REDIS_HOST="$INPUT_REDIS_HOST"
+          fi
+          if [ -n "$INPUT_REDIS_PORT" ]; then
+            export HARNESS_REDIS_PORT="$INPUT_REDIS_PORT"
+          fi
+
           if [ "$DRY_RUN" = "true" ]; then
             echo "DRY RUN: fan-out validado para ${SPEC_FILE} (hub=${GITHUB_REPOSITORY}, pr=${PR_NUM:-n/a}, flywheel=${FLYWHEEL_REPO}@${FLYWHEEL_REF}). Nenhuma alteração remota executada."
             exit 0
           fi
 
+          FLYWHEEL_CLONE_TOKEN="${DISPATCH_TOKEN:-$GH_TOKEN}"
           FLYWHEEL_DIR="${RUNNER_TEMP}/flywheel_src"
           rm -rf "$FLYWHEEL_DIR"
-          git clone --depth 1 --branch "$FLYWHEEL_REF" "https://x-access-token:${GH_TOKEN}@github.com/${FLYWHEEL_REPO}.git" "$FLYWHEEL_DIR"
+          git clone --depth 1 --branch "$FLYWHEEL_REF" "https://x-access-token:${FLYWHEEL_CLONE_TOKEN}@github.com/${FLYWHEEL_REPO}.git" "$FLYWHEEL_DIR"
           uv sync --frozen --project "$FLYWHEEL_DIR"
 
           echo "Verificando autenticação no GitHub CLI:"
