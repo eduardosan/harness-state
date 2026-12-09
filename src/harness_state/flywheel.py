@@ -22,6 +22,12 @@ FLYWHEEL_WORKFLOW_NAMES: tuple[str, ...] = (
     "tag-code-evaluation.yml",
     "unit-tests.yml",
     "release.yml",
+    "dependency-update.yml",
+    "cross-repo-gate.yml",
+    "bug-post-merge.yml",
+    "agentic-harness.yml",
+    "flywheel-learner.yml",
+    "spec-ci.yml",
 )
 
 LEGACY_FLYWHEEL_WORKFLOW_NAMES: tuple[str, ...] = (

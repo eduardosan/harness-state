@@ -22,6 +22,12 @@ EXPECTED_WORKFLOWS = (
     Path(".github") / "workflows" / "tag-code-evaluation.yml",
     Path(".github") / "workflows" / "unit-tests.yml",
     Path(".github") / "workflows" / "release.yml",
+    Path(".github") / "workflows" / "dependency-update.yml",
+    Path(".github") / "workflows" / "cross-repo-gate.yml",
+    Path(".github") / "workflows" / "bug-post-merge.yml",
+    Path(".github") / "workflows" / "agentic-harness.yml",
+    Path(".github") / "workflows" / "flywheel-learner.yml",
+    Path(".github") / "workflows" / "spec-ci.yml",
 )
 
 
