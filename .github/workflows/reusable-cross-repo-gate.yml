@@ -1,0 +1,262 @@
+name: Reusable Cross-Repo Harness Gate
+
+# Pipeline canônico de validação transacional LLM-as-a-Judge cross-repo (SPEC-016).
+
+on:
+  workflow_call:
+    inputs:
+      spec_id:
+        description: "Identificador único da spec (ex: SPEC-016)"
+        required: true
+        type: string
+      spec_repo:
+        description: "Repositório central do Spec Hub (ex: org/project-spec-hub)"
+        required: false
+        default: ""
+        type: string
+      spec_hub_org:
+        description: "Organização/owner para token da GitHub App (vazio deriva de spec_repo)"
+        required: false
+        default: ""
+        type: string
+      runs_on:
+        description: "Runner de execução do gate (ex: self-hosted)"
+        required: false
+        default: "self-hosted"
+        type: string
+      harness_redis_host:
+        description: "Host do Redis State Tracker"
+        required: false
+        default: ""
+        type: string
+      harness_redis_port:
+        description: "Porta do Redis State Tracker"
+        required: false
+        default: "6379"
+        type: string
+      es_internal_url:
+        description: "URL interna do Elasticsearch para telemetria"
+        required: false
+        default: ""
+        type: string
+      es_external_url:
+        description: "URL externa do Elasticsearch"
+        required: false
+        default: ""
+        type: string
+      es_index:
+        description: "Índice do Elasticsearch"
+        required: false
+        default: ""
+        type: string
+      llm_internal_base_url:
+        description: "Base URL interna do provedor LLM/Ollama"
+        required: false
+        default: ""
+        type: string
+      llm_external_base_url:
+        description: "Base URL externa do provedor LLM"
+        required: false
+        default: ""
+        type: string
+      llm_default_model:
+        description: "Modelo LLM padrão"
+        required: false
+        default: ""
+        type: string
+      llm_judge_model:
+        description: "Modelo LLM primário do Judge"
+        required: false
+        default: ""
+        type: string
+      llm_judge_fallback_model:
+        description: "Modelo LLM fallback do Judge"
+        required: false
+        default: ""
+        type: string
+      flywheel_repo:
+        description: "Repositório do Flywheel chamador"
+        required: false
+        default: ""
+        type: string
+      langfuse_host:
+        description: "Endpoint do Langfuse"
+        required: false
+        default: ""
+        type: string
+    secrets:
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema"
+        required: true
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema"
+        required: true
+      OLLAMA_API_KEY:
+        description: "Chave opcional do servidor Ollama"
+        required: false
+      OPENAI_API_KEY:
+        description: "Chave opcional OpenAI-compatible"
+        required: false
+      ES_TOKEN:
+        description: "Token opcional do Elasticsearch"
+        required: false
+      LANGFUSE_PUBLIC_KEY:
+        description: "Chave pública do Langfuse"
+        required: false
+      LANGFUSE_SECRET_KEY:
+        description: "Chave secreta do Langfuse"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate-evaluation:
+    name: "Validação Transacional LLM-as-a-Judge"
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 30
+    env:
+      HARNESS_REDIS_HOST: ${{ inputs.harness_redis_host }}
+      HARNESS_REDIS_PORT: ${{ inputs.harness_redis_port }}
+      ES_INTERNAL_URL: ${{ inputs.es_internal_url }}
+      ES_EXTERNAL_URL: ${{ inputs.es_external_url }}
+      ES_INDEX: ${{ inputs.es_index }}
+      LLM_INTERNAL_BASE_URL: ${{ inputs.llm_internal_base_url }}
+      LLM_EXTERNAL_BASE_URL: ${{ inputs.llm_external_base_url }}
+      LLM_DEFAULT_MODEL: ${{ inputs.llm_default_model }}
+      LLM_JUDGE_MODEL: ${{ inputs.llm_judge_model }}
+      LLM_JUDGE_FALLBACK_MODEL: ${{ inputs.llm_judge_fallback_model }}
+      SPEC_HUB_ORG: ${{ inputs.spec_hub_org }}
+      SPEC_HUB_REPO: ${{ inputs.spec_repo }}
+      FLYWHEEL_REPO: ${{ inputs.flywheel_repo || github.repository }}
+      OPENAI_BASE_URL: ${{ inputs.llm_internal_base_url }}
+      OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY }}
+      ES_TOKEN: ${{ secrets.ES_TOKEN }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+      LANGFUSE_HOST: ${{ inputs.langfuse_host }}
+      PYTHONPATH: src
+    steps:
+      - name: Checkout Flywheel Hub
+        uses: actions/checkout@v4
+
+      - name: Determinar Owner do Spec Hub
+        id: gate-info
+        env:
+          SPEC_REPO: ${{ inputs.spec_repo }}
+          EXPLICIT_ORG: ${{ inputs.spec_hub_org }}
+        run: |
+          set -eo pipefail
+          if [ -z "$SPEC_REPO" ]; then
+            echo "::error::spec_repo é obrigatório (passe via input ou configure vars.SPEC_HUB_REPO)."
+            exit 1
+          fi
+          OWNER="${EXPLICIT_ORG:-${SPEC_REPO%%/*}}"
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+
+      - name: Gerar Token de Instalação da GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ steps.gate-info.outputs.owner }}
+
+      - name: Sincronizar Dependências com uv
+        run: uv sync
+
+      - name: Inicializar Configuração do Harness
+        run: uv run harness setup --ci
+
+      - name: Baixar Especificação Original do Hub
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SPEC_ID: ${{ inputs.spec_id }}
+          SPEC_REPO: ${{ inputs.spec_repo }}
+        run: |
+          set -eo pipefail
+          uv run python -m harness_state.collector fetch-spec \
+            --spec-id "${SPEC_ID}" \
+            --hub-repo "${SPEC_REPO}" \
+            --out-file gate_artifacts/spec.md
+
+      - name: Coletar Diffs e Código-Fonte dos PRs
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SPEC_ID: ${{ inputs.spec_id }}
+        run: |
+          set -eo pipefail
+          uv run python -m harness_state.collector collect-diffs \
+            --spec-id "${SPEC_ID}" \
+            --spec-file gate_artifacts/spec.md \
+            --tasks-out gate_artifacts/tasks.txt \
+            --diffs-out gate_artifacts/all_diffs.patch
+
+      - name: Executar Validação de Contratos Cruzados (OpenAPI)
+        id: contracts-step
+        run: |
+          set -eo pipefail
+          # Business Rule: Falhas de validação de contratos OpenAPI são gravadas em contracts.json e avaliadas pelo gate final.
+          uv run python -m harness_state.contracts --spec gate_artifacts/spec.md --diffs gate_artifacts/all_diffs.patch --out-file gate_artifacts/contracts.json || true
+
+      - name: Executar Avaliação LLM-as-a-Judge com DeepEval
+        id: judge-step
+        # Business Rule: Permite que closure-step execute o registro de comentários/labels/estado em PRs mesmo quando o Judge retorna REJECTED (exit 1); o bloqueio final ocorre em 'Validar Conclusão do Gate'.
+        continue-on-error: true
+        env:
+          DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
+          DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE: "3600"
+          SPEC_ID: ${{ inputs.spec_id }}
+          LLM_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY }}
+        run: |
+          set -eo pipefail
+          uv run python -m harness_state.judge \
+            --spec gate_artifacts/spec.md \
+            --diffs gate_artifacts/all_diffs.patch \
+            --spec-id "${SPEC_ID}" \
+            --out-file gate_artifacts/evaluation.json \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Fechamento Transacional Coordenado
+        id: closure-step
+        if: ${{ !cancelled() }}
+        # Business Rule: O outcome do fechamento transacional (incluindo falhas de contrato OpenAPI) é validado no step bloqueante 'Validar Conclusão do Gate' após o envio de telemetria e upload de artefatos.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SPEC_ID: ${{ inputs.spec_id }}
+          SPEC_REPO: ${{ inputs.spec_repo }}
+        run: |
+          set -eo pipefail
+          uv run python -m harness_state.gate --spec-id "${SPEC_ID}" --judge-result gate_artifacts/evaluation.json --contract-result gate_artifacts/contracts.json --tasks-file gate_artifacts/tasks.txt --hub-repo "${SPEC_REPO}"
+
+      - name: Enviar Telemetria do Gate para o Elasticsearch
+        if: always()
+        env:
+          SPEC_ID: ${{ inputs.spec_id }}
+          GATE_STATUS: ${{ steps.judge-step.outputs.status || 'FAILED' }}
+          GATE_SCORE: ${{ steps.judge-step.outputs.compliance_score || '0' }}
+        run: |
+          set -eo pipefail
+          # Business Rule: Telemetria assíncrona no Elasticsearch é best-effort e não deve mascarar nem sobrepor o veredito do Judge.
+          uv run python -m harness_state.collector send-telemetry --spec-id "${SPEC_ID}" --status "${GATE_STATUS}" --score "${GATE_SCORE}" || true
+
+      - name: Upload dos Artefatos de Avaliação
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-evaluation-report
+          path: gate_artifacts/evaluation.json
+
+      - name: Validar Conclusão do Gate
+        if: ${{ !cancelled() }}
+        env:
+          GATE_STATUS: ${{ steps.judge-step.outputs.status }}
+          CLOSURE_OUTCOME: ${{ steps.closure-step.outcome }}
+        run: |
+          set -eo pipefail
+          if [[ "${GATE_STATUS}" != "APPROVED" || "${CLOSURE_OUTCOME}" != "success" ]]; then
+            echo "Cross-Repo Harness Gate reprovou a conformidade (Judge: ${GATE_STATUS:-FAILED}, Closure: ${CLOSURE_OUTCOME})."
+            exit 1
+          fi
+          echo "Cross-Repo Harness Gate aprovado com 100% de conformidade!"

@@ -1,0 +1,123 @@
+name: Reusable Dependency Update (Bump Core Package)
+
+# Pipeline canônico de bump HITL do pacote core harness-state via PR (SPEC-006 §3.D4 / SPEC-016).
+
+on:
+  workflow_call:
+    inputs:
+      core_repo:
+        description: "Repositório GitHub do core público (ex: eduardosan/harness-state)"
+        required: false
+        default: "eduardosan/harness-state"
+        type: string
+      package_name:
+        description: "Nome do pacote Python a atualizar no pyproject.toml e uv.lock"
+        required: false
+        default: "harness-state"
+        type: string
+      core_version:
+        description: "Versão do núcleo publicada (vazio consulta última release do core_repo)"
+        required: false
+        default: ""
+        type: string
+      owner:
+        description: "Owner/organização para emissão do token da GitHub App (vazio usa repository_owner)"
+        required: false
+        default: ""
+        type: string
+    secrets:
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema"
+        required: true
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump-dependency:
+    name: "Bump de Dependência Core (PR HITL)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gerar token de instalação da GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ inputs.owner || github.repository_owner }}
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - uses: astral-sh/setup-uv@v4
+
+      - name: Descobrir versão publicada pelo release
+        id: version
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          DISPATCHED: ${{ inputs.core_version }}
+          CORE_REPO: ${{ inputs.core_repo }}
+        run: |
+          set -eo pipefail
+          if [ -n "$DISPATCHED" ]; then
+            echo "version=${DISPATCHED#v}" >> "$GITHUB_OUTPUT"
+            echo "Core publicado (via dispatch): ${DISPATCHED#v}"
+          else
+            TAG=$(gh api "repos/${CORE_REPO}/releases/latest" --jq '.tag_name')
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+            echo "Core publicado (via latest release): ${TAG}"
+          fi
+
+      - name: Bump da dependência no pyproject.toml e uv.lock
+        env:
+          NEW_VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          set -eo pipefail
+          if ! grep -q "$PACKAGE_NAME" pyproject.toml; then
+            echo "Dependência ${PACKAGE_NAME} ainda não declarada — nada a bumpar."
+            exit 0
+          fi
+          sed -i "s/\(${PACKAGE_NAME}[>~=]*\)[0-9][0-9.]*/\1${NEW_VERSION}/" pyproject.toml
+          uv lock --upgrade-package "$PACKAGE_NAME"
+          grep "$PACKAGE_NAME" pyproject.toml
+
+      - name: Abrir PR do bump (aguardando revisão do operador)
+        id: bump-pr
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: chore/bump-${{ inputs.package_name }}
+          title: "chore(deps): ${{ inputs.package_name }} ${{ steps.version.outputs.version }}"
+          body: |
+            GERADO PELA ESTEIRA — requer revisão do operador (SPEC-006 §3.D1).
+
+            Bump automático da dependência do core público `${{ inputs.package_name }}` para `${{ steps.version.outputs.version }}`.
+
+            NÃO mergeado automaticamente — merge é do operador.
+          commit-message: |
+            chore(deps): ${{ inputs.package_name }} ${{ steps.version.outputs.version }}
+
+            Co-Authored-By: harness-agent <harness-agent@pets-for.mat.br>
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Comentar gate da aplicação completa no PR
+        if: steps.bump-pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.bump-pr.outputs.pull-request-number }}
+          CORE_VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          set -eo pipefail
+          gh pr comment "$PR_NUMBER" --body "$(cat <<TXT
+          🔬 **Gate da aplicação completa**
+          Esta PR sobe \`${PACKAGE_NAME}\` para \`${CORE_VERSION}\` — a CI desta PR roda a suíte de testes e sensores **com o core novo**, validando o harness completo antes do release do consumidor.
+          Aprovada, o merge corta o release do consumidor.
+          TXT
+          )"
