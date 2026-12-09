@@ -13,19 +13,22 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
 
 ## 1. Princípios Inegociáveis
 
-1. **Intenção Antes de Implementação:** Jamais altere código-fonte sem uma especificação formal aprovada (Gate 2).
-2. **Spec Mestre no Spec-Hub (SSOT):** A especificação mestre transversal SEMPRE nasce e é mantida em `<project>-spec-hub/specs/SPEC-XXX.md`.
-3. **Sub-specs Cirúrgicas nos Spokes:** Cada repositório spoke recebe exclusivamente a sua fatia de escopo, contratos H3 e critérios Gherkin em `<spoke>/specs/<spec_id>.md` via fan-out granular.
-4. **Sincronização Reversa (Sync-Back):** Refinamentos ou alterações de regras realizados na sub-spec local do spoke devem ser reconciliados de volta na spec mestre do hub (`harness spec sync-hub`).
-5. **Sensores Determinísticos:** Nenhuma branch é considerada pronta sem aprovação total no `just verify`.
+1. **Superpowers Obrigatório:** Toda interação de planejamento, refinamento de spec/bug ou implementação inicia consultando `using-superpowers`.
+2. **Intenção Antes de Implementação:** Jamais altere código-fonte sem uma especificação formal aprovada (Gate 2) ou plano de bug aprovado (Gate 0).
+3. **Spec Mestre no Spec-Hub (SSOT):** A especificação mestre transversal SEMPRE nasce e é mantida em `<project>-spec-hub/specs/SPEC-XXX.md`.
+4. **Sub-specs Cirúrgicas nos Spokes:** Cada repositório spoke recebe exclusivamente a sua fatia de escopo, contratos H3 e critérios Gherkin em `<spoke>/specs/<spec_id>.md` via fan-out granular.
+5. **Sincronização Reversa (Sync-Back):** Refinamentos ou alterações de regras realizados na sub-spec local do spoke devem ser reconciliados de volta na spec mestre do hub (`harness spec sync-hub`).
+6. **Governança de Prompts (Langfuse SSOT):** Specs e bugs envolvendo agentes de IA ou instruções LLM devem mapear `prompts:` no frontmatter e `§3.5`, salvando `draft` na execução e promovendo para `production` no fechamento (`harness spec finish` / `harness bug finish`).
+7. **Sensores Determinísticos:** Nenhuma branch é considerada pronta sem aprovação total no `just verify`.
 
 ## 2. Mapeamento do Fluxo Superpowers ➔ Federated SDD
 
-### A. Fase de Concepção e Brainstorming (`superpowers:brainstorming`)
+### A. Fase de Concepção, Brainstorming e Refinamento (`superpowers:brainstorming`)
 - Quando o usuário expressar uma nova necessidade ("Quero criar X", "Precisamos integrar Y"):
   - Invoque a metodologia de `brainstorming` para fazer perguntas socráticas e delimitar a intenção.
   - Ao convergir o design, **estruture o resultado diretamente como uma Spec Mestre** em `<project>-spec-hub/specs/SPEC-XXX.md`.
-  - Garanta os metadados no frontmatter: `spec_id`, `product`, `capability`, `scope`, `target_repositories` (com ordenação de ondas `wave: 1` para SDKs/libs e `wave: 2` para agentes/consumidores).
+  - Garanta os metadados no frontmatter: `spec_id`, `product`, `capability`, `scope`, `target_repositories` (com ordenação de ondas `wave: 1` para SDKs/libs e `wave: 2` para agentes/consumidores) e `prompts:` quando aplicável.
+  - Para refinar uma spec existente preservando tarefas concluídas, reescreva as seções diretamente ou execute `harness spec refine SPEC-XXX --prompt "<ajustes>"`.
   - Obtenha a aprovação formal do usuário antes de planejar a execução.
   - **Override de caminho (SSOT):** onde `brainstorming` indicaria gravar o
     design doc em `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`, grave
@@ -55,7 +58,8 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
   - Documente o teste com o prefixo `Business Rule: <Regra de Negócio>`.
   - Implemente o código mínimo sem funções aninhadas, sem `try...except` aninhados e seguindo PEP 8 / `isort`.
 
-### D. Fase de Diagnóstico e Verificação (`superpowers:systematic-debugging`)
+### D. Fase de Diagnóstico, Bugs e Verificação (`superpowers:systematic-debugging` + `bug-workflow`)
+- Para defeitos e regressões, siga integralmente a skill `bug-workflow` (`harness bug plan`, `harness bug ready`, `harness bug run`, `harness bug rca`, `harness bug finish`) com RCA obrigatória.
 - Valide o pacote com a esteira canônica de sensores determinísticos:
   ```bash
   just verify
@@ -72,4 +76,4 @@ Esta skill estabelece a ponte operacional e metodológica entre o **Superpowers*
   ```bash
   harness update SPEC-XXX task-1 READY --pr <URL_DO_PR>
   ```
-- O fechamento e merge transacional ocorrem após a validação de 100% no **Cross-Repo Harness Gate** (`flywheel gate`).
+- O fechamento e merge transacional ocorrem após a validação de 100% no **Cross-Repo Harness Gate** (`flywheel gate`) e `harness spec finish SPEC-XXX`.

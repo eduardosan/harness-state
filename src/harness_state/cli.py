@@ -1145,11 +1145,17 @@ main.add_command(flywheel_group)
     default=Path("."),
     help="Raiz do pacote local onde as skills e o pipeline serão instalados",
 )
-def install_cmd(project_path: Path) -> None:
-    """Instala templates de harness, skills e isolamento em um spoke."""
+@click.option(
+    "--with-superpowers/--no-superpowers",
+    "with_superpowers",
+    default=True,
+    help="Instala as skills do Superpowers junto com as skills do harness (padrão: ativado)",
+)
+def install_cmd(project_path: Path, with_superpowers: bool) -> None:
+    """Instala templates de harness, skills de hub/spoke e Superpowers."""
     from harness_state.installer import install_module_harness
 
-    res = install_module_harness(project_path)
+    res = install_module_harness(project_path, with_superpowers=with_superpowers)
     console.print(
         f"[bold green]✓ Harness instalado com sucesso em {res.project_root} (linguagem: {res.language})[/bold green]"
     )

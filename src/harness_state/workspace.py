@@ -188,6 +188,7 @@ def init_all_repositories(
     use_https: bool = False,
     ci_mode: bool = False,
     force: bool = False,
+    with_superpowers: bool = False,
 ) -> list[HarnessInitResult]:
     """Auto-clona repositórios ausentes e inicializa o harness em todos os declarados.
 
@@ -197,6 +198,7 @@ def init_all_repositories(
         use_https: Se True, clona via HTTPS.
         ci_mode: Se True, provisiona apenas sensores para CI.
         force: Se True, sobrescreve arquivos existentes.
+        with_superpowers: Se True, instala também as skills do Superpowers.
 
     Returns:
         Lista de HarnessInitResult de cada repositório inicializado.
@@ -220,6 +222,7 @@ def init_all_repositories(
             language=repo_meta.language,
             ci_mode=ci_mode,
             force=force,
+            with_superpowers=with_superpowers,
         )
         init_results.append(result)
 
