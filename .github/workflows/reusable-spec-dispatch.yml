@@ -187,6 +187,71 @@ jobs:
           # Business Rule: Verificação não-bloqueante de autenticação para fins de telemetria e diagnóstico.
           gh auth status || true
 
+          FANOUT_WS="${RUNNER_TEMP}/fanout_workspace"
+          rm -rf "$FANOUT_WS"
+          mkdir -p "$FANOUT_WS"
+
+          TARGET_REPOS="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          import sys, yaml
+          from pathlib import Path
+          from harness_state.spec.lifecycle import extract_yaml_frontmatter
+          fm, _ = extract_yaml_frontmatter(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          repos = []
+          for item in fm.get("target_repositories", []) or []:
+              slug = str(item.get("repo", "") if isinstance(item, dict) else item).strip()
+              if slug and slug not in repos:
+                  repos.append(slug)
+          print("\n".join(repos))
+          ' "$SPEC_FILE")"
+
+          SPEC_ID="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          import sys
+          from pathlib import Path
+          from harness_state.spec.lifecycle import extract_yaml_frontmatter
+          fm, _ = extract_yaml_frontmatter(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print(str(fm.get("spec_id") or "").strip())
+          ' "$SPEC_FILE")"
+
+          if [ -z "$TARGET_REPOS" ]; then
+            echo "::error::Nenhum target_repositories declarado no frontmatter de ${SPEC_FILE}."
+            exit 1
+          fi
+
+          while IFS= read -r repo_slug; do
+            [ -z "$repo_slug" ] && continue
+            if [[ "$repo_slug" != */* ]]; then
+              repo_slug="${GITHUB_REPOSITORY_OWNER}/${repo_slug}"
+            fi
+            repo_name="${repo_slug##*/}"
+            echo "Clonando spoke ${repo_slug} em ${FANOUT_WS}/${repo_name}..."
+            git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${repo_slug}.git" "${FANOUT_WS}/${repo_name}"
+          done <<< "$TARGET_REPOS"
+
           uv run --project "$FLYWHEEL_DIR" --frozen harness spec fanout \
             "$SPEC_FILE" \
-            -m manifest.yaml
+            -m manifest.yaml \
+            --workspace-root "$FANOUT_WS"
+
+          BRANCH_NAME="spec/$(echo "${SPEC_ID:-fanout}" | tr '[:upper:]' '[:lower:]')"
+          PUSHED_COUNT=0
+          while IFS= read -r repo_slug; do
+            [ -z "$repo_slug" ] && continue
+            repo_name="${repo_slug##*/}"
+            spoke_dir="${FANOUT_WS}/${repo_name}"
+            if [ -n "$(git -C "$spoke_dir" status --porcelain specs/)" ]; then
+              git -C "$spoke_dir" config user.name "agentic-flywheel-bot[bot]"
+              git -C "$spoke_dir" config user.email "agentic-flywheel-bot[bot]@users.noreply.github.com"
+              git -C "$spoke_dir" checkout -B "$BRANCH_NAME"
+              git -C "$spoke_dir" add specs/
+              git -C "$spoke_dir" commit -m "docs(spec): fan-out ${SPEC_ID} para ${repo_name}"
+              git -C "$spoke_dir" push --force-with-lease -u origin "$BRANCH_NAME"
+              PUSHED_COUNT=$((PUSHED_COUNT + 1))
+              echo "✓ Branch ${BRANCH_NAME} publicada em ${repo_slug}"
+            fi
+          done <<< "$TARGET_REPOS"
+
+          if [ "$PUSHED_COUNT" -eq 0 ]; then
+            echo "::error::Fan-out concluiu sem gerar ou publicar nenhuma sub-spec nos spokes declarados."
+            exit 1
+          fi
+          echo "✓ Fan-out concluído: ${PUSHED_COUNT} spoke(s) atualizados na branch ${BRANCH_NAME}."

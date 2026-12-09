@@ -216,6 +216,8 @@ def calculate_waves(
         repo_to_task_id[task.repo.split("/")[-1]] = tid
 
     for task in subtasks.values():
+        if task.wave == 0:
+            continue
         short_name = task.repo.split("/")[-1]
         direct_deps = dep_map.get(task.repo, []) or dep_map.get(short_name, [])
         declared_deps = list(task.depends_on)
@@ -232,6 +234,8 @@ def calculate_waves(
         task.depends_on = all_deps
 
     for tid, task in subtasks.items():
+        if task.wave == 0:
+            continue
         task.wave = calculate_task_wave(tid, subtasks, set())
 
     ordered = dict(sorted(subtasks.items(), key=lambda item: (item[1].wave, item[0])))
@@ -527,7 +531,8 @@ def parse_spec_with_waves(
         subtasks = calculate_waves(subtasks, dep_map)
     else:
         for tid, task in subtasks.items():
-            task.wave = calculate_task_wave(tid, subtasks, set())
+            if task.wave != 0:
+                task.wave = calculate_task_wave(tid, subtasks, set())
         subtasks = dict(
             sorted(subtasks.items(), key=lambda item: (item[1].wave, item[0]))
         )

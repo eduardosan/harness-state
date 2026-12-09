@@ -12,9 +12,14 @@ from rich.table import Table
 
 from harness_state.client import StateStore, StateStoreProtocol
 from harness_state.models import SpecRun, SubTask, TaskState
+from harness_state.orchestrator import parse_spec_with_waves
 from harness_state.spec.discovery import SpecDiscoveryEngine
 from harness_state.spec.evolution import SpecEvolutionEngine
-from harness_state.spec.lifecycle import approve_spec, resolve_spec_file_path
+from harness_state.spec.lifecycle import (
+    approve_spec,
+    extract_yaml_frontmatter,
+    resolve_spec_file_path,
+)
 from harness_state.spec_parser import parse_spec_tasks
 
 console = Console()
@@ -1496,6 +1501,13 @@ def resolve_spec_file_context(
             target_manifest = candidate_same_dir
         elif candidate_parent.exists():
             target_manifest = candidate_parent
+
+    raw_text = file_path.read_text(encoding="utf-8")
+    frontmatter, _ = extract_yaml_frontmatter(raw_text)
+    declared_targets = frontmatter.get("target_repositories")
+    if isinstance(declared_targets, list) and declared_targets:
+        spec_run = parse_spec_with_waves(file_path, manifest_path=target_manifest)
+        return target_manifest, spec_run.spec_id, spec_run.title, spec_run.tasks
 
     parsed_id, parsed_title, parsed_subtasks = parse_spec_markdown(
         file_path,
