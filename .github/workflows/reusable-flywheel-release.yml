@@ -4,6 +4,10 @@ name: Reusable Flywheel Post-Squash Release
 
 on:
   workflow_call:
+    outputs:
+      tag:
+        description: "Tag SemVer publicada pela release do Flywheel"
+        value: ${{ jobs.calculate-next-tag.outputs.tag }}
     inputs:
       bump:
         description: "Tipo de incremento SemVer explícito (patch, minor, major; vazio deriva do título do commit)"
