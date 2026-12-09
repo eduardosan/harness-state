@@ -453,6 +453,8 @@ def test_reusable_spec_dispatch_uses_github_app_for_flywheel_and_no_ephemeral_re
     assert 'FLYWHEEL_CLONE_TOKEN="${FLYWHEEL_APP_TOKEN:-$GH_TOKEN}"' in raw
     assert "DISPATCH_TOKEN" not in raw
     assert "harness spec fanout" in raw
+    assert 'cp manifest.yaml "$FANOUT_WS/manifest.yaml"' in raw
+    assert '--workspace-root "$FANOUT_WS"' in raw
 
 
 
