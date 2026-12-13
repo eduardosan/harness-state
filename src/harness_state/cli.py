@@ -1256,12 +1256,19 @@ def hub_init_cmd(
     default=False,
     help="Sincroniza skills upstream do Superpowers",
 )
+@click.option(
+    "--skip-workflows",
+    is_flag=True,
+    default=False,
+    help="Sincroniza apenas skills, sensores e diretrizes sem sobrescrever .github/workflows/",
+)
 def hub_update_cmd(
     path: Path,
     harness_ref: str,
     flywheel_repo: str | None,
     dry_run: bool,
     with_superpowers: bool,
+    skip_workflows: bool,
 ) -> None:
     """Atualiza os workflows thin callers e sensores de um Spec Hub existente."""
     from .hub import update_spec_hub
@@ -1272,6 +1279,7 @@ def hub_update_cmd(
         flywheel_repo=flywheel_repo,
         dry_run=dry_run,
         with_superpowers=with_superpowers,
+        skip_workflows=skip_workflows,
     )
 
 

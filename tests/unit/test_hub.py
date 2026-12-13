@@ -195,3 +195,50 @@ def test_cli_hub_init_and_update_commands(tmp_path: Path) -> None:
         hub_dir / ".github" / "workflows" / "capabilities-sync.yml"
     ).read_text(encoding="utf-8")
     assert "reusable-capabilities-sync.yml@v1.5.0" in wf_content
+
+
+def test_update_spec_hub_skip_workflows_preserves_workflow_files(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: update_spec_hub com skip_workflows=True sincroniza skills sem sobrescrever .github/workflows."""
+    hub_dir = tmp_path / "skip-wf-hub"
+    init_spec_hub(path=hub_dir, project="harness", harness_ref="main")
+    wf_path = hub_dir / ".github" / "workflows" / "capabilities-sync.yml"
+    wf_path.write_text("name: Custom Hub Workflow\n", encoding="utf-8")
+    skill_path = hub_dir / ".claude" / "skills" / "hub-orchestration" / "SKILL.md"
+    skill_path.write_text("# Stale Skill\n", encoding="utf-8")
+
+    result = update_spec_hub(
+        path=hub_dir, harness_ref="v1.4.0", skip_workflows=True
+    )
+
+    assert result.dry_run is False
+    assert result.updated_workflows == []
+    assert wf_path.read_text(encoding="utf-8") == "name: Custom Hub Workflow\n"
+    assert skill_path.read_text(encoding="utf-8") != "# Stale Skill\n"
+    assert (hub_dir / "AGENTS.md").is_file()
+
+
+def test_cli_hub_update_accepts_skip_workflows_flag(tmp_path: Path) -> None:
+    """Business Rule: CLI `harness hub update --skip-workflows` sai com 0 preservando workflows existentes."""
+    runner = CliRunner()
+    hub_dir = tmp_path / "cli-skip-wf-hub"
+    init_spec_hub(path=hub_dir, project="demo", harness_ref="main")
+    wf_path = hub_dir / ".github" / "workflows" / "capabilities-sync.yml"
+    wf_path.write_text("name: Custom Pinned Workflow\n", encoding="utf-8")
+
+    upd_res = runner.invoke(
+        main,
+        [
+            "hub",
+            "update",
+            str(hub_dir),
+            "--harness-ref",
+            "v1.5.0",
+            "--skip-workflows",
+        ],
+    )
+
+    assert upd_res.exit_code == 0, upd_res.output
+    assert wf_path.read_text(encoding="utf-8") == "name: Custom Pinned Workflow\n"
+

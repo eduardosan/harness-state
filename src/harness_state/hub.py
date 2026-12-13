@@ -25,6 +25,7 @@ console = Console()
 
 HUB_WORKFLOW_NAMES: tuple[str, ...] = (
     "capabilities-sync.yml",
+    "hub-update.yml",
     "spec-dispatch.yml",
     "spec-lint.yml",
 )
@@ -315,6 +316,7 @@ def update_spec_hub(
     flywheel_repo: str | None = None,
     dry_run: bool = False,
     with_superpowers: bool = False,
+    skip_workflows: bool = False,
 ) -> SpecHubSyncResult:
     """Atualiza o CI/CD (thin callers), sensores e skills de um Spec Hub existente.
 
@@ -326,6 +328,7 @@ def update_spec_hub(
         flywheel_repo: Repositório opcional do Flywheel; inferido do manifesto se omitido.
         dry_run: Se True, apenas reporta as alterações sem modificar o disco.
         with_superpowers: Se True, sincroniza skills upstream do Superpowers.
+        skip_workflows: Se True, sincroniza apenas skills/sensores preservando `.github/workflows/`.
 
     Returns:
         Instância de `SpecHubSyncResult` com os workflows atualizados e arquivos preservados.
@@ -343,13 +346,19 @@ def update_spec_hub(
         manifest_path
     )
     preserved = ["manifest.yaml", "products/", "capabilities/", "specs/"]
+    if skip_workflows:
+        preserved.append(".github/workflows/")
 
     if dry_run:
-        planned = write_hub_workflows(
-            hub_root=hub_root,
-            harness_ref=harness_ref,
-            flywheel_repo=resolved_flywheel,
-            dry_run=True,
+        planned = (
+            []
+            if skip_workflows
+            else write_hub_workflows(
+                hub_root=hub_root,
+                harness_ref=harness_ref,
+                flywheel_repo=resolved_flywheel,
+                dry_run=True,
+            )
         )
         console.print(
             f"[yellow]DRY RUN:[/yellow] {len(planned)} workflows seriam atualizados em {hub_root}"
@@ -367,11 +376,15 @@ def update_spec_hub(
         force_pipeline=False,
         with_superpowers=with_superpowers,
     )
-    updated_workflows = write_hub_workflows(
-        hub_root=hub_root,
-        harness_ref=harness_ref,
-        flywheel_repo=resolved_flywheel,
-        dry_run=False,
+    updated_workflows = (
+        []
+        if skip_workflows
+        else write_hub_workflows(
+            hub_root=hub_root,
+            harness_ref=harness_ref,
+            flywheel_repo=resolved_flywheel,
+            dry_run=False,
+        )
     )
 
     console.print(

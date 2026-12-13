@@ -1,0 +1,39 @@
+name: Hub Skills & Harness Sync
+
+# Thin caller canônico gerenciado por `harness hub init/update` (SPEC-015).
+
+on:
+  repository_dispatch:
+    types: [core-released]
+  workflow_dispatch:
+    inputs:
+      core_version:
+        description: "Versão do harness-state a sincronizar (ex: 1.2.20; vazio usa latest/ref)"
+        required: false
+        type: string
+        default: ""
+      sync_workflows:
+        description: "Atualizar também os thin callers em .github/workflows/?"
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # Sincronização semanal preventiva toda segunda-feira às 06:00 UTC
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-hub:
+    name: "Sincronizar Skills e Sensores do Harness"
+    uses: eduardosan/harness-state/.github/workflows/reusable-hub-update.yml@__HARNESS_REF__
+    with:
+      harness_state_ref: '__HARNESS_REF__'
+      core_version: ${{ inputs.core_version || github.event.client_payload.version || '' }}
+      with_superpowers: true
+      sync_workflows: ${{ inputs.sync_workflows || false }}
+    secrets:
+      BOT_APP_ID: ${{ secrets.BOT_APP_ID }}
+      BOT_PRIVATE_KEY: ${{ secrets.BOT_PRIVATE_KEY }}
