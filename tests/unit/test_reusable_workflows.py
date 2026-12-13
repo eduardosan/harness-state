@@ -16,6 +16,7 @@ def test_reusable_workflows_exist_and_are_valid_yaml() -> None:
         "reusable-release.yml",
         "reusable-test.yml",
         "reusable-capabilities-sync.yml",
+        "reusable-hub-update.yml",
         "reusable-spec-dispatch.yml",
         "reusable-spec-lint.yml",
         "reusable-flywheel-release.yml",
@@ -276,6 +277,7 @@ def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
     catalog_pipeline = get_catalog_root() / "pipeline"
     expected_templates = {
         ("hub", "capabilities-sync.yml"): "reusable-capabilities-sync.yml@main",
+        ("hub", "hub-update.yml"): "reusable-hub-update.yml@main",
         ("hub", "spec-dispatch.yml"): "reusable-spec-dispatch.yml@main",
         ("hub", "spec-lint.yml"): "reusable-spec-lint.yml@main",
         ("flywheel", "tag-code-evaluation.yml"): "reusable-tag-evaluation.yml@main",
@@ -455,6 +457,60 @@ def test_reusable_spec_dispatch_uses_github_app_for_flywheel_and_no_ephemeral_re
     assert "harness spec fanout" in raw
     assert 'cp manifest.yaml "$FANOUT_WS/manifest.yaml"' in raw
     assert '--workspace-root "$FANOUT_WS"' in raw
+
+
+def test_reusable_hub_update_workflow_contract() -> None:
+    """Business Rule: reusable-hub-update.yml atualiza skills/sensores do Hub via PR HITL sem secrets:inherit ou hardcoded."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-hub-update.yml"
+    assert wf_path.is_file()
+
+    raw = wf_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+    assert isinstance(parsed, dict)
+    assert "workflow_call" in raw
+    assert "BOT_APP_ID" in raw
+    assert "BOT_PRIVATE_KEY" in raw
+    assert "secrets: inherit" not in raw
+    assert "pip install" not in raw
+    assert "paralax-ia" not in raw
+    assert "192.168." not in raw
+    assert "harness hub update" in raw
+    assert "peter-evans/create-pull-request@v6" in raw
+    assert "chore/automated-hub-skills-sync" in raw
+    assert "harness-update, automated-pr" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == []
+
+
+def test_release_workflow_dispatches_core_released_to_configured_spec_hubs() -> None:
+    """Business Rule: release.yml despacha core-released para Spec Hubs via vars.SPEC_HUB_REPOS e matriz por owner."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "release.yml"
+    assert wf_path.is_file()
+
+    raw = wf_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+    assert isinstance(parsed, dict)
+    jobs = parsed.get("jobs", {})
+    assert "resolve-spec-hubs" in jobs
+    assert "notify-spec-hubs" in jobs
+    assert "SPEC_HUB_REPOS" in raw
+    assert "event_type=core-released" in raw
+    assert "actions/create-github-app-token@v1" in raw
+    assert "matrix.owner" in raw
+    assert "paralax-ia" not in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == []
+
 
 
 

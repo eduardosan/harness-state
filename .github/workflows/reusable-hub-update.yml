@@ -1,0 +1,135 @@
+name: Reusable Spec Hub Skills & Sensors Update
+
+# Pipeline canônico de sincronização automática de skills, sensores e diretrizes
+# em Spec Hubs federados via Pull Request HITL na publicação de novas releases do harness-state.
+
+on:
+  workflow_call:
+    inputs:
+      harness_state_ref:
+        description: "Ref/tag/branch do harness-state usado para executar `harness hub update`"
+        required: false
+        type: string
+        default: "main"
+      core_version:
+        description: "Versão específica do harness-state publicada (ex: 1.2.20)"
+        required: false
+        type: string
+        default: ""
+      with_superpowers:
+        description: "Sincronizar skills upstream do Superpowers"
+        required: false
+        type: boolean
+        default: true
+      sync_workflows:
+        description: "Regenerar thin callers de .github/workflows/"
+        required: false
+        type: boolean
+        default: false
+      update_branch:
+        description: "Branch do PR automático quando houver alterações de skills/sensores"
+        required: false
+        type: string
+        default: "chore/automated-hub-skills-sync"
+    secrets:
+      BOT_APP_ID:
+        description: "App ID da GitHub App do ecossistema"
+        required: true
+      BOT_PRIVATE_KEY:
+        description: "Chave privada da GitHub App do ecossistema"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-hub:
+    name: "Atualizar Skills e Sensores do Spec Hub"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gerar token de instalação da GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Checkout Spec Hub
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Resolver ref alvo do harness-state
+        id: resolve
+        env:
+          CORE_VERSION: ${{ inputs.core_version }}
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
+        run: |
+          set -eo pipefail
+          if [ -n "$CORE_VERSION" ]; then
+            CLEAN_VER="${CORE_VERSION#v}"
+            echo "install_ref=v${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+            echo "display_version=v${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          else
+            echo "install_ref=${HARNESS_STATE_REF}" >> "$GITHUB_OUTPUT"
+            echo "display_version=${HARNESS_STATE_REF}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Executar harness hub update
+        env:
+          INSTALL_REF: ${{ steps.resolve.outputs.install_ref }}
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
+          WITH_SUPERPOWERS: ${{ inputs.with_superpowers }}
+          SYNC_WORKFLOWS: ${{ inputs.sync_workflows }}
+        run: |
+          set -eo pipefail
+          PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${INSTALL_REF}"
+          ARGS=(hub update . --harness-ref "${HARNESS_STATE_REF}")
+          if [ "${WITH_SUPERPOWERS}" = "true" ]; then
+            ARGS+=(--with-superpowers)
+          else
+            ARGS+=(--no-superpowers)
+          fi
+          if [ "${SYNC_WORKFLOWS}" != "true" ]; then
+            ARGS+=(--skip-workflows)
+          fi
+          uv run --no-project --with "$PKG_SPEC" harness "${ARGS[@]}"
+
+      - name: Verificar alterações no working tree do Spec Hub
+        id: git-check
+        run: |
+          set -eo pipefail
+          git status --porcelain
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Abrir ou atualizar Pull Request HITL com novas skills
+        if: steps.git-check.outputs.has_changes == 'true'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          branch: ${{ inputs.update_branch }}
+          commit-message: "chore(hub): sync harness skills (${{ steps.resolve.outputs.display_version }})"
+          title: "chore(hub): sync harness skills (${{ steps.resolve.outputs.display_version }})"
+          labels: "harness-update, automated-pr"
+          body: |
+            ## Sincronização Automática de Skills e Sensores do Harness
+
+            Atualiza as skills em `.claude/skills/`, diretrizes (`AGENTS.md` / `CLAUDE.md`) e sensores em `.harness/` a partir de `eduardosan/harness-state@${{ steps.resolve.outputs.display_version }}`.
+
+            - Artefatos de domínio (`manifest.yaml`, `products/`, `capabilities/`, `specs/SPEC-*.md`) foram preservados intactos.
+            - **Revisão humana (HITL) necessária:** revise o diff e faça o merge para manter o Spec Hub sincronizado.
