@@ -26,6 +26,7 @@ from harness_state.config import (
 from harness_state.contracts import ContractValidationResult
 from harness_state.gate import GateGitHubCLIClient, TransactionalGateClosure
 from harness_state.git_ops import (
+    auto_commit_pending_task_changes,
     ensure_task_issue,
     ensure_working_branch,
     is_github_repo,
@@ -1220,6 +1221,10 @@ class HarnessOrchestrator:
     ) -> tuple[int | None, str | None]:
         """Publica o Pull Request da subtarefa e reconecta o túnel se em modo local.
 
+        Em modo `--ci` fora do GitHub Actions (ex.: daemon do Slack Bot na CT),
+        comita alterações pendentes e abre/atualiza o PR normalmente; apenas jobs
+        dentro do GitHub Actions (`GITHUB_ACTIONS=true`) delegam a abertura ao workflow.
+
         Args:
             target_repo_dir: Diretório local do spoke.
             active_spec: Especificação ativa.
@@ -1230,8 +1235,17 @@ class HarnessOrchestrator:
         Returns:
             Tupla `(pr_num, pr_url)`.
         """
-        if ci_mode:
+        if ci_mode and os.getenv("GITHUB_ACTIONS", "").lower() == "true":
             return None, None
+        committed, commit_msg = auto_commit_pending_task_changes(
+            repo_dir=target_repo_dir,
+            spec_id=active_spec.spec_id,
+            spec_title=active_spec.title,
+        )
+        if committed:
+            console.print(
+                f"  • [bold green]Commit automático:[/bold green] {commit_msg}"
+            )
         pr_num, pr_url, pr_msg = publish_task_pr(
             repo_dir=target_repo_dir,
             spec_id=active_spec.spec_id,

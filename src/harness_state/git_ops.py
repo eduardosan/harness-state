@@ -323,6 +323,80 @@ def ensure_pr_linked_to_issue(
     return edit_proc.returncode == 0
 
 
+def auto_commit_pending_task_changes(
+    repo_dir: Path,
+    spec_id: str,
+    spec_title: str = "",
+) -> tuple[bool, str]:
+    """Faz commit de alterações pendentes na branch de tarefa antes do push/PR.
+
+    Protege estritamente as branches principais (`main` e `master`), realizando
+    `git add -A` e `git commit` apenas em branches de trabalho com mudanças no
+    working tree.
+
+    Args:
+        repo_dir: Diretório raiz do repositório Git local.
+        spec_id: Identificador da especificação (ex: `SPEC-024`).
+        spec_title: Título descritivo usado na mensagem de commit.
+
+    Returns:
+        Tupla `(committed, message)` indicando se um commit novo foi criado.
+    """
+    if not (repo_dir / ".git").exists():
+        return False, f"Diretório {repo_dir} não é um repositório Git."
+
+    branch_proc = subprocess.run(
+        ["git", "branch", "--show-current"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    current_branch = branch_proc.stdout.strip()
+    if branch_proc.returncode != 0 or not current_branch or current_branch in (
+        "main",
+        "master",
+    ):
+        return (
+            False,
+            f"Proteção de branch: commit automático recusado em '{current_branch}'.",
+        )
+
+    status_proc = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if status_proc.returncode != 0 or not status_proc.stdout.strip():
+        return False, "Nenhuma alteração pendente para commit."
+
+    add_proc = subprocess.run(
+        ["git", "add", "-A"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if add_proc.returncode != 0:
+        return False, f"Falha ao executar git add -A: {add_proc.stderr.strip()}"
+
+    commit_msg = f"feat: [{spec_id}] {spec_title or 'implementação da especificação'}"
+    commit_proc = subprocess.run(
+        ["git", "commit", "-m", commit_msg],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if commit_proc.returncode != 0:
+        err = (commit_proc.stderr or commit_proc.stdout).strip()
+        return False, f"Falha no git commit automático: {err}"
+
+    return True, "Alterações commitadas automaticamente."
+
+
 def publish_task_pr(
     repo_dir: Path,
     spec_id: str,
