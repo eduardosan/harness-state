@@ -351,3 +351,93 @@ def test_check_dependencies_release_blocks_when_github_repo_lacks_tag(tmp_path: 
         assert blocked[1] == "0.2.0"
         assert blocked[2] is None
 
+
+def test_publish_task_pr_publishes_in_ci_mode_even_under_github_actions(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Business Rule: _publish_task_pr publica PR em --ci sem condicional de CI."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    orch = HarnessOrchestrator(project_root=tmp_path)
+    spec_run = SpecRun(
+        spec_id="SPEC-024",
+        title="TTL 30 dias",
+        author="dev",
+        tasks={},
+        status=TaskState.IN_PROGRESS,
+    )
+    task = SubTask(
+        id="task-1", repo="spoke-repo", wave=1, branch="agent/spec-024-common"
+    )
+
+    with (
+        patch(
+            "harness_state.orchestrator.auto_commit_pending_task_changes",
+            return_value=(True, "Alterações commitadas."),
+        ) as mock_commit,
+        patch(
+            "harness_state.orchestrator.publish_task_pr",
+            return_value=(42, "https://github.com/org/repo/pull/42", "ok"),
+        ) as mock_publish,
+        patch.object(orch.tunnel_manager, "ensure_tunnel"),
+    ):
+        pr_num, pr_url = orch._publish_task_pr(
+            target_repo_dir=tmp_path,
+            active_spec=spec_run,
+            next_task=task,
+            spec_path=tmp_path / "SPEC-024.md",
+            ci_mode=True,
+            publish_pr=True,
+        )
+
+    assert pr_num == 42
+    assert pr_url == "https://github.com/org/repo/pull/42"
+    mock_commit.assert_called_once()
+    mock_publish.assert_called_once()
+
+
+def test_publish_task_pr_skips_when_publish_pr_is_false(tmp_path: Path) -> None:
+    """Business Rule: _publish_task_pr pula commit e PR apenas com publish_pr=False."""
+    orch = HarnessOrchestrator(project_root=tmp_path)
+    spec_run = SpecRun(
+        spec_id="SPEC-024",
+        title="TTL 30 dias",
+        author="dev",
+        tasks={},
+        status=TaskState.IN_PROGRESS,
+    )
+    task = SubTask(
+        id="task-1", repo="spoke-repo", wave=1, branch="agent/spec-024-common"
+    )
+
+    with (
+        patch(
+            "harness_state.orchestrator.auto_commit_pending_task_changes"
+        ) as mock_commit,
+        patch("harness_state.orchestrator.publish_task_pr") as mock_publish,
+        patch.object(orch.tunnel_manager, "ensure_tunnel") as mock_tunnel,
+    ):
+        pr_local = orch._publish_task_pr(
+            target_repo_dir=tmp_path,
+            active_spec=spec_run,
+            next_task=task,
+            spec_path=tmp_path / "SPEC-024.md",
+            ci_mode=False,
+            publish_pr=False,
+        )
+        pr_ci = orch._publish_task_pr(
+            target_repo_dir=tmp_path,
+            active_spec=spec_run,
+            next_task=task,
+            spec_path=tmp_path / "SPEC-024.md",
+            ci_mode=True,
+            publish_pr=False,
+        )
+
+    assert pr_local == (None, None)
+    assert pr_ci == (None, None)
+    mock_commit.assert_not_called()
+    mock_publish.assert_not_called()
+    assert mock_tunnel.call_count == 2
+
+
+

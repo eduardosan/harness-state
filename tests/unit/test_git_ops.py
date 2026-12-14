@@ -1,9 +1,11 @@
 """Testes unitários para operações Git e suporte a repositórios locais/não-GitHub."""
 
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from harness_state.git_ops import (
+    auto_commit_pending_task_changes,
     ensure_task_issue,
     is_github_repo,
     publish_task_pr,
@@ -146,3 +148,60 @@ def test_publish_task_pr_skips_pr_creation_for_non_github_repo(tmp_path: Path) -
             text=True,
             check=False,
         )
+
+
+def init_temp_git_repo(repo_dir: Path, branch: str = "agent/spec-024-common") -> None:
+    """Inicializa repositório Git temporário com commit inicial em main e checkout opcional."""
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test Bot"], cwd=repo_dir, check=True)
+    (repo_dir / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "chore: init"], cwd=repo_dir, check=True, capture_output=True)
+    if branch != "main":
+        subprocess.run(["git", "checkout", "-b", branch], cwd=repo_dir, check=True, capture_output=True)
+
+
+def test_auto_commit_pending_task_changes_commits_dirty_feature_branch(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: auto_commit_pending_task_changes faz stage e commit em feature branch suja."""
+    init_temp_git_repo(tmp_path, branch="agent/spec-024-common")
+    (tmp_path / "feature.py").write_text("TTL_DAYS = 30\n", encoding="utf-8")
+
+    committed, msg = auto_commit_pending_task_changes(
+        repo_dir=tmp_path, spec_id="SPEC-024", spec_title="TTL 30 dias"
+    )
+
+    assert committed is True
+    assert "commit" in msg.lower()
+    status = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert status.stdout.strip() == ""
+    log_out = subprocess.run(
+        ["git", "log", "-1", "--pretty=%s"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[SPEC-024]" in log_out.stdout
+
+
+def test_auto_commit_pending_task_changes_refuses_main_branch(tmp_path: Path) -> None:
+    """Business Rule: auto_commit_pending_task_changes recusa commit automático na branch main."""
+    init_temp_git_repo(tmp_path, branch="main")
+    (tmp_path / "dirty.py").write_text("x = 1\n", encoding="utf-8")
+
+    committed, msg = auto_commit_pending_task_changes(
+        repo_dir=tmp_path, spec_id="SPEC-024", spec_title="TTL 30 dias"
+    )
+
+    assert committed is False
+    assert "main" in msg.lower()
+
