@@ -648,7 +648,7 @@ def build_fluent_python_metric(model: OpenAIModel) -> GEval:
         "evaluation judges, DeepEval metrics and rule batteries) and functions "
         "are fully exempt from implementing special container methods "
         "(__len__, __repr__, __iter__). "
-        "If the code contains no prohibited anti-patterns, award full score (1.0)."
+        "If the code contains no prohibited anti-patterns, award the maximum score (10 out of 10)."
     )
     evaluation_steps = [
         (
@@ -671,7 +671,7 @@ def build_fluent_python_metric(model: OpenAIModel) -> GEval:
         ),
         (
             "If no explicit prohibited anti-patterns are present in actual_output, "
-            "award a full score (1.0)."
+            "award the maximum score (10 out of 10)."
         ),
         (
             "Deduct points ONLY if explicit anti-patterns or normative violations "
@@ -1321,9 +1321,10 @@ def build_single_rule_metric(model: OpenAIModel, rule: str, name: str) -> GEval:
                 "single function."
             ),
             (
-                "4. Score 1.0 whenever no direct violation of the guideline is "
-                "found (including when the guideline is not applicable to the "
-                "diff); deduct points ONLY for a direct, concrete violation."
+                "4. On the 0-10 scale, award the maximum score of 10 out of 10 "
+                "whenever no direct violation of the guideline is found "
+                "(including when the guideline is not applicable to the diff); "
+                "deduct points (score 0) ONLY for a direct, concrete violation."
             ),
         ],
         evaluation_params=[
