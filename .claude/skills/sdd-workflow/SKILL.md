@@ -25,7 +25,8 @@ Alinhado a `docs/architecture/federated-sdd-platform.md` e `SPEC-011`:
    - Frontmatter: `spec_id`, `title`, `product`, `capability`, `scope` (`platform` | `product-specific`), `bounded_context`, `origin_module`, `target_repositories` (`repo`, `wave: 1` para SDKs/libs e `wave: 2` para consumidores/agentes, `role`), `prompts` e `status`.
    - **Mapeamento de Prompts Sempre Presente (Langfuse):** inspecione os repositórios afetados (`prompts.py`, `instructions`, `system_prompt`) e mapeie todo prompt criado ou alterado no frontmatter `prompts:` (`name`, `target_repo`, `file`, `symbol`, `description`) e na seção `§3.5` para sincronização automática com o **Langfuse** (`download` ➔ `draft` ➔ promoção atômica `production` no `harness spec finish`). Se não houver impacto em prompts de IA/LLM, declare explicitamente `prompts: []` e justifique em `§3.5`.
    - Seções com subseções H3 por repositório em Escopo e Contratos, critérios Gherkin (`Dado / Quando / Então`) e Rollout SemVer.
-4. **6 Atividades Canônicas Simétricas (Local-First vs. Cloud) com Superpowers:**
+4. **6 Atividades Canônicas Simétricas (CLI vs. Agente Direto / Local vs. Cloud) com Superpowers:**
+   - **Simetria Estrita:** Não há diferença entre executar este fluxo pela CLI ou diretamente via agente — o agente direto **DEVE** invocar os comandos `harness spec` abaixo para toda transição de estado (descoberta `SPEC-011`, fan-out H3, Redis, Langfuse e fechamento transacional), nunca simulando esses efeitos colaterais manualmente.
    - Invoque `superpowers:using-superpowers` e `superpowers:brainstorming` antes de redigir ou refinar a spec.
    - `1. init`: `harness install --path . --with-superpowers` (Tipo 1 Skills + Tipo 2 Pipeline `justfile`/sensores).
    - `2. plan`: `harness spec plan --spec specs/SPEC-XXX-<slug>.md --specs-dir specs --manifest manifest.yaml` (descoberta prévia SPEC-011 + ondas topológicas + Redis).
