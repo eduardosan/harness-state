@@ -1,10 +1,10 @@
 ---
 name: hub-orchestration
 description: >
-  Skill canônica de operação no Spec Hub (incluindo Slack Bot e agentes de arquitetura).
-  Alinhada a `federated-sdd-platform.md` e `bug-lifecycle-sdd-flow.md`: governa a hierarquia DDD
-  (products/, capabilities/, specs/), refinamento semântico de specs e bugs, governança de prompts
-  (Langfuse SSOT) e execução dos comandos `harness` sempre com Superpowers.
+  MANDATÓRIO em qualquer fluxo de spec, `spec-run`, planejamento ou atualização guiada por spec
+  (no Spec Hub, spokes, Antigravity, Claude Code ou Slack Bot). Garante descoberta prévia SPEC-011
+  para evitar duplicação de specs, sincronia de capacidades DDD (products/, capabilities/, specs/),
+  governança de prompts (Langfuse SSOT) e simetria estrita com a CLI `harness`.
 ---
 
 # Orquestração no Spec Hub (`harness` CLI + Superpowers)

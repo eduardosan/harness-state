@@ -15,7 +15,11 @@ como metodologia de engenharia e execução autônoma de agentes de IA.
 ## Regras de Execução para Agentes de IA:
 1. **Invocação Obrigatória de Skills:** Ao iniciar qualquer tarefa, consulte
    `using-superpowers` (independentemente do runtime/harness) e invoque as skills
-   pertinentes antes de agir ou responder. **Simetria Estrita CLI vs. Agente Direto:**
+   pertinentes antes de agir ou responder. Em qualquer fluxo de spec, `spec-run`,
+   planejamento ou atualização guiada por spec, siga obrigatoriamente a cadeia
+   **`using-superpowers` ➔ `hub-orchestration`** (para garantir descoberta prévia
+   `SPEC-011` anti-duplicação de specs e sincronia de `capabilities/*/capability.yaml`).
+   **Simetria Estrita CLI vs. Agente Direto:**
    não deve haver diferença entre executar o fluxo de `spec` ou `bug` pela CLI
    (`harness spec` / `harness bug`) ou chamando diretamente um agente — todo agente
    operando diretamente DEVE invocar a CLI `harness` para todas as transições de

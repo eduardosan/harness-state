@@ -1,6 +1,7 @@
 ---
 name: ts-react
 description: >
+  MANDATÓRIO ANTES de escrever, refatorar ou abrir PR de qualquer código TypeScript/React/Node.js.
   Regras de engenharia para módulos em TypeScript, Node.js, React e Vite.
 ---
 

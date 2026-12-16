@@ -1,6 +1,7 @@
 ---
 name: python-style
 description: >
+  MANDATÓRIO ANTES de escrever, refatorar ou abrir PR de qualquer código Python.
   Regras obrigatórias de arquitetura, estilo (PEP 8), docstrings (Google Style), ordenação de imports (`isort`),
   gerenciamento de pacotes (`uv`) e restrições de AST em Python.
 ---
