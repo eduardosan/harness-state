@@ -23,6 +23,7 @@ lint:
     if [[ -f ".harness/sensors/complexity_sensor.py" ]]; then uv run python .harness/sensors/complexity_sensor.py .; fi
     if [[ -f ".harness/sensors/cicd_sensor.py" ]]; then uv run python .harness/sensors/cicd_sensor.py .; fi
     if [[ -f ".harness/sensors/config_sensor.py" ]]; then uv run python .harness/sensors/config_sensor.py .; fi
+    if [[ -f ".harness/sensors/prompt_sync_sensor.py" ]]; then uv run python .harness/sensors/prompt_sync_sensor.py .; fi
 
 # Suite de testes unitarios
 test:
