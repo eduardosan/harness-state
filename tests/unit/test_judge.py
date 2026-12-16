@@ -16,6 +16,7 @@ from harness_state.judge import (
     build_gate_metric,
     build_judge_model,
     build_non_code_gate_skip,
+    build_single_rule_metric,
     evaluate_fluent_python_stage,
     evaluate_language_diff,
     evaluate_spec_diff,
@@ -1493,3 +1494,30 @@ def test_evaluate_spec_diff_with_only_markdown_is_approved_via_skip(
     assert eval_result.status == "APPROVED"
     assert eval_result.compliance_score is None
     assert eval_result.violations == []
+
+
+def test_geval_rubrics_use_0_to_10_scale_not_1_0() -> None:
+    """Business Rule: rubricas GEval devem usar escala 0-10, nunca instruir '1.0'.
+
+    O GEval do DeepEval solicita ao LLM um inteiro de 0 a 10 e divide por 10
+    internamente. Instruir 'Score 1.0' induz o modelo a emitir 1 ou 0 (0.1/0.0),
+    causando falsos negativos (REJECTED 0/100) mesmo sem nenhuma violação.
+    """
+    dummy_model = build_judge_model(
+        base_url="http://127.0.0.1:11435/v1",
+        api_key="secret",
+        model_name="agentic-qwen",
+    )
+    single_rule = build_single_rule_metric(
+        model=dummy_model,
+        rule="No error masking.",
+        name="Test Rule",
+    )
+    fluent_metric = build_fluent_python_metric(model=dummy_model)
+
+    for metric in (single_rule, fluent_metric):
+        full_prompt_text = " ".join(
+            [metric.criteria or "", *(metric.evaluation_steps or [])]
+        )
+        assert "1.0" not in full_prompt_text
+        assert "10" in full_prompt_text
