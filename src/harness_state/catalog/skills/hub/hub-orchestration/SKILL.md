@@ -13,8 +13,9 @@ Esta skill orienta qualquer agente (inclusive o **Slack Bot**) operando no **Spe
 
 ## 1. Disciplina Base do Hub (Superpowers + Sync + DDD)
 
-1. **Sempre com Superpowers:**
+1. **Sempre com Superpowers e Simetria CLI:**
    - Invoque `using-superpowers` no início de toda sessão.
+   - **Simetria Estrita CLI vs. Agente Direto:** Qualquer agente operando diretamente no Hub (incluindo Antigravity e Slack Bot) **DEVE** invocar a CLI `harness` (`harness spec` / `harness bug`) para todas as transições de estado e efeitos colaterais determinísticos (descoberta `SPEC-011`, fan-out H3, Redis, WIF logs, Langfuse e fechamento transacional), garantindo comportamento idêntico ao da CLI.
    - **Features/Specs (Top-Down):** `brainstorming` ➔ `writing-plans` ➔ `federated-sdd` ➔ `sdd-workflow`.
    - **Bugs/Anomalias (Bottom-Up):** `systematic-debugging` ➔ `test-driven-development` ➔ `bug-workflow`.
    - **Antes de concluir qualquer etapa:** `verification-before-completion`.

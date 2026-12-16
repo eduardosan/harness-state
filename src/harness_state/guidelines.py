@@ -14,8 +14,15 @@ como metodologia de engenharia e execução autônoma de agentes de IA.
 
 ## Regras de Execução para Agentes de IA:
 1. **Invocação Obrigatória de Skills:** Ao iniciar qualquer tarefa, consulte
-   `.claude/skills/using-superpowers/SKILL.md`. Invoque as skills pertinentes antes
-   de agir ou responder.
+   `using-superpowers` (independentemente do runtime/harness) e invoque as skills
+   pertinentes antes de agir ou responder. **Simetria Estrita CLI vs. Agente Direto:**
+   não deve haver diferença entre executar o fluxo de `spec` ou `bug` pela CLI
+   (`harness spec` / `harness bug`) ou chamando diretamente um agente — todo agente
+   operando diretamente DEVE invocar a CLI `harness` para todas as transições de
+   estado e efeitos colaterais determinísticos (descoberta `SPEC-011`, fan-out H3,
+   State Tracker Redis, consulta de logs WIF, transições de labels/marcadores de
+   Issue, sync `draft` ➔ `production` no Langfuse e fechamento transacional/telemetria),
+   atuando na camada cognitiva sem simular manualmente esses estados.
 2. **Ciclo de Desenvolvimento Federado:**
    - **Brainstorming:** Ao conceber novas funcionalidades, use
      `superpowers:brainstorming` estruturando a spec mestre em
@@ -64,19 +71,21 @@ como metodologia de engenharia e execução autônoma de agentes de IA.
    ao operador, que executará os comandos manualmente e encaminhará a saída
    ao agente.
 6. **Governança e Sincronização Obrigatória de Prompts (Langfuse SSOT):**
-   - **Mapeamento em Specs (Quando Aplicável):** O mapeamento formal de prompts no
-     frontmatter (`prompts:`) e na seção §3.5 é estritamente obrigatório sempre que a
-     especificação envolver agentes de IA ou alterações em prompts/instruções de LLM.
-     Para specs puras de infraestrutura, refatoração ou backend sem agentes, a
-     declaração de prompts é dispensada.
-   - **Onda de Agentes (Draft):** Quando houver prompts, a onda de agentes que
-     implementa o código DEVE sempre escrever o arquivo local do prompt (ex: `prompts.py`)
-     e salvá-lo como `draft` no Langfuse durante a execução (`harness spec run` /
-     `harness bug run`).
+   - **Mapeamento em Specs (Sempre Presente):** O mapeamento formal de prompts no
+     frontmatter (`prompts:`) e na seção `§3.5` é obrigatório em toda especificação.
+     Quando envolver agentes de IA ou alterações em prompts/instruções de LLM, mapeie
+     todos os prompts (`name`, `target_repo`, `file`, `symbol`, `description`). Quando
+     não houver impacto em prompts de IA/LLM, declare explicitamente `prompts: []` no
+     frontmatter e registre a justificativa em `§3.5` (nunca omita).
+   - **Onda de Agentes (Draft):** Quando houver prompts mapeados, tanto na execução
+     pela CLI quanto na execução direta por agente, a onda que implementa o código DEVE
+     sempre usar o fluxo canônico (`harness spec run` / `harness bug run`) para baixar
+     a versão vigente, atualizar o fallback local (ex: `prompts.py`) e salvar como
+     `draft` no Langfuse.
    - **Fechamento (Production):** Ao concluir formalmente a spec (`harness spec finish`
      / Gate 5) ou o bug (`harness bug finish`), os prompts mapeados devem ser
      promovidos de forma atômica para `production` no Langfuse SSOT.
-   - **Instrução de CLI para Agentes:** Agentes locais ou em modo autônomo devem
-     manter os arquivos de prompt sincronizados e executar os comandos de sincronização
-     do harness conforme orientações do pipeline.
+   - **Simetria de Sincronização:** Todo agente (CLI, subprocesso ou chamada direta)
+     deve manter os arquivos de prompt sincronizados e executar os comandos canônicos
+     de sincronização do `harness`.
 <!-- SUPERPOWERS-HARNESS:END -->"""

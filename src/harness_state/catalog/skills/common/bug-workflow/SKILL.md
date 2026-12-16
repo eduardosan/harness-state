@@ -12,15 +12,16 @@ description: >
 
 Ancorado em `docs/architecture/bug-lifecycle-sdd-flow.md` e `docs/architecture/federated-sdd-platform.md`, o ciclo de bugs é **Bottom-Up** e trata a **Issue como SSOT do defeito** (um bug **não** cria uma nova spec imediatamente — a reconciliação com specs ocorre após a RCA).
 
-## 1. Princípios Inegociáveis (Superpowers + RCA)
+## 1. Princípios Inegociáveis (Superpowers + RCA + Simetria CLI)
 
 1. **Superpowers Sempre Primeiro:** Invoque `superpowers:using-superpowers` e `superpowers:systematic-debugging` antes de qualquer hipótese ou edição de código.
-2. **Proibição Absoluta de Mascaramento:** Nunca use `try...except`, `except: pass`, `|| true`, fallbacks silenciosos ou mocks artificiais para ocultar erros de ambiente ou contrato.
-3. **RCA Mandatória (`specs/prompts/rca_guidelines.md`):**
+2. **Simetria Estrita CLI vs. Agente Direto:** Não há diferença entre executar o fluxo de bug pela CLI ou diretamente via agente — o agente direto **DEVE** invocar `harness bug logs/plan/ready/verify-repro/run/rca/finish` para todas as transições de estado (WIF logs, marcador `<!-- flywheel:bug-plan:v1 -->`, labels `bug:planned` ➔ `bug:ready` ➔ `bug:reproduced`, sync Langfuse e telemetria RCA no Elasticsearch), nunca simulando esses efeitos colaterais manualmente.
+3. **Proibição Absoluta de Mascaramento:** Nunca use `try...except`, `except: pass`, `|| true`, fallbacks silenciosos ou mocks artificiais para ocultar erros de ambiente ou contrato.
+4. **RCA Mandatória (`specs/prompts/rca_guidelines.md`):**
    - **(a) Triagem de Esporadicidade:** Diferencie falha transiente vs. estrutural/repetível (RCA é mandatória para falhas repetíveis).
    - **(b) Diagrama de Ishikawa (6 eixos):** Método, Máquina/Ambiente, Mão de Obra/Agente, Material/Dependências, Medição/Testes e Meio Ambiente.
    - **(c) 5 Porquês (5 Whys):** Rejeite correções de sintoma; intervenha na causa raiz estrutural.
-4. **TDD Fail-First (`superpowers:test-driven-development`):** Gere e execute um teste automatizado (`Red`) em `tests/unit/` com docstring `Business Rule:` comprovando a falha por violação de regra de negócio antes de qualquer patch.
+5. **TDD Fail-First (`superpowers:test-driven-development`):** Gere e execute um teste automatizado (`Red`) em `tests/unit/` com docstring `Business Rule:` comprovando a falha por violação de regra de negócio antes de qualquer patch.
 
 ## 2. Etapas Canônicas & Comandos `harness bug`
 
