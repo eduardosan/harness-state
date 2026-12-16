@@ -91,4 +91,13 @@ if [[ -n "$STAGED_PY_FILES" ]]; then
   echo "✓ [Harness Guard] Complexidade cognitiva aprovada pelo complexipy."
 fi
 
+# 4. Verificacao deterministica de sincronizacao de prompts com o Langfuse SSOT
+if [[ -n "$UV_BIN" && -f ".harness/sensors/prompt_sync_sensor.py" ]]; then
+  if ! "$UV_BIN" run python .harness/sensors/prompt_sync_sensor.py --staged .; then
+    echo ""
+    echo "❌ [PROMPT001] Prompt local alterado sem sincronização com o Langfuse SSOT."
+    exit 1
+  fi
+fi
+
 exit 0
