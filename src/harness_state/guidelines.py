@@ -32,6 +32,12 @@ como metodologia de engenharia e execução autônoma de agentes de IA.
      (`<spoke>/specs/<spec_id>.md`).
    - **TDD:** Implemente sob TDD estrito com prefixo `Business Rule:` nos testes
      unitários (`tests/unit/`).
+   - **Revisão Pré-PR pela Skill da Linguagem (Obrigatória):** Antes de finalizar
+     qualquer tarefa e abrir um PR, o agente gerador de código DEVE carregar e
+     executar a revisão do próprio diff usando a skill da linguagem do repositório
+     (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react`
+     para TypeScript/React), além de `tdd-workflow`, `cicd-strictness` e
+     `harness-judge-verification`.
    - **Verificação Contínua:** Execute `just verify` antes de submeter PRs. O feedback
      prescritivo é gerado por `.harness/sensors/format_feedback.sh`.
    - **Sync-Back:** Sincronize qualquer ajuste na sub-spec local de volta ao hub via
