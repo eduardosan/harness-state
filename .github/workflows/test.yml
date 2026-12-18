@@ -37,7 +37,7 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.check-dedup.outputs.skip != 'true'
 
       - uses: astral-sh/setup-uv@v4

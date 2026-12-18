@@ -162,7 +162,7 @@ jobs:
       is_bug: ${{ steps.prepare-step.outputs.is_bug }}
     steps:
       - name: Checkout Flywheel Hub
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Determinar Parâmetros do Alvo
         id: target-info
@@ -283,7 +283,7 @@ jobs:
           aider --version
 
       - name: Checkout do Flywheel Hub (para CLI e Cross-Repo Gate)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: flywheel-hub
 
@@ -325,7 +325,7 @@ jobs:
           repositories: ${{ steps.target-info-agent.outputs.repo_name }}
 
       - name: Checkout do Repositório Alvo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ needs.prepare.outputs.target_repo }}
           token: ${{ steps.app-token.outputs.token }}

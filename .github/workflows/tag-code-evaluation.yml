@@ -64,7 +64,7 @@ jobs:
       compliance_score: ${{ steps.judge-step.outputs.compliance_score }}
     steps:
       - name: Checkout com Historico Completo de Tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 

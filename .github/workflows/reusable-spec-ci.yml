@@ -44,7 +44,7 @@ jobs:
     name: "Avaliação de Diretrizes e Python Fluente (DeepEval + Cache)"
     runs-on: ${{ inputs.runs_on || 'self-hosted' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Sincronizar Dependências com uv
         run: uv sync

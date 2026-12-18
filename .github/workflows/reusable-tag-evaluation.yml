@@ -103,7 +103,7 @@ jobs:
       compliance_score: ${{ steps.judge-step.outputs.compliance_score }}
     steps:
       - name: Checkout com Histórico Completo de Tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.target_repo != '' && inputs.target_repo || github.repository }}
           token: ${{ secrets.token != '' && secrets.token || github.token }}
