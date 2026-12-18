@@ -90,7 +90,7 @@ jobs:
 
       - name: Abrir PR do bump (aguardando revisão do operador)
         id: bump-pr
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v8
         with:
           branch: chore/bump-${{ inputs.package_name }}
           title: "chore(deps): ${{ inputs.package_name }} ${{ steps.version.outputs.version }}"
