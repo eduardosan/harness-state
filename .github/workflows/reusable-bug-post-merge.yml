@@ -127,7 +127,7 @@ jobs:
       PYTHONPATH: src
     steps:
       - name: Checkout Flywheel Hub
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Sincronizar Dependências com uv
         run: uv sync

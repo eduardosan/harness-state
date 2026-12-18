@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v4
       - run: uv sync --all-groups
       - name: Tipagem estática (pyright)
@@ -67,7 +67,7 @@ jobs:
       tag: ${{ steps.bump.outputs.tag }}
       exists: ${{ steps.bump.outputs.exists }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Calcular Próxima Versão SemVer
@@ -125,7 +125,7 @@ jobs:
           echo "Gate síncrono: $STATUS (score ${SCORE}/100) — prosseguindo com o corte."
 
       - name: Checkout da branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
