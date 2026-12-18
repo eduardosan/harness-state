@@ -43,7 +43,7 @@ jobs:
     steps:
       - name: Gerar token de instalação da GitHub App (dispatch cross-repo ao flywheel)
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -70,7 +70,7 @@ jobs:
     steps:
       - name: Gerar token de instalação da GitHub App (dispatch cross-repo ao slackbot)
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -135,7 +135,7 @@ jobs:
     steps:
       - name: Gerar token de instalação da GitHub App por owner do Spec Hub
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
