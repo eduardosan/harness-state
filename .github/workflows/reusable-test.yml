@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@v7
         if: steps.check-dedup.outputs.skip != 'true'
 
-      - uses: astral-sh/setup-uv@v4
+      - uses: astral-sh/setup-uv@v7
         if: steps.check-dedup.outputs.skip != 'true'
 
       - name: Instalar dependências (incl. dev)
