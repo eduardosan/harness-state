@@ -210,7 +210,7 @@ jobs:
           python-version: "3.13"
 
       - name: Instalar uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v7
 
       - name: Sincronizar Dependências do Hub
         run: uv sync --frozen
