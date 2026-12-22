@@ -115,8 +115,12 @@ jobs:
             if [ -n "$BASE_REF" ]; then
               DIFF_RANGE="origin/${BASE_REF}...HEAD"
             fi
-            # Business Rule: grep retorna exit code 1 quando nenhuma spec raiz foi alterada, o que é tratado explicitamente como no-op.
-            SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
+            # Business Rule: grep retorna exit code 1 quando nenhum Change Proposal foi alterado, o que é tratado como fallback para specs legadas.
+            SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^changes/active/(CHG|BUG)-[^/]+\.md$' | head -n 1 || true)
+            if [ -z "$SPEC_FILE" ]; then
+              # Business Rule: grep retorna exit code 1 quando nenhuma spec raiz foi alterada, o que é tratado explicitamente como no-op.
+              SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
+            fi
             if [ -z "$SPEC_FILE" ]; then
               # Business Rule: fallback de descoberta para specs sem prefixo SPEC-; ausência de correspondência resulta em no-op.
               SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^specs/[^/]+\.md$' | head -n 1 || true)
@@ -135,8 +139,8 @@ jobs:
             exit 1
           fi
 
-          if grep -qiE '^status:\s*["'\'']?(MERGED|ARCHIVED|CLOSED|COMPLETED)["'\'']?' "$SPEC_FILE"; then
-            echo "Spec $SPEC_FILE possui status MERGED/ARCHIVED/CLOSED/COMPLETED. Fan-out ignorado para specs já finalizadas."
+          if grep -qiE '^status:\s*["'\'']?(MERGED|ARCHIVED|CLOSED|COMPLETED|CONSOLIDATED)["'\'']?' "$SPEC_FILE"; then
+            echo "Spec $SPEC_FILE possui status MERGED/ARCHIVED/CLOSED/COMPLETED/CONSOLIDATED. Fan-out ignorado para specs já finalizadas."
             exit 0
           fi
 
@@ -157,6 +161,7 @@ jobs:
           DRY_RUN: ${{ steps.params.outputs.dry_run }}
           INPUT_REDIS_HOST: ${{ inputs.redis_host }}
           INPUT_REDIS_PORT: ${{ inputs.redis_port }}
+          SPEC_HUB_SHA: ${{ github.sha }}
         run: |
           set -eo pipefail
           if [ -n "$APP_TOKEN" ]; then
@@ -192,6 +197,75 @@ jobs:
           mkdir -p "$FANOUT_WS"
           # O Flywheel só respeita --workspace-root quando contém manifest.yaml ou um spec-hub.
           cp manifest.yaml "$FANOUT_WS/manifest.yaml"
+
+          if [[ "$SPEC_FILE" == changes/active/* ]]; then
+            LOCK_WAVES="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          import json, sys
+          from pathlib import Path
+          from harness_state.spec.lifecycle import load_change_proposal
+          proposal = load_change_proposal(Path(sys.argv[1]))
+          active = [w for w in proposal.execution_waves if w.status.upper() in ("PENDING", "IN_PROGRESS")]
+          if not active and proposal.execution_waves:
+              active = [proposal.execution_waves[0]]
+          print(json.dumps([w.model_dump() for w in active]))
+          ' "$SPEC_FILE")"
+
+            CHANGE_ID="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          import sys
+          from pathlib import Path
+          from harness_state.spec.lifecycle import load_change_proposal
+          print(load_change_proposal(Path(sys.argv[1])).change_id)
+          ' "$SPEC_FILE")"
+
+            PUSHED_LOCK_COUNT=0
+            while IFS=$'\t' read -r wave_num repo_slug; do
+              [ -z "$repo_slug" ] && continue
+              if [[ "$repo_slug" != */* ]]; then
+                repo_slug="${GITHUB_REPOSITORY_OWNER}/${repo_slug}"
+              fi
+              repo_name="${repo_slug##*/}"
+              spoke_dir="${FANOUT_WS}/${repo_name}"
+              echo "Clonando spoke ${repo_slug} para emitir .harness/spec-lock.json (onda ${wave_num})..."
+              git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${repo_slug}.git" "$spoke_dir"
+              uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          import os, sys
+          from pathlib import Path
+          from harness_state.spec.lifecycle import generate_spec_lockfile, load_change_proposal, write_spec_lockfile
+          proposal = load_change_proposal(Path(sys.argv[1]))
+          wave_num = int(sys.argv[2])
+          spoke_dir = Path(sys.argv[3])
+          wave = next(w for w in proposal.execution_waves if w.wave == wave_num)
+          lockfile = generate_spec_lockfile(proposal, wave, os.environ["SPEC_HUB_SHA"])
+          write_spec_lockfile(spoke_dir, lockfile)
+          ' "$SPEC_FILE" "$wave_num" "$spoke_dir"
+              LOCK_BRANCH="change/$(echo "${CHANGE_ID:-change}" | tr '[:upper:]' '[:lower:]')-w${wave_num}"
+              git -C "$spoke_dir" config user.name "agentic-flywheel-bot[bot]"
+              git -C "$spoke_dir" config user.email "agentic-flywheel-bot[bot]@users.noreply.github.com"
+              git -C "$spoke_dir" checkout -B "$LOCK_BRANCH"
+              git -C "$spoke_dir" add .harness/spec-lock.json
+              if [ -n "$(git -C "$spoke_dir" status --porcelain .harness/spec-lock.json)" ]; then
+                git -C "$spoke_dir" commit -m "chore(spec-lock): dispatch ${CHANGE_ID} wave ${wave_num}"
+                if git -C "$spoke_dir" ls-remote --exit-code --heads origin "$LOCK_BRANCH" >/dev/null 2>&1; then
+                  git -C "$spoke_dir" fetch --depth 1 origin "+refs/heads/${LOCK_BRANCH}:refs/remotes/origin/${LOCK_BRANCH}"
+                  REMOTE_SHA="$(git -C "$spoke_dir" rev-parse "refs/remotes/origin/${LOCK_BRANCH}")"
+                  git -C "$spoke_dir" push --force-with-lease="${LOCK_BRANCH}:${REMOTE_SHA}" -u origin "$LOCK_BRANCH"
+                else
+                  git -C "$spoke_dir" push -u origin "$LOCK_BRANCH"
+                fi
+              fi
+              PUSHED_LOCK_COUNT=$((PUSHED_LOCK_COUNT + 1))
+              echo "✓ Lockfile .harness/spec-lock.json publicado em ${repo_slug} (${LOCK_BRANCH})"
+            done < <(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          import json, sys
+          for w in json.loads(sys.argv[1]):
+              print(f"{w[\"wave\"]}\t{w[\"repo\"]}")
+          ' "$LOCK_WAVES")
+
+            if [ "$PUSHED_LOCK_COUNT" -eq 0 ]; then
+              echo "Nenhuma onda ativa encontrada para ${CHANGE_ID}."
+            fi
+            exit 0
+          fi
 
           TARGET_REPOS="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
           import sys, yaml

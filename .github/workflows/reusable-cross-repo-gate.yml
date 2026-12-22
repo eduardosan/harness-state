@@ -199,6 +199,36 @@ jobs:
           # Business Rule: Falhas de validação de contratos OpenAPI são gravadas em contracts.json e avaliadas pelo gate final.
           uv run python -m harness_state.contracts --spec gate_artifacts/spec.md --diffs gate_artifacts/all_diffs.patch --out-file gate_artifacts/contracts.json || true
 
+      - name: Executar Quality Gates Determinísticos (Traceability, AST Contracts, Drift)
+        id: quality-gates-step
+        run: |
+          set -eo pipefail
+          SPEC_TYPE="$(uv run python -c '
+          from pathlib import Path
+          from harness_state.spec.lifecycle import extract_yaml_frontmatter
+          fm, _ = extract_yaml_frontmatter(Path("gate_artifacts/spec.md").read_text(encoding="utf-8"))
+          print(str(fm.get("type") or "").strip().lower())
+          ')"
+          if [ "$SPEC_TYPE" != "change" ]; then
+            echo "Spec legada (type=${SPEC_TYPE:-legacy}): quality gates determinísticos de Change Proposal pulados."
+            exit 0
+          fi
+          REQ_ARGS="$(uv run python -c '
+          from pathlib import Path
+          from harness_state.spec.lifecycle import load_change_proposal
+          proposal = load_change_proposal(Path("gate_artifacts/spec.md"))
+          reqs = []
+          for aff in proposal.affected_capabilities:
+              reqs.extend(aff.requirements)
+          print(" ".join(f"--req {r}" for r in dict.fromkeys(reqs) if r))
+          ')"
+          if [ -n "$REQ_ARGS" ]; then
+            # shellcheck disable=SC2086
+            uv run harness cap check-traceability $REQ_ARGS --repo-dir .
+          fi
+          uv run harness cap verify-contracts --repo-dir .
+          uv run harness cap check-drift --repo-dir . --change gate_artifacts/spec.md
+
       - name: Executar Avaliação LLM-as-a-Judge com DeepEval
         id: judge-step
         # Business Rule: Permite que closure-step execute o registro de comentários/labels/estado em PRs mesmo quando o Judge retorna REJECTED (exit 1); o bloqueio final ocorre em 'Validar Conclusão do Gate'.
