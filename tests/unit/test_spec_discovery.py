@@ -141,3 +141,56 @@ def test_discover_related_specs_handles_non_existent_directory(tmp_path: Path) -
     engine = SpecDiscoveryEngine(specs_dir=non_existent)
     matches = engine.discover_related_specs("Qualquer busca")
     assert matches == []
+
+
+@pytest.mark.spec("REQ-LC-01")
+def test_discover_related_capability_or_req_redirects_to_change(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Descoberta deve inspecionar Living Capabilities e REQ-*.md recomendando MODIFY_REQ."""
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir()
+    cap_dir = tmp_path / "capabilities" / "spec-lifecycle"
+    cap_dir.mkdir(parents=True)
+
+    (cap_dir / "spec-lifecycle.md").write_text(
+        "---\n"
+        "type: capability\n"
+        "capability_id: spec-lifecycle\n"
+        "status: active\n"
+        "requirements:\n"
+        '  - "[[REQ-LC-01]]"\n'
+        "---\n\n"
+        "# Spec Lifecycle\n\n"
+        "Descoberta semântica e criação de Change Proposals.\n",
+        encoding="utf-8",
+    )
+    (cap_dir / "REQ-LC-01.md").write_text(
+        "---\n"
+        "type: requirement\n"
+        "req_id: REQ-LC-01\n"
+        'capability: "[[spec-lifecycle]]"\n'
+        "phase: 2\n"
+        "status: active\n"
+        "---\n\n"
+        "# REQ-LC-01: Descoberta prévia e criação de Change Proposals sem duplicação\n\n"
+        "Inspeciona capabilities e requisitos vigentes antes de propor deltas.\n",
+        encoding="utf-8",
+    )
+
+    engine = SpecDiscoveryEngine(
+        specs_dir=specs_dir,
+        capabilities_dir=tmp_path / "capabilities",
+    )
+    matches = engine.discover_related_specs(
+        query_title_or_prompt="Descoberta prévia de Change Proposals",
+        target_capability="spec-lifecycle",
+        threshold=0.5,
+    )
+
+    assert len(matches) >= 1
+    top = matches[0]
+    assert top.spec_id == "REQ-LC-01"
+    assert top.matched_capability == "spec-lifecycle"
+    assert top.recommended_action == "MODIFY_REQ"
+    assert top.similarity_score >= 0.5

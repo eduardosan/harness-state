@@ -1,6 +1,8 @@
 """Ciclo de vida, autoria assistida por IA e aprovação de specs (SDD)."""
 
+import json
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -9,14 +11,35 @@ import yaml
 
 from harness_state.capabilities import (
     BusinessCapability,
+    build_catalog,
+    generate_obsidian_base,
+    load_all_capability_nodes,
     load_business_capability,
+    load_manifest,
     save_business_capability,
+    strip_wikilink,
 )
-from harness_state.models import CapabilitySyncResult, SpecRun, SubTask, TaskState
+from harness_state.models import (
+    AffectedCapability,
+    BugClassification,
+    CapabilitySyncResult,
+    ChangeProposal,
+    EscapeStage,
+    ExecutionWave,
+    SpecRun,
+    SubTask,
+    TaskState,
+)
 from harness_state.sensors.prompt_sensor import discover_prompts_in_repository
+from harness_state.spec.waves import calculate_composite_waves
 from harness_state.workspace import find_manifest_path
 
 SPEC_ID_REGEX = re.compile(r"SPEC-(\d+)", re.IGNORECASE)
+CHANGE_ID_REGEX = re.compile(r"CHG-(\d+)", re.IGNORECASE)
+BUG_ID_REGEX = re.compile(r"BUG-(\d+)", re.IGNORECASE)
+COMPLETED_WAVE_STATES = frozenset(
+    {"FROZEN", "MERGED", "DONE", "COMPLETED", "WAVE_MERGED"}
+)
 
 
 def extract_yaml_frontmatter(text: str) -> tuple[dict[str, Any], str]:
@@ -1107,3 +1130,519 @@ def validate_spec_feasibility(content: str) -> tuple[bool, list[str]]:
             )
 
     return len(issues) == 0, issues
+
+
+@dataclass(slots=True)
+class WaveCompletionOutcome:
+    """Resultado da conclusão de uma onda dentro de um Change Proposal."""
+
+    change_id: str
+    wave: int
+    wave_status: str
+    lifecycle_event: str
+    is_final_wave: bool
+    consolidated: bool
+    should_close_origin_issue: bool
+    unblocked_waves: list[int] = field(default_factory=list)
+    updated_paths: list[Path] = field(default_factory=list)
+
+
+def render_markdown_with_frontmatter(frontmatter: dict[str, Any], body: str) -> str:
+    """Serializa frontmatter YAML e corpo Markdown preservando ordem das chaves."""
+    yaml_header = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).strip()
+    clean_body = body.lstrip("\n")
+    return f"---\n{yaml_header}\n---\n\n{clean_body}"
+
+
+def get_next_change_id(spec_hub_dir: Path, change_type: str = "feature") -> str:
+    """Calcula o próximo identificador sequencial (`CHG-XXX` ou `BUG-XXX`).
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        change_type: Tipo de mudança (`feature` ou `bug`).
+
+    Returns:
+        Próximo ID formatado com 3 dígitos.
+    """
+    is_bug = change_type.strip().lower() == "bug"
+    prefix = "BUG" if is_bug else "CHG"
+    regex = BUG_ID_REGEX if is_bug else CHANGE_ID_REGEX
+    highest = 0
+    for subdir_name in ("active", "archive"):
+        folder = spec_hub_dir / "changes" / subdir_name
+        if not folder.is_dir():
+            continue
+        for md_file in folder.glob("*.md"):
+            match = regex.search(md_file.name)
+            if match:
+                highest = max(highest, int(match.group(1)))
+    return f"{prefix}-{highest + 1:03d}"
+
+
+def parse_affected_capabilities(raw_items: Any) -> list[AffectedCapability]:
+    """Converte entradas brutas de frontmatter em `list[AffectedCapability]`."""
+    if not isinstance(raw_items, list):
+        return []
+    result: list[AffectedCapability] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        raw_reqs = item.get("requirements", [])
+        reqs = (
+            [strip_wikilink(str(r)) for r in raw_reqs if str(r).strip()]
+            if isinstance(raw_reqs, list)
+            else []
+        )
+        result.append(
+            AffectedCapability(
+                capability=strip_wikilink(str(item.get("capability") or "")),
+                role=str(item.get("role") or "downstream-consumer"),
+                requirements=reqs,
+            )
+        )
+    return result
+
+
+def parse_execution_waves(raw_items: Any) -> list[ExecutionWave]:
+    """Converte entradas brutas de frontmatter em `list[ExecutionWave]`."""
+    if not isinstance(raw_items, list):
+        return []
+    waves: list[ExecutionWave] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        raw_reqs = item.get("requirements", [])
+        reqs = (
+            [strip_wikilink(str(r)) for r in raw_reqs if str(r).strip()]
+            if isinstance(raw_reqs, list)
+            else []
+        )
+        raw_deps = item.get("depends_on", [])
+        deps = [int(d) for d in raw_deps] if isinstance(raw_deps, list) else []
+        waves.append(
+            ExecutionWave(
+                wave=int(item.get("wave") or len(waves) + 1),
+                capability=strip_wikilink(str(item.get("capability") or "")),
+                repo=str(item.get("repo") or ""),
+                requirements=reqs,
+                depends_on=deps,
+                release_gate=bool(item.get("release_gate", False)),
+                required_release=item.get("required_release"),
+                status=str(item.get("status") or "PENDING"),
+            )
+        )
+    return waves
+
+
+def parse_optional_enum_field(value: Any, enum_cls: type[BugClassification] | type[EscapeStage]) -> Any:
+    """Converte string opcional do frontmatter para enum ou None."""
+    if not value:
+        return None
+    try:
+        return enum_cls(str(value))
+    except ValueError:
+        return None
+
+
+def load_change_proposal(path: Path) -> ChangeProposal:
+    """Carrega um Change Proposal (`changes/active|archive/*.md`).
+
+    Args:
+        path: Caminho do arquivo Markdown do Change Proposal.
+
+    Returns:
+        Instância tipada de `ChangeProposal`.
+
+    Raises:
+        FileNotFoundError: Se o arquivo não existir.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"Change Proposal não encontrado: {path}")
+    frontmatter, _ = extract_yaml_frontmatter(path.read_text(encoding="utf-8"))
+    raw_prompts = frontmatter.get("prompts", [])
+    prompts = (
+        [str(p) for p in raw_prompts if str(p).strip()]
+        if isinstance(raw_prompts, list)
+        else []
+    )
+    return ChangeProposal(
+        change_id=str(frontmatter.get("change_id") or path.stem),
+        change_type=str(frontmatter.get("change_type") or "feature"),
+        status=str(frontmatter.get("status") or "DRAFT"),
+        primary_capability=strip_wikilink(
+            str(frontmatter.get("primary_capability") or "")
+        ),
+        affected_capabilities=parse_affected_capabilities(
+            frontmatter.get("affected_capabilities")
+        ),
+        execution_waves=parse_execution_waves(frontmatter.get("execution_waves")),
+        bug_classification=parse_optional_enum_field(
+            frontmatter.get("bug_classification"), BugClassification
+        ),
+        escape_stage=parse_optional_enum_field(
+            frontmatter.get("escape_stage"), EscapeStage
+        ),
+        ishikawa_axis=str(frontmatter.get("ishikawa_axis") or ""),
+        root_cause_category=str(frontmatter.get("root_cause_category") or ""),
+        proposed_prevention=str(frontmatter.get("proposed_prevention") or ""),
+        prompts=prompts,
+    )
+
+
+def auto_compute_change_waves(
+    affected: list[AffectedCapability],
+    spec_hub_dir: Path,
+) -> list[ExecutionWave]:
+    """Calcula automaticamente ondas compostas a partir do spec-hub."""
+    cap_nodes = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
+    if not cap_nodes:
+        return []
+    manifest_path = spec_hub_dir / "manifest.yaml"
+    repo_dag: dict[str, list[str]] = {}
+    if manifest_path.is_file():
+        manifest = load_manifest(manifest_path)
+        repo_dag = {r.name: list(r.depends_on) for r in manifest.repositories}
+    capability_dag = {
+        cap.capability_id: list(cap.depends_on_capabilities) for cap in cap_nodes
+    }
+    code_owners_map = {
+        cap.capability_id: list(cap.code_owners) for cap in cap_nodes
+    }
+    return calculate_composite_waves(
+        affected_capabilities=affected,
+        capability_dag=capability_dag,
+        repo_dag=repo_dag,
+        code_owners_map=code_owners_map,
+    )
+
+
+def build_change_frontmatter(
+    change_id: str,
+    change_type: str,
+    primary_capability: str,
+    affected: list[AffectedCapability],
+    waves: list[ExecutionWave],
+) -> dict[str, Any]:
+    """Monta o dicionário de frontmatter YAML canônico para um Change Proposal."""
+    return {
+        "type": "change",
+        "change_id": change_id,
+        "change_type": change_type,
+        "status": "DRAFT",
+        "primary_capability": primary_capability,
+        "affected_capabilities": [
+            {
+                "capability": f"[[{strip_wikilink(item.capability)}]]",
+                "role": item.role,
+                "requirements": [
+                    f"[[{strip_wikilink(req)}]]" for req in item.requirements
+                ],
+            }
+            for item in affected
+        ],
+        "execution_waves": [wave.model_dump() for wave in waves],
+        "tags": ["change", change_type],
+    }
+
+
+def create_change_proposal(
+    title: str,
+    primary_capability: str,
+    spec_hub_dir: Path,
+    change_type: str = "feature",
+    affected_capabilities: list[AffectedCapability] | None = None,
+    execution_waves: list[ExecutionWave] | None = None,
+    intent: str = "",
+    delta_action: str = "ADD_REQ",
+    target_req_ids: list[str] | None = None,
+    change_id: str | None = None,
+) -> Path:
+    """Cria um novo Change Proposal em `changes/active/<CHG|BUG-ID>-<slug>.md`.
+
+    Args:
+        title: Título resumido da mudança.
+        primary_capability: Capability principal afetada.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        change_type: Tipo da proposta (`feature` ou `bug`).
+        affected_capabilities: Lista explícita de capabilities afetadas.
+        execution_waves: Ondas pré-calculadas (ou auto-calculadas se None).
+        intent: Descrição textual da intenção do operador.
+        delta_action: Ação recomendada (`MODIFY_REQ` ou `ADD_REQ`).
+        target_req_ids: Requisitos existentes impactados.
+        change_id: Identificador explícito opcional.
+
+    Returns:
+        Path do arquivo Markdown gravado em `changes/active/`.
+    """
+    resolved_id = change_id or get_next_change_id(spec_hub_dir, change_type=change_type)
+    clean_cap = strip_wikilink(primary_capability)
+    clean_reqs = [strip_wikilink(req) for req in (target_req_ids or []) if req.strip()]
+    affected = affected_capabilities or [
+        AffectedCapability(
+            capability=clean_cap,
+            role="upstream-contract",
+            requirements=clean_reqs,
+        )
+    ]
+    waves = (
+        execution_waves
+        if execution_waves is not None
+        else auto_compute_change_waves(affected, spec_hub_dir)
+    )
+    frontmatter = build_change_frontmatter(
+        resolved_id, change_type, clean_cap, affected, waves
+    )
+    reqs_md = "\n".join(f"- [[{req}]]" for req in clean_reqs) or "- (novo requisito a definir)"
+    body = (
+        f"# {resolved_id}: {title}\n\n"
+        f"## Intenção\n\n"
+        f"{intent.strip() or title}\n\n"
+        f"## Delta Proposto (`{delta_action}`)\n\n"
+        f"- Capability principal: [[{clean_cap}]]\n"
+        f"- Ação: `{delta_action}`\n\n"
+        f"### Requisitos Impactados\n\n"
+        f"{reqs_md}\n"
+    )
+    active_dir = spec_hub_dir / "changes" / "active"
+    active_dir.mkdir(parents=True, exist_ok=True)
+    target_path = active_dir / f"{resolved_id}-{slugify(title)}.md"
+    target_path.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
+    return target_path
+
+
+def generate_spec_lockfile(
+    change: ChangeProposal,
+    wave: ExecutionWave,
+    spec_hub_sha: str,
+) -> dict[str, Any]:
+    """Emite o conteúdo read-only de `.harness/spec-lock.json` para um spoke.
+
+    Args:
+        change: Change Proposal em execução.
+        wave: Onda composta atribuída ao spoke.
+        spec_hub_sha: Commit SHA imutável do `<project>-spec-hub`.
+
+    Returns:
+        Dicionário serializável em JSON para gravação em `.harness/spec-lock.json`.
+    """
+    return {
+        "schema_version": "1.0",
+        "read_only": True,
+        "spec_hub_sha": spec_hub_sha,
+        "change_id": change.change_id,
+        "change_type": change.change_type,
+        "primary_capability": change.primary_capability,
+        "wave": wave.wave,
+        "capability": wave.capability,
+        "repo": wave.repo,
+        "requirements": list(wave.requirements),
+        "depends_on": list(wave.depends_on),
+        "release_gate": wave.release_gate,
+        "required_release": wave.required_release,
+        "affected_capabilities": [
+            item.capability for item in change.affected_capabilities
+        ],
+    }
+
+
+def write_spec_lockfile(spoke_dir: Path, lockfile_data: dict[str, Any]) -> Path:
+    """Persiste `.harness/spec-lock.json` no diretório do repositório spoke.
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+        lockfile_data: Metadados gerados por `generate_spec_lockfile`.
+
+    Returns:
+        Path completo do arquivo gravado.
+    """
+    target_path = spoke_dir / ".harness" / "spec-lock.json"
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(
+        json.dumps(lockfile_data, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return target_path
+
+
+def update_capability_file_on_consolidation(
+    cap_file: Path,
+    req_ids: list[str],
+) -> bool:
+    """Atualiza status e vínculos de requisitos de uma Living Capability na consolidação."""
+    if not cap_file.is_file():
+        return False
+    frontmatter, body = extract_yaml_frontmatter(cap_file.read_text(encoding="utf-8"))
+    if not frontmatter:
+        return False
+    frontmatter["status"] = "active"
+    raw_reqs = frontmatter.get("requirements", [])
+    existing_reqs = (
+        [strip_wikilink(str(r)) for r in raw_reqs if str(r).strip()]
+        if isinstance(raw_reqs, list)
+        else []
+    )
+    merged = list(dict.fromkeys([*existing_reqs, *req_ids]))
+    frontmatter["requirements"] = [f"[[{req}]]" for req in merged]
+    cap_file.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
+    return True
+
+
+def update_requirement_file_on_consolidation(
+    req_file: Path,
+    change_stem: str,
+) -> bool:
+    """Promove status de `REQ-*.md` para `active` e registra `last_change`."""
+    if not req_file.is_file():
+        return False
+    frontmatter, body = extract_yaml_frontmatter(req_file.read_text(encoding="utf-8"))
+    if not frontmatter:
+        return False
+    if frontmatter.get("status") == "planned":
+        frontmatter["status"] = "active"
+    frontmatter["last_change"] = f"[[{change_stem}]]"
+    req_file.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
+    return True
+
+
+def consolidate_change_proposal(
+    change_path: Path,
+    spec_hub_dir: Path,
+) -> list[Path]:
+    """Consolida atomicamente um Change Proposal concluído em todas as capabilities afetadas.
+
+    Args:
+        change_path: Caminho do Change Proposal em `changes/active/`.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+
+    Returns:
+        Lista de arquivos atualizados/gerados (capabilities, requisitos, arquivo arquivado, catálogo e base).
+
+    Raises:
+        ValueError: Quando ainda existem ondas não finalizadas no Change Proposal.
+    """
+    proposal = load_change_proposal(change_path)
+    pending_waves = [
+        w.wave
+        for w in proposal.execution_waves
+        if w.status.upper() not in COMPLETED_WAVE_STATES
+    ]
+    if pending_waves:
+        raise ValueError(
+            f"Consolidação recusada para {proposal.change_id}: "
+            f"ondas ainda pendentes {pending_waves}."
+        )
+
+    updated_paths: list[Path] = []
+    change_stem = change_path.stem
+    for affected in proposal.affected_capabilities:
+        cap_dir = spec_hub_dir / "capabilities" / affected.capability
+        cap_file = cap_dir / f"{affected.capability}.md"
+        if update_capability_file_on_consolidation(cap_file, affected.requirements):
+            updated_paths.append(cap_file)
+        for req_id in affected.requirements:
+            req_file = cap_dir / f"{req_id}.md"
+            if update_requirement_file_on_consolidation(req_file, change_stem):
+                updated_paths.append(req_file)
+
+    frontmatter, body = extract_yaml_frontmatter(change_path.read_text(encoding="utf-8"))
+    frontmatter["status"] = "CONSOLIDATED"
+    archive_dir = spec_hub_dir / "changes" / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archived_path = archive_dir / change_path.name
+    change_path.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
+    shutil.move(str(change_path), str(archived_path))
+    updated_paths.append(archived_path)
+
+    build_catalog(spec_hub_dir, write_file=True)
+    updated_paths.append(spec_hub_dir / "catalog.yaml")
+    base_path = generate_obsidian_base(spec_hub_dir)
+    updated_paths.append(base_path)
+    return updated_paths
+
+
+def unblock_ready_waves(waves_raw: list[dict[str, Any]]) -> list[int]:
+    """Transiciona ondas `BLOCKED` para `PENDING` quando todos os predecessores congelaram."""
+    done_ids = {
+        int(item["wave"])
+        for item in waves_raw
+        if str(item.get("status", "")).upper() in COMPLETED_WAVE_STATES
+    }
+    unblocked: list[int] = []
+    for item in waves_raw:
+        if str(item.get("status", "")).upper() != "BLOCKED":
+            continue
+        deps = [int(d) for d in item.get("depends_on", [])]
+        if all(dep in done_ids for dep in deps):
+            item["status"] = "PENDING"
+            unblocked.append(int(item["wave"]))
+    return unblocked
+
+
+def record_wave_completion(
+    change_path: Path,
+    wave_number: int,
+    spec_hub_dir: Path,
+) -> WaveCompletionOutcome:
+    """Registra conclusão de uma onda (`WAVE_MERGED` → `FROZEN`) e consolida apenas na última.
+
+    Args:
+        change_path: Caminho do Change Proposal em `changes/active/`.
+        wave_number: Número da onda recém-concluída e mergeada.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+
+    Returns:
+        `WaveCompletionOutcome` indicando se a onda congelou ou consolidou o Change Proposal.
+
+    Raises:
+        ValueError: Se `wave_number` não existir no Change Proposal.
+    """
+    frontmatter, body = extract_yaml_frontmatter(change_path.read_text(encoding="utf-8"))
+    waves_raw = frontmatter.get("execution_waves", [])
+    if not isinstance(waves_raw, list):
+        raise TypeError(
+            f"execution_waves inválido em {change_path.name}: esperado lista."
+        )
+
+    target_wave = next(
+        (item for item in waves_raw if isinstance(item, dict) and int(item.get("wave", -1)) == wave_number),
+        None,
+    )
+    if target_wave is None:
+        raise ValueError(f"Onda {wave_number} não encontrada em {change_path.name}.")
+
+    target_wave["status"] = "FROZEN"
+    unblocked = unblock_ready_waves(waves_raw)
+    frontmatter["execution_waves"] = waves_raw
+    change_path.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
+
+    change_id = str(frontmatter.get("change_id") or change_path.stem)
+    all_done = all(
+        str(item.get("status", "")).upper() in COMPLETED_WAVE_STATES
+        for item in waves_raw
+        if isinstance(item, dict)
+    )
+    if not all_done:
+        return WaveCompletionOutcome(
+            change_id=change_id,
+            wave=wave_number,
+            wave_status="FROZEN",
+            lifecycle_event="WAVE_MERGED",
+            is_final_wave=False,
+            consolidated=False,
+            should_close_origin_issue=False,
+            unblocked_waves=unblocked,
+            updated_paths=[change_path],
+        )
+
+    updated = consolidate_change_proposal(change_path, spec_hub_dir)
+    return WaveCompletionOutcome(
+        change_id=change_id,
+        wave=wave_number,
+        wave_status="FROZEN",
+        lifecycle_event="CHANGE_CONSOLIDATED",
+        is_final_wave=True,
+        consolidated=True,
+        should_close_origin_issue=True,
+        unblocked_waves=[],
+        updated_paths=updated,
+    )

@@ -1615,6 +1615,61 @@ def cap_build_catalog_cmd(spec_hub_dir: Path | None, with_dashboard: bool) -> No
         console.print(f"[bold green]✓[/bold green] {base_path.name} gerado.")
 
 
+@cap_group.command(name="change")
+@click.argument("capability_id")
+@click.argument("intent")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--change-type",
+    type=click.Choice(["feature", "bug"], case_sensitive=False),
+    default="feature",
+    show_default=True,
+    help="Tipo do Change Proposal",
+)
+def cap_change_cmd(
+    capability_id: str,
+    intent: str,
+    spec_hub_dir: Path | None,
+    change_type: str,
+) -> None:
+    """Descobre requisitos existentes e cria um Change Proposal em changes/active/."""
+    from harness_state.spec.lifecycle import create_change_proposal
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    engine = SpecDiscoveryEngine(
+        specs_dir=target_hub / "specs",
+        capabilities_dir=target_hub / "capabilities",
+    )
+    matches = engine.discover_related_specs(
+        query_title_or_prompt=intent,
+        target_capability=capability_id,
+        threshold=0.45,
+    )
+    req_matches = [m.spec_id for m in matches if m.spec_id.startswith("REQ-")]
+    delta_action = "MODIFY_REQ" if req_matches else "ADD_REQ"
+
+    out_path = create_change_proposal(
+        title=intent,
+        primary_capability=capability_id,
+        spec_hub_dir=target_hub,
+        change_type=change_type.lower(),
+        intent=intent,
+        delta_action=delta_action,
+        target_req_ids=req_matches,
+    )
+    console.print(
+        f"[bold green]✓[/bold green] Change Proposal criado: [cyan]{out_path.name}[/cyan]"
+    )
+    console.print(f"  Ação sugerida: [yellow]{delta_action}[/yellow]")
+    if req_matches:
+        console.print(f"  Requisitos relacionados: {', '.join(req_matches)}")
+
+
 @main.command(name="map-all")
 @click.option(
     "--spec-hub-dir",
