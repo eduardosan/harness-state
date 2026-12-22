@@ -1,13 +1,14 @@
-"""Avaliador LLM-as-a-Judge canônico do harness (self-validation) via DeepEval.
+"""Avaliador LLM-as-a-Judge canônico do harness (self-validation) via Pydantic AI.
 
-Portado do agentic-flywheel: avalia diffs de release/contribuição contra a
-especificação arquitetural e integridade de contratos no Gate Funcional,
-com tiers de modelo (primário/fallback) resolvidos por variáveis de ambiente
-canônicas do ecossistema (LLM_JUDGE_MODEL, LLM_DEFAULT_MODEL,
-LLM_INTERNAL_BASE_URL, LLM_EXTERNAL_BASE_URL). Padrões idiomáticos de código
-(ex: Python Fluente) são providos como instruções de harness aos agentes
-e auditados deterministicamente por sensores AST e linters no CI, mantendo o
-juiz focado exclusivamente na integridade funcional e de contratos.
+Avalia diffs de release/contribuição contra a especificação arquitetural e
+integridade de contratos no Gate Funcional usando `PydanticValidatorRunner`
+(`pydantic-ai-slim[openai]`), com tiers de modelo (primário/fallback) resolvidos
+por variáveis de ambiente canônicas do ecossistema (`LLM_JUDGE_MODEL`,
+`LLM_DEFAULT_MODEL`, `LLM_INTERNAL_BASE_URL`, `LLM_EXTERNAL_BASE_URL`). Padrões
+idiomáticos de código (ex: Python Fluente) são providos como instruções de
+harness aos agentes e auditados deterministicamente por sensores AST e linters
+no CI, mantendo o juiz focado exclusivamente na integridade funcional e de
+contratos.
 """
 
 import argparse
@@ -25,11 +26,16 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from deepeval.metrics import GEval
-from deepeval.models.llms import OpenAIModel
-from deepeval.test_case import LLMTestCase, SingleTurnParams
+from pydantic_ai import Agent
 
 from harness_state.models import RequirementSpec
+from harness_state.runtimes.pydantic_validator import (
+    VALIDATOR_DEFAULT_BASE_URL,
+    PydanticValidatorConfig,
+    PydanticValidatorRunner,
+    ValidationVerdict,
+    build_pydantic_ai_model,
+)
 from harness_state.spec_router import (
     collect_fluent_python_guidelines,
     extract_added_lines,
@@ -37,10 +43,6 @@ from harness_state.spec_router import (
 )
 
 LOGGER = logging.getLogger(__name__)
-
-os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
-# Aumenta timeout por tentativa para modelos de raciocinio
-os.environ.setdefault("DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE", "3600")
 
 # Orcamento de contexto da Etapa 1 (metodologia: chamadas <= ~3.000 tokens).
 MAX_FUNC_STAGE_TOTAL_CHARS = 7000
@@ -438,12 +440,92 @@ def evaluate_local_diff(
     return evaluation
 
 
+@dataclass(slots=True)
+class EvaluationCase:
+    """Caso de avaliação estruturado passado às métricas Pydantic AI."""
+
+    input: str
+    actual_output: str
+
+
+@dataclass(slots=True)
+class PydanticJudgeModel:
+    """Configuração e executor de modelo LLM para o Gate Funcional via Pydantic AI."""
+
+    model: str
+    base_url: str = ""
+    api_key: str = "ollama"
+    temperature: float = 0.0
+
+    def get_model_name(self) -> str:
+        """Retorna o identificador do modelo configurado."""
+        return self.model
+
+    def to_validator_runner(self) -> PydanticValidatorRunner:
+        """Constrói um `PydanticValidatorRunner` configurado com este modelo."""
+        cfg = PydanticValidatorConfig(
+            primary_model=self.model,
+            fallback_model=resolve_fallback_judge_model(),
+            base_url=self.base_url or VALIDATOR_DEFAULT_BASE_URL,
+            api_key=self.api_key or "ollama",
+        )
+        return PydanticValidatorRunner(config=cfg)
+
+    def generate(self, prompt: str) -> str:
+        """Executa uma geração textual simples usando `pydantic_ai.Agent`."""
+        chat_model = build_pydantic_ai_model(
+            model_name=self.model,
+            base_url=self.base_url or VALIDATOR_DEFAULT_BASE_URL,
+            api_key=self.api_key or "ollama",
+        )
+        agent: Agent[None, str] = Agent(model=chat_model, output_type=str)
+        return str(agent.run_sync(prompt).output)
+
+
+@dataclass(slots=True)
+class PydanticRuleMetric:
+    """Métrica de regra única avaliada via `PydanticValidatorRunner`."""
+
+    name: str
+    criteria: str
+    evaluation_steps: list[str]
+    model: PydanticJudgeModel
+    threshold: float = 0.9
+    score: float = 0.0
+    reason: str = ""
+    _passed: bool = False
+
+    def measure(self, test_case: EvaluationCase) -> None:
+        """Avalia `test_case` contra a regra única usando `PydanticValidatorRunner`."""
+        steps_block = "\n".join(self.evaluation_steps)
+        full_criteria = (
+            f"{self.criteria}\n\nEvaluation steps:\n{steps_block}"
+            if steps_block
+            else self.criteria
+        )
+        verdict = self.model.to_validator_runner().evaluate_rule(
+            rule_name=self.name,
+            criteria=full_criteria,
+            input_text=test_case.input,
+            actual_output=test_case.actual_output,
+            threshold=round(self.threshold * 100),
+            votes=1,
+        )
+        self.score = verdict.score / 100.0
+        self.reason = verdict.reason
+        self._passed = verdict.passed
+
+    def is_successful(self) -> bool:
+        """Retorna True quando a última medição atingiu o limiar da regra."""
+        return self._passed
+
+
 def build_judge_model(
     base_url: str = "",
     api_key: str = "",
     model_name: str = "",
-) -> OpenAIModel:
-    """Instancia o cliente OpenAIModel configurado para o endpoint do modelo.
+) -> PydanticJudgeModel:
+    """Instancia o cliente `PydanticJudgeModel` configurado para o endpoint do modelo.
 
     Args:
         base_url: URL base da API OpenAI compativel.
@@ -451,7 +533,7 @@ def build_judge_model(
         model_name: Nome do modelo no servidor.
 
     Returns:
-        Instancia de OpenAIModel do DeepEval pronta para avaliacao.
+        Instancia de `PydanticJudgeModel` pronta para avaliacao.
     """
     target_base_url = (
         base_url
@@ -468,7 +550,7 @@ def build_judge_model(
         or os.environ.get("OLLAMA_API_KEY", "")
         or "ollama"
     )
-    return OpenAIModel(
+    return PydanticJudgeModel(
         model=target_model,
         base_url=target_base_url,
         api_key=effective_api_key,
@@ -521,14 +603,14 @@ class FunctionalRuleBattery:
     fabrica `build_single_rule_metric`).
 
     Attributes:
-        rules: As metricas GEval de diretriz unica que compoem a bateria.
+        rules: As metricas de diretriz unica que compoem a bateria.
     """
 
     def __init__(self, rules: list[Any]) -> None:
         """Inicializa a bateria com as metricas de regra unica.
 
         Args:
-            rules: Metricas de diretriz unica (GEval da fabrica, ou equivalentes
+            rules: Metricas de diretriz unica (`PydanticRuleMetric`, ou equivalentes
                 duck-typed: name/measure/score/is_successful/reason).
         """
         if not rules:
@@ -539,7 +621,7 @@ class FunctionalRuleBattery:
         self._ok: bool = False
         self._evaluated: bool = False
 
-    def measure(self, test_case: LLMTestCase) -> None:
+    def measure(self, test_case: EvaluationCase) -> None:
         """Mede cada regra com maioria de votos e consolida o veredito.
 
         Idempotente: a maioria interna ja fecha a bateria em
@@ -607,22 +689,14 @@ class FunctionalRuleBattery:
         )
 
 
-def build_gate_metric(model: OpenAIModel) -> FunctionalRuleBattery:
+def build_gate_metric(model: PydanticJudgeModel) -> FunctionalRuleBattery:
     """Cria a Etapa 1 do gate como bateria de regras negativas de diretriz unica.
-
-    Evidencia que motivou o redesenho (documentada em specs/prompts/
-    rca_guidelines.md e no PR #51): um GEval amplo e absoluto ("as mudancas
-    alinham com a especificacao?") e estruturalmente nao-confiavel em modelos
-    locais — carimba ou zera conforme o dominio do diff coincida com o da
-    especificacao (release que altera o proprio pipeline de avaliacao). As
-    regras negativas detectam violacoes concretas (enfraquecer gates,
-    mascarar erros, quebrar contratos) no canal comprovadamente estavel.
 
     Args:
         model: Modelo instanciado para atuar como juiz.
 
     Returns:
-        Bateria com uma GEval de diretriz unica por regra normativa.
+        Bateria com uma `PydanticRuleMetric` de diretriz unica por regra normativa.
     """
     rules = [
         build_single_rule_metric(model, rule_text, name)
@@ -631,14 +705,14 @@ def build_gate_metric(model: OpenAIModel) -> FunctionalRuleBattery:
     return FunctionalRuleBattery(rules=rules)
 
 
-def build_fluent_python_metric(model: OpenAIModel) -> GEval:
-    """Cria a metrica GEval focada exclusivamente nas normas de Python Fluente.
+def build_fluent_python_metric(model: PydanticJudgeModel) -> PydanticRuleMetric:
+    """Cria a metrica focada exclusivamente nas normas de Python Fluente.
 
     Args:
         model: Modelo instanciado para atuar como juiz.
 
     Returns:
-        Instancia da metrica GEval configurada com limiar de 0.9.
+        Instancia de `PydanticRuleMetric` configurada com limiar de 0.9.
     """
     criteria = (
         "Evaluate whether the provided Python code snippets in actual_output "
@@ -646,7 +720,7 @@ def build_fluent_python_metric(model: OpenAIModel) -> GEval:
         "Primitive types (bool, int, str) and None as default arguments are completely "
         "immutable and NEVER violate SPEC-PY-06. "
         "Utility classes (e.g. AST visitors, CLI commands, handlers, "
-        "evaluation judges, DeepEval metrics and rule batteries) and functions "
+        "evaluation judges, validator metrics and rule batteries) and functions "
         "are fully exempt from implementing special container methods "
         "(__len__, __repr__, __iter__). "
         "If the code contains no prohibited anti-patterns, award the maximum score (10 out of 10)."
@@ -679,18 +753,17 @@ def build_fluent_python_metric(model: OpenAIModel) -> GEval:
             "are present."
         ),
     ]
-    return GEval(
+    return PydanticRuleMetric(
         name="Fluent Python Idiomatic Compliance",
         criteria=criteria,
         evaluation_steps=evaluation_steps,
-        evaluation_params=[SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT],
         model=model,
         threshold=0.9,
     )
 
 
-def normalize_deepeval_score(raw_score: float | None) -> int:
-    """Normaliza a pontuacao do DeepEval para escala inteira de 0 a 100.
+def normalize_judge_score(raw_score: float | None) -> int:
+    """Normaliza a pontuacao do validador para escala inteira de 0 a 100.
 
     Args:
         raw_score: Pontuacao original retornada pela metrica.
@@ -840,9 +913,11 @@ def evaluate_fluent_python_stage(
     compact_guidelines = FLUENT_STAGE_INPUT_PREAMBLE + fluent_guidelines[:3000]
 
     fluent_metric = build_fluent_python_metric(model=judge_model)
-    fluent_test_case = LLMTestCase(input=compact_guidelines, actual_output=compact_code)
+    fluent_test_case = EvaluationCase(
+        input=compact_guidelines, actual_output=compact_code
+    )
     fluent_metric.measure(fluent_test_case)
-    fluent_score = normalize_deepeval_score(fluent_metric.score)
+    fluent_score = normalize_judge_score(fluent_metric.score)
     fluent_success = bool(fluent_metric.is_successful())
     fluent_reason = (
         str(fluent_metric.reason)
@@ -1282,25 +1357,22 @@ def aggregate_functional_votes(
     return median_score, is_success, reason
 
 
-def build_single_rule_metric(model: OpenAIModel, rule: str, name: str) -> GEval:
-    """Cria uma GEval de diretriz única, à prova de context-blooming em 7B.
-
-    Evidência empírica dos previews: métricas amplas fazem modelos locais
-    pequenos pontuar AUSÊNCIA de demonstração como violação ou virar
-    carimbo total. Esta fábrica fixa o desenho validado nos previews:
-    uma diretriz por métrica, steps que proíbem penalizar o não-requerido
-    e redação explícita de que o snippet pode ter qualquer estrutura
-    (modelos lia "single rule" como "função única").
+def build_single_rule_metric(
+    model: PydanticJudgeModel,
+    rule: str,
+    name: str,
+) -> PydanticRuleMetric:
+    """Cria uma metrica de diretriz unica executada via `PydanticValidatorRunner`.
 
     Args:
-        model: Instância OpenAIModel apontando ao endpoint do harness.
+        model: Instância `PydanticJudgeModel` apontando ao endpoint do harness.
         rule: A única diretriz normativa a fiscalizar.
-        name: Nome da métrica (visível no relatório DeepEval).
+        name: Nome da métrica (visível no relatório).
 
     Returns:
-        Instância GEval com threshold 0.9 e params input+output.
+        Instância `PydanticRuleMetric` com threshold 0.9.
     """
-    return GEval(
+    return PydanticRuleMetric(
         name=name,
         criteria=(
             "Assess the code against exactly ONE guideline, stated below. "
@@ -1327,10 +1399,6 @@ def build_single_rule_metric(model: OpenAIModel, rule: str, name: str) -> GEval:
                 "(including when the guideline is not applicable to the diff); "
                 "deduct points (score 0) ONLY for a direct, concrete violation."
             ),
-        ],
-        evaluation_params=[
-            SingleTurnParams.INPUT,
-            SingleTurnParams.ACTUAL_OUTPUT,
         ],
         model=model,
         threshold=0.9,
@@ -1367,35 +1435,25 @@ def is_measurement_json_error(error: BaseException) -> bool:
 
 def collect_metric_vote(
     metric: Any,
-    test_case: LLMTestCase,
+    test_case: EvaluationCase,
     attempts: int = MEASUREMENT_JSON_RETRIES,
 ) -> tuple[int, bool, str]:
     """Colhe um voto da metrica, re-tentando apenas erro de parsing do juiz.
 
-    Robustez do instrumento, nao mascaramento: um tropeco de JSON do LLM
-    avaliador e transitorio e re-tenta; qualquer outro erro (inclusive
-    rejeicao de conformidade expressa como excecao) e o esgotamento das
-    tentativas PROPAGAM a excecao, que o juiz reporta como falha de tier de
-    forma audivel — nunca silenciosa.
-
     Args:
-        metric: Metrica GEval (ou equivalente duck-typed) a medir.
+        metric: Metrica `PydanticRuleMetric` (ou equivalente duck-typed) a medir.
         test_case: Par (input, actual_output) avaliado.
         attempts: Tentativas totais para erro de parsing do medidor.
 
     Returns:
         Voto (score normalizado, sucesso, motivo).
-
-    Raises:
-        Exception: A ultima excecao de parsing quando todas as tentativas
-            falham, ou imediatamente qualquer erro que nao seja de parsing.
     """
     last_error: BaseException | None = None
     for attempt in range(1, attempts + 1):
         try:
             metric.measure(test_case)
             return (
-                normalize_deepeval_score(metric.score),
+                normalize_judge_score(metric.score),
                 bool(metric.is_successful()),
                 str(metric.reason or ""),
             )
@@ -1414,7 +1472,7 @@ def collect_metric_vote(
 
 def measure_metric_with_majority(
     metric: Any,
-    test_case: LLMTestCase,
+    test_case: EvaluationCase,
     votes: int = FUNCTIONAL_JUDGE_VOTES,
 ) -> tuple[int, bool, str]:
     """Executa medições GEval reais contra o LLM e agrega por maioria.
@@ -1482,7 +1540,7 @@ def run_judge_metrics_pipeline(
             recommendations=[],
         )
 
-    func_test_case = LLMTestCase(
+    func_test_case = EvaluationCase(
         input=FUNCTIONAL_STAGE_INPUT_PREAMBLE,
         actual_output=compacted_diff,
     )
@@ -1491,7 +1549,7 @@ def run_judge_metrics_pipeline(
         functional_metric.measure(func_test_case)
         func_votes.append(
             (
-                normalize_deepeval_score(functional_metric.score),
+                normalize_judge_score(functional_metric.score),
                 bool(functional_metric.is_successful()),
                 str(functional_metric.reason or ""),
             )
@@ -1630,6 +1688,36 @@ def build_requirement_judge_input(
     return f"{header}\nContratos:\n{contracts_str}"
 
 
+def validation_verdict_to_judge_evaluation(
+    req_id: str,
+    verdict: ValidationVerdict,
+) -> JudgeEvaluation:
+    """Converte um `ValidationVerdict` do Pydantic AI em `JudgeEvaluation`."""
+    is_ok = bool(verdict.approved and verdict.score >= 90)
+    violations = (
+        list(verdict.violations)
+        if verdict.violations
+        else ([] if is_ok else [f"[{req_id}] {verdict.summary}"])
+    )
+    recommendations = (
+        list(verdict.recommendations)
+        if verdict.recommendations
+        else (
+            []
+            if is_ok
+            else [f"Ajustar implementação para atender integralmente {req_id}."]
+        )
+    )
+    return build_final_judge_evaluation(
+        effective_spec_id=req_id,
+        compliance_score=verdict.score,
+        is_approved=is_ok,
+        summary=verdict.summary,
+        violations=violations,
+        recommendations=recommendations,
+    )
+
+
 def evaluate_requirement_diff(
     req: RequirementSpec,
     diff_text: str,
@@ -1638,6 +1726,7 @@ def evaluate_requirement_diff(
     api_key: str = "",
     model: str = "",
     functional_metric: Any | None = None,
+    validator_runner: Any | None = None,
 ) -> JudgeEvaluation:
     """Avalia um único `REQ-ID` contra os trechos pertinentes do diff, sem truncamento.
 
@@ -1649,6 +1738,7 @@ def evaluate_requirement_diff(
         api_key: Chave opcional da API LLM.
         model: Modelo opcional do juiz.
         functional_metric: Métrica pré-instanciada opcional (útil para testes).
+        validator_runner: `PydanticValidatorRunner` opcional unificado em `VERIFIER`.
 
     Returns:
         `JudgeEvaluation` focado exclusivamente em `req.req_id`.
@@ -1664,6 +1754,14 @@ def evaluate_requirement_diff(
             recommendations=[],
         )
 
+    if validator_runner is not None:
+        verdict = validator_runner.evaluate_requirement(
+            req,
+            relevant_diff,
+            req_markdown=req_markdown,
+        )
+        return validation_verdict_to_judge_evaluation(req.req_id, verdict)
+
     metric = functional_metric
     if metric is None:
         judge_model = build_judge_model(
@@ -1673,12 +1771,12 @@ def evaluate_requirement_diff(
         )
         metric = build_gate_metric(model=judge_model)
 
-    test_case = LLMTestCase(
+    test_case = EvaluationCase(
         input=build_requirement_judge_input(req, req_markdown=req_markdown),
         actual_output=relevant_diff,
     )
     metric.measure(test_case)
-    score = normalize_deepeval_score(metric.score)
+    score = normalize_judge_score(metric.score)
     is_ok = bool(metric.is_successful()) and score >= 90
     reason = str(metric.reason or "Avaliacao de requisito concluida.")
     violations = [] if is_ok else [f"[{req.req_id}] {reason}"]

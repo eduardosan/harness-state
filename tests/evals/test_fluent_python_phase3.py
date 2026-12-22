@@ -4,16 +4,13 @@ import os
 from pathlib import Path
 
 import pytest
-from deepeval.metrics import GEval
-from deepeval.models.llms import OpenAIModel
-from deepeval.test_case import SingleTurnParams
 
 from harness_state.judge import (
-    aggregate_functional_votes,
+    PydanticJudgeModel,
+    PydanticRuleMetric,
     build_judge_model,
 )
-
-os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
+from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 
 # As suítes de avaliação exercitam o LLM real do harness. Em runners sem
 # endpoint (ex.: test.yml em ubuntu-latest) a suíte se autopula; o gate
@@ -80,22 +77,13 @@ RULE_CASES: list[tuple[str, str, str]] = [
 ]
 
 
-def build_single_rule_metric(model: OpenAIModel, rule: str, name: str) -> GEval:
-    """Cria uma GEval de regra única para avaliar conformidade pontual.
-
-    Multiplas regras em uma só criteria induzem juizes 7B a pontuarem
-    ausencias de demonstracao como violacoes; cada metrica aqui carrega
-    exatamente UMA norma da fase, com micro-amostra dedicada.
-
-    Args:
-        model: Instancia OpenAIModel apontada ao endpoint do harness.
-        rule: Texto da regra normativa unica a fiscalizar.
-        name: Nome da metrica (visivel no relatorio DeepEval).
-
-    Returns:
-        Instancia GEval com threshold 0.9 e params input+output.
-    """
-    return GEval(
+def build_single_rule_metric(
+    model: PydanticJudgeModel,
+    rule: str,
+    name: str,
+) -> PydanticRuleMetric:
+    """Cria uma metrica Pydantic AI de regra única para avaliar conformidade pontual."""
+    return PydanticRuleMetric(
         name=name,
         criteria=(
             "Assess the code against exactly ONE guideline, stated below. "
@@ -114,20 +102,16 @@ def build_single_rule_metric(model: OpenAIModel, rule: str, name: str) -> GEval:
                 "single function."
             ),
             (
-                "4. Score 1.0 if the guideline is followed; deduct points "
-                "only for a direct violation of it."
+                "4. On the 0-10 scale, award 10 if the guideline is followed; "
+                "deduct points only for a direct violation of it."
             ),
-        ],
-        evaluation_params=[
-            SingleTurnParams.INPUT,
-            SingleTurnParams.ACTUAL_OUTPUT,
         ],
         model=model,
         threshold=0.9,
     )
 
 
-def build_phase3_metric(model: OpenAIModel) -> GEval:
+def build_phase3_metric(model: PydanticJudgeModel) -> PydanticRuleMetric:
     """Compat: metrica agregada da fase (mantida p/ testes de estrutura)."""
     return build_single_rule_metric(
         model,
@@ -158,29 +142,19 @@ def test_phase3_real_llm_forced_choice_discriminates_each_rule() -> None:
     comentários", "tem de ser função única") e zeram exemplares corretos —
     canal não-confiável removido, não calibrado. Escolher o exemplar é,
     simultaneamente, aprová-lo e reprovar o anti-padrão."""
+    runner = PydanticValidatorRunner()
     failures: list[str] = []
     for index, (rule, good, bad) in enumerate(RULE_CASES, start=1):
         name = f"Fluent Python Phase 3 Rule {index}"
         if index % 2 == 1:
-            choice = "A"
-            snippets = f"Segment A:\n{good}\n\nSegment B:\n{bad}\n"
+            expected_choice = "A"
+            seg_a, seg_b = good, bad
         else:
-            choice = "B"
-            snippets = f"Segment A:\n{bad}\n\nSegment B:\n{good}\n"
-        prompt = (
-            "Guideline: " + rule + "\n\n" + snippets + "\n"
-            "Exactly one segment follows the guideline and exactly one "
-            "violates it. Respond with only the letter of the compliant "
-            "segment."
-        )
-        votes: list[tuple[int, bool, str]] = []
-        for _ in range(3):
-            generated = build_judge_model().generate(prompt)
-            raw = str(generated[0]) if isinstance(generated, tuple) else str(generated)
-            first_token = raw.strip().upper()[:1]
-            ok = first_token == choice
-            votes.append((100 if ok else 0, ok, raw.strip()[:60]))
-        score, success, reason = aggregate_functional_votes(votes)
-        if not success:
-            failures.append(f"{name}: esperado={choice} votos={reason} (score={score})")
+            expected_choice = "B"
+            seg_a, seg_b = bad, good
+        verdict = runner.evaluate_forced_choice(rule, seg_a, seg_b, votes=3)
+        if not verdict.majority_passed or verdict.choice != expected_choice:
+            failures.append(
+                f"{name}: esperado={expected_choice} obtido={verdict.choice} ({verdict.summary})"
+            )
     assert not failures, "escolha forçada falhou:\n" + "\n".join(failures)
