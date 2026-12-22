@@ -8,8 +8,8 @@ Esta pasta centraliza os documentos normativos de arquitetura e engenharia do ec
 
 | Documento | Foco Arquitetural |
 |---|---|
-| [`federated-sdd-platform.md`](./federated-sdd-platform.md) | **Plataforma de Harness SDD Federada**: Visão geral de produtos, business capabilities, topologia hub-and-spoke, decomposição cirúrgica de specs (fan-out) e simetria canônica local/remota. |
-| [`bug-lifecycle-sdd-flow.md`](./bug-lifecycle-sdd-flow.md) | **Ciclo de Resolução de Bugs Guiado por SDD**: Fluxo bottom-up com leitura de logs via WIF, curadoria de evidências na Issue (SSOT), reprodução Fail-First (TDD Red), análise de causa raiz (RCA) e ondas topológicas. |
+| [`federated-sdd-platform.md`](./federated-sdd-platform.md) | **Plataforma de Harness SDD Federada**: Estratégia-alvo *Capability-First* (Living Capability Specs + Change Proposals + Cockpit Obsidian Git-Backed), desacoplamento `harness-state` × flywheels, **ondas topológicas compostas (`Capabilities × Repositórios`)**, Control Plane único (`harness-mcp` + CLI), papéis multi-agente com `Language Packs`, bidirecionalidade `Spec ↔ Code` e loop de melhoria contínua. |
+| [`bug-lifecycle-sdd-flow.md`](./bug-lifecycle-sdd-flow.md) | **Ciclo de Resolução de Bugs Guiado por Living Capability Specs**: Fluxo unificado Tipo A/B, logs via WIF (`< 500ms`), `RCA Investigator` com `escape_stage`, ondas topológicas compostas (cross-repo e cross-capability) e melhoria contínua orientada por bugs (`harness_state.learner`). |
 | [`code-evaluation-flow.md`](./code-evaluation-flow.md) | **Staged Code Evaluation & Cross-Repo Gate**: Pipeline canônico de avaliação de código, desacoplamento em sensores AST determinísticos e avaliação funcional por LLM-as-a-Judge (`judge.py`). |
 
 ---

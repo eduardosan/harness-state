@@ -1,214 +1,207 @@
-# Plano de Implementação: Ciclo de Resolução de Bugs Guiado por SDD (Spec-Driven Bugfix Lifecycle)
+# Arquitetura e Especificação: Ciclo de Resolução de Bugs Guiado por Living Capability Specs
 
-> **Documento Oficial de Arquitetura e Engenharia de Processos.**  
-> Este documento formaliza o fluxo de tratamento, reprodução, análise de causa raiz e reconciliação de bugs com o acervo de especificações do ecossistema.  
-> Ele ancora-se expressamente nas definições da arquitetura central descrita em [`federated-sdd-platform.md`](./federated-sdd-platform.md), com ênfase na **Simetria Canônica entre o Ciclo Local-First e o Ciclo Cloud (Remoto)**, na **Persistência da Issue como SSOT do Defeito**, no **Gatilho Canônico por Transição de Status da Issue**, na **Triagem Cross-Repo de Incerteza**, na **Leitura Direta e Segura de Logs pelo Servidor de Planejamento / Cloud Runner via WIF com Menor Privilégio Estrito (`roles/logging.viewer`)** e no **Loop Iterativo de Investigação com Janelas de Horário Variáveis e Seleção Curada de Logs**.
+> **Documento Oficial da Estratégia-Alvo de Engenharia de Defeitos (SDD).**  
+> Formaliza o ciclo unificado de triagem, reprodução Fail-First (TDD `Red`), análise de causa raiz (RCA), correção multi-agente, reconciliação com as **Living Capability Specs** e **melhoria contínua orientada por bugs**, operando de forma simétrica via CLI, `harness-mcp` (Chat/IDE) e runners remotos.  
+> **Documento complementar (plataforma e deploy):** `./federated-sdd-platform.md`.
 
 ---
 
-## 1. Visão Geral e Princípios Operacionais
+## 1. Visão Geral, Fronteira de Desacoplamento e Princípios Operacionais
 
-No ecossistema de **Spec-Driven Development (SDD) Federado**, a abordagem para tratamento de defeitos difere fundamentalmente do fluxo de novas funcionalidades, mas compartilha a mesma disciplina de planejamento:
+No ecossistema SDD Federado e **Capability-First**, features e bugs convergem para o **mesmo modelo de mudança** (`Change Proposal` sobre Living Capability Specs), diferenciando-se apenas pela entrada (relato de sintoma e logs) e realimentando o sistema no fechamento:
 
-```
+```text
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                        COMPARAÇÃO DE FLUXOS NO ECOSSISTEMA SDD                         │
+│         CONVERGÊNCIA DE FLUXOS & MELHORIA CONTÍNUA (LIVING CAPABILITY SPECS)           │
 ├────────────────────────────────────────────────────────────────────────────────────────┤
 │ Fluxo de Feature (Top-Down):                                                           │
-│   Prompt de Intenção ➔ Modo Planejamento de Spec ➔ Spec Mestre no Hub                 │
-│   ➔ Fan-Out de Sub-Specs ➔ Implementação TDD ➔ Gate ➔ Merge                           │
+│   Intenção -> Navigator -> Spec Architect -> changes/active/CHG-XXX.md                 │
+│   -> Gate 2 -> .harness/spec-lock.json -> Test Engineer (Red) -> Coder (Green)         │
+│   -> Idiom Reviewer (condicional) -> Verifier -> Consolidação na Capability            │
 ├────────────────────────────────────────────────────────────────────────────────────────┤
-│ Fluxo de Bug (Bottom-Up com Leitura Direta, Logs Curados e Gatilho de Status):         │
-│   Prompt de Relato ➔ Modo Planejamento de Bug (Bug Intake) ➔ Triagem Cross-Repo        │
-│   ➔ Leitura Direta de Logs via WIF (API Cloud Logging < 500ms, SA logging.viewer)      │
-│   ➔ Seleção Curada da Evidência ➔ Registro da Issue (SSOT)                             │
-│   ➔ Gatilho por Transição de Status (ready) ➔ Geração Automatizada do Teste TDD (Red)  │
-│   ➔ Análise de Causa Raiz (RCA) ➔ Reconciliação com Specs (Hub) ➔ Fix (Green)         │
-│   ➔ Gate de Avaliação (Judge) ➔ Fechamento Transacional da Issue                       │
+│ Fluxo de Bug (Bottom-Up Unificado + Aprendizado Contínuo):                             │
+│   Relato + Log Curado (WIF < 500ms) -> Navigator / Triage (code_owners -> REQ-ID)      │
+│   -> changes/active/BUG-XXX.md [Tipo A: Regressão | Tipo B: Lacuna/Gate 2]             │
+│   -> Test Engineer (Red + @spec + @bug) -> RCA Investigator (Ishikawa + 5 Whys         │
+│      + escape_stage) -> Coder (Green + Language Pack) -> AST Drift Sensor              │
+│   -> Idiom Reviewer (condicional) -> Verifier -> harness bug finish                    │
+│   -> Consolidação na Capability + Telemetria -> harness learn synthesize (PRs HITL)    │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Premissas Basilares do Ciclo de Bug:
-1. **Especificação Prévia via Prompt (Bug Intake Planning Mode):** Nenhum bug é registrado como uma Issue crua ou vaga no GitHub sem antes passar por um **modo de planejamento interativo guiado por prompt**, exatamente como ocorre no planejamento de uma nova spec (`harness spec start`). O prompt do desenvolvedor elicita sintomas, comportamento observado vs. esperado, passos de reprodução, componentes afetados e especificação do teste TDD.
-2. **Leitura Direta e Segura pelo Servidor de Planejamento / Cloud Runner:** Em vez de despachar pipelines pesados de compilação como o Cloud Build (que introduzem latência de 1 a 3 minutos e dependências excessivas), o **próprio servidor que realiza o planejamento do bug na Cloud (o Runner remoto isolado onde opera o agente autônomo)** autentica-se diretamente via **Workload Identity Federation (WIF)** e consome a API do Google Cloud Logging com latência inferior a 500ms. A Service Account assumida via WIF possui permissão estrita e exclusiva de leitura de logs (`roles/logging.viewer`), garantindo o princípio do menor privilégio sem acesso a dados, sem chaves estáticas e sem privilégios destrutivos.
-3. **Loop Iterativo de Investigação de Logs com Horários Variáveis:** Na fase de planejamento, o operador ou agente executa consultas instantâneas e repetidas variando parâmetros de horário (`--since`, `--start-time`, `--end-time`), filtros de container e severidade até localizar a anomalia em tempo real.
-4. **Seleção Curada de Evidência na SSOT:** Ao final da investigação iterativa, **somente o trecho cirúrgico de log selecionado** (stack trace, erro 5xx ou falha de negócio) é incorporado ao corpo da Issue. Logs intermediários e ruídos exploratórios são descartados.
-5. **Capacidade Genérica de Cloud Logging no Harness:** A observabilidade de nuvem e a extração de logs via `gcloud` CLI são capacidades abstratas e desacopladas no `harness-state`. O motor não possui projetos, clusters ou credenciais hardcoded.
-6. **Configuração Declarativa de Nuvem Centralizada no `spec-hub`:** Todas as variáveis e definições de infraestrutura (Project ID, cluster, namespace, Workload Identity Federation e filtros) são declaradas exclusivamente no `manifest.yaml` do `<project>-spec-hub`, sendo consumidas dinamicamente pelo motor do harness e pelos workflows reutilizáveis.
-7. **A Issue como Single Source of Truth (SSOT) do Defeito:** O diálogo interativo, os sintomas, os logs de evidência curados e a especificação do teste unitário são **persistidos diretamente no corpo da Issue** no repositório spoke (ou no hub, se incerto).
-8. **Tratamento de Incerteza do Repositório (Triagem Cross-Repo):** Quando o usuário ou agente não tem certeza de onde o defeito se origina, a Issue nasce como uma **Issue de Triagem Centralizada no `spec-hub`**, sendo roteada ou decomposta via fan-out após a análise de capabilities e telemetria distribuída.
-9. **Gatilho Canônico por Transição de Status da Issue (Issue State Trigger):** Assim como a alteração ou aprovação de status de uma spec no `spec-hub` dispara a propagação de mudanças e a geração de código, **a transição de status da Issue** (ex: `status:bug/ready` ou label `bug:ready`) é o gatilho formal que aciona a esteira, disparando a **geração automatizada do arquivo de teste de reprodução** e a execução hermética do pipeline.
-10. **Separação entre Issue e Spec:** O bug gera uma **Issue** no GitHub e no State Tracker (Redis), mas **não gera uma nova spec imediatamente**.
-11. **Reprodução Obrigatória (TDD Fail-First):** É inegociável gerar e executar um teste automatizado (`Red`) com docstring `Business Rule:` que comprove a falha antes de qualquer alteração de código.
-12. **Metodologia de Causa Raiz Mandatória (RCA), Ishikawa e 5 Whys:** É terminantemente proibido aos agentes e modelos mascarar erros ou tentar impedir que exceções ocorram usando `try...except`, supressões silenciosas (`except: pass`), fallbacks ou mocks artificiais que contornem falhas reais de ambiente ou infraestrutura. Todo erro deve ser submetido à:
-    - **(a) Triagem de Esporadicidade:** Verificar se é transiente ou estrutural/repetível (RCA é mandatória para falhas repetíveis);
-    - **(b) Diagrama de Ishikawa (Espinha de Peixe):** Documentar formalmente os eixos Método, Máquina/Ambiente, Mão de Obra/Agente, Material/Dependências, Medição e Meio Ambiente;
-    - **(c) Auto-Julgamento com os 5 Porquês (5 Whys):** Rejeitar propostas de correção que só resolvam o primeiro nível (sintoma), exigindo intervenção estrutural na causa raiz mais profunda.
-13. **Ancoragem Arquitetural no Hub:** Uma vez isolada a causa raiz, avalia-se formalmente o acervo de especificações do `spec-hub` para decidir se a spec existente precisa de alteração (Cenário A), se deve nascer uma nova spec (Cenário B) ou se a spec já era clara e bastava corrigir o código (Cenário C).
-14. **Fechamento Coordenado:** A Issue original só pode ser encerrada quando o ciclo da spec correspondente e o Cross-Repo Gate forem concluídos com aprovação.
+### 1.1. Fronteira de Desacoplamento (`harness-state` vs. Flywheels de Deploy)
+
+O **`harness-state`** é o pacote Python desacoplado e instalável em múltiplos flywheels. Todas as regras ficam nele; cada flywheel provê apenas os elementos de deploy:
+
+| Camada | Pertence ao `harness-state` (Regras & Motor) | Pertence ao Flywheel (Deploy & Infra) |
+|---|---|---|
+| **Modelo de Bug e Spec** | `ChangeProposal` unificado, classificação Tipo A / Tipo B, resolução `code_owners`, schema `BUG-XXX.md`, bloqueio anti-drift e consolidação na capability. | Disparo de workflows CI/CD, automação de PRs e sincronização do `<project>-spec-hub`. |
+| **Multi-Agente e Regras** | Papéis enxutos (`Navigator / Triage`, `Spec Architect`, `Test Engineer`, `RCA Investigator`, `Coder`, `Idiom Reviewer`, `Verifier`), `Language Packs` (`fluent-python`, `python-style`, `SPEC-PY-*`, `spec_router.py`) e `rca_guidelines.md`. | Seleção de provedor/modelo LLM, endpoints, chaves, locks de concorrência e execução em `Cloud Runner`. |
+| **Garantia Funcional e Drift** | Traceability (`@pytest.mark.spec`, `@pytest.mark.bug`), comparador `AST ↔ contracts`, `drift_sensor.py` (`CONTRACT_DRIFT`, `UNOWNED_CODE`) e `Fail-First Proof`. | Execução dos gates no CI e publicação de vereditos/comentários nos Pull Requests. |
+| **Melhoria Contínua** | Taxonomia `escape_stage`, motor `learner.py` (`harness learn synthesize`), Hierarquia de Prevenção (Prioridades 1–4). | Workflow agendado `flywheel-learner.yml`, leitura do Elasticsearch e abertura de PRs auditáveis (GitHub App). |
+| **Integrações Externas** | Protocolos abstratos (`StateStoreProtocol`, provider de logs, telemetria, prompts). | Endpoints concretos de Redis (`<REDIS_HOST>`), Elasticsearch (`<ES_INTERNAL_URL>` / `<ES_EXTERNAL_URL>`), Langfuse e WIF (`roles/logging.viewer`). |
+| **Superfícies de Interação** | Control Plane único: `harness-mcp` (`harness mcp serve`) e CLI pública (`harness bug`, `harness change`, `harness cap`, `harness learn`). | Bots conversacionais e orquestração remota que consomem o binário/pacote `harness-state`. |
+
+### 1.2. Princípios Inegociáveis do Ciclo de Bug
+
+1. **Especificação Prévia via Prompt (Bug Intake):** nenhum bug vira Issue crua ou vaga; o intake elicita sintomas, comportamento observado vs. esperado, passos determinísticos, `capability` / `REQ-ID` afetados e especificação do teste TDD.
+2. **Leitura Direta de Logs via WIF (`< 500ms`) com Menor Privilégio:** o servidor de planejamento (`Cloud Runner` ou estação local) autentica via Workload Identity Federation (`roles/logging.viewer`) e consulta diretamente a API de Cloud Logging sem acionar builds pesados.
+3. **Loop Iterativo e Curadoria Estrita de Evidência:** o operador/agente varia janelas (`--since`, `--start`, `--end`) e filtros até isolar a anomalia; **apenas o trecho cirúrgico selecionado** é gravado no `BUG-XXX.md` / corpo da Issue.
+4. **Configuração Declarativa no `spec-hub`:** Project ID, cluster, namespace, WIF e filtros vivem exclusivamente em `manifest.yaml` (`cloud_environments`) — zero hardcoding no `harness-state`.
+5. **Ancoragem Obrigatória em Living Capability Spec (SSOT):** o campo `linked_spec` opcional é substituído por ancoragem obrigatória em `capability` + `affected_requirements` (`REQ-ID`), resolvidos deterministicamente via `code_owners`.
+6. **Classificação Formal Tipo A vs. Tipo B:** todo bug declara explicitamente se o código violou a spec vigente (**Tipo A**) ou se a spec estava omissa/ambígua (**Tipo B**, exige Gate 2 Humano).
+7. **Regra Anti-Drift durante o Fix:** se um bug Tipo A exigir alteração de assinatura/contrato público detectada pelo `drift_sensor.py`, o Control Plane **bloqueia o avanço** e exige promoção explícita para Tipo B com aprovação humana no Gate 2.
+8. **Reprodução Obrigatória (Fail-First Proof):** é inegociável gerar e comprovar um teste automatizado `Red` marcado com `@pytest.mark.spec("REQ-...")`, `@pytest.mark.bug("ISSUE-...")` e docstring `Business Rule:` antes de editar `src/`.
+9. **RCA Mandatória em Papel Isolado (Sem Mascaramento):** apenas o papel `RCA Investigator` carrega `rca_guidelines.md` (triagem de esporadicidade, Ishikawa nos 6 eixos, 5 Porquês e classificação `escape_stage`). É terminantemente proibido usar `except: pass`, `try...except` aninhados, `|| true` ou mocks evasivos.
+10. **Fechamento Transacional e Aprendizado Contínuo:** a Issue só é encerrada após validação das 4 travas determinísticas, aprovação no Verifier, consolidação do cenário/delta na Living Capability Spec, arquivamento do `BUG-XXX.md`, emissão de `escape_stage` + prevenção para telemetria e promoção atômica de prompts (quando aplicável).
 
 ---
 
 ## 2. Mapeamento com a Arquitetura Central (`federated-sdd-platform.md`)
 
-| Ponto em `federated-sdd-platform.md` | Subsistema Envolvido | Papel no Ciclo de Bugfix |
+| Pilar da Plataforma | Subsistema Envolvido | Papel no Ciclo de Bugfix |
 |---|---|---|
-| **Seção 1, Princípio 1** | *Separação Canônica entre Intenção e Implementação* | O código da correção não é aplicado diretamente sem antes ancorar o comportamento esperado na spec (existente, alterada ou nova). |
-| **Seção 1, Princípio 2 e Seção 2.1** | *Spec Mestre Centralizada (SSOT no Spec-Hub) e Sub-specs nos Spokes* | Avaliação do acervo de especificações mestres em `<project>-spec-hub/specs/`. Configuração declarativa de cloud e telemetria em `manifest.yaml`. |
-| **Seção 1, Princípio 3 e Seção 5.0** | *Harness Tipo 1 (Skills) e Tipo 2 (Pipeline Determinístico com `justfile`)* | O teste de reprodução utiliza as regras das skills locais e validação estrita via `just verify` (fail-fast). |
-| **Seção 1, Princípio 4 e Seção 5.0** | *Simetria Canônica entre Local-First e Cloud* | Mesmos sensores, mesmos testes e mesmos gates humanos regem tanto a depuração na estação local quanto a esteira autônoma na cloud. |
-| **Seção 1, Princípio 6 e Seção 3.B** | *State Tracker Centralizado (Barramento Redis)* | Registro transacional do ciclo de vida do bug (`BUG-ID`, issue, status da issue, teste de reprodução, RCA, spec vinculada). |
-| **Seção 3.A** | *Hierarquia DDD: Produtos, Business Capabilities e Runtime Contracts* | Verificação de impacto em `capabilities/<id>/capability.yaml` e nos contratos de runtime das classes afetadas durante o planejamento e triagem do bug. |
-| **Seção 4** | *Ciclo de Vida da Especificação Técnica* | Execução das fases formais de alteração ou criação de spec (`DRAFT` ➔ `APPROVED` ➔ `IMPLEMENTED` ➔ `MERGED`). |
-| **Seção 5.0** | *Os Gates Humanos Obrigatórios* | Submissão aos **Gate 0** (Aprovação do Plano do Bug via Prompt e Ativação do Gatilho), **Gate 2** (Aprovação da Spec no Hub) e **Gate 3** (Code Review e merge do PR). |
-| **Seção 6** | *Cross-Repo Harness Gate e Avaliação LLM-as-a-Judge (`judge.py`)* | O patch da correção deve passar com pontuação $\ge 90$ no juiz contra a spec correspondente antes do merge. |
-| **Seção 7** | *Telemetria no Elasticsearch* | Ingestão da telemetria de RCA e falha reproduzida para enriquecimento contínuo dos sensores e das skills. |
+| **Capability-First & SSOT** | `<project>-spec-hub` (GitHub + Obsidian Vault) | Bugs nascem como `changes/active/BUG-XXX.md` e consolidam cenários/requisitos em `capabilities/<id>/REQ-*.md`. |
+| **Desacoplamento Regras × Deploy** | `harness-state` vs. Flywheel | Regras, papéis, Language Packs, sensores e `learner.py` vivem no `harness-state`; runners, WIF, cron e CI vivem no flywheel. |
+| **Control Plane Único** | `harness-mcp` + CLI `harness` | Mesmas validações e transições de gate no Chat/IDE, CLI local e `Cloud Runner`. |
+| **Language Packs (3 Camadas)** | `catalog/languages/<lang>/` + `spec_router.py` | `Coder` carrega `core_rules` + specs roteadas; sensores AST bloqueiam erros mecânicos; `Idiom Reviewer` roda condicionalmente. |
+| **4 Travas de Bidirecionalidade** | Traceability, `AST ↔ contracts`, Fail-First, `drift_sensor.py` | Impedem correções sem teste vinculado, testes falsos (`False Green`) e drift silencioso Tipo A → B. |
+| **State Tracker Central** | Barramento Redis (`<REDIS_HOST>:6379`) | Rastreia ondas topológicas, `bug:<id>` / `change:<id>`, `UPSTREAM_MERGED` e travas de concorrência. |
+| **Gates Humanos** | Gate 0 (Intake), Gate 2 (Tipo B), Gate 3 (PR), Gate 5 (Fechamento) | Mantém supervisão humana obrigatória em mudanças de spec, merge em `main` e regras aprendidas. |
+| **Melhoria Contínua & Prompts** | Elasticsearch (`harness-sensor-telemetry`) + `learner.py` + Langfuse SSOT | Telemetria de `escape_stage`/RCA retroalimenta sensores, Language Packs e evals; promoção atômica `draft → production`. |
 
 ---
 
-## 3. As Etapas Canônicas do Ciclo de Bugfix
+## 3. Fluxo Canônico Unificado do Ciclo de Bugfix (Tipo A vs. Tipo B)
 
 ```mermaid
 flowchart TD
-    subgraph ETAPA_0["0. Planejamento do Bug via Prompt (Bug Intake Mode)"]
-        B0["Prompt de Relato do Usuário/Engenheiro"] --> P0["Entrevista Técnica Guiada via IA"]
-        P0 --> P1["Síntese da Especificação do Bug & Teste TDD"]
-        P1 --> G0{"Gate 0: Confirmar plano estruturado? [y/N]"}
-    end
+    IN["Relato de Bug + Loop de Logs WIF (< 500ms)"] --> NAV["1. Navigator / Triage Agent\n(stack/log -> arquivo -> code_owners -> Capability + REQ-ID)"]
+    NAV --> CLS{"2. Confronto com a\nLiving Capability Spec"}
 
-    subgraph ETAPA_TRIAGE["1. Triagem Cross-Repo & Investigação Iterativa de Logs"]
-        G0 -- Sim --> T0{"O repositório do defeito é conhecido com certeza?"}
-        T0 -- "Não (Incerto / Sintoma de Negócio)" --> T1["Criação de Issue de Triagem no <project>-spec-hub"]
-        T0 -- "Sim (Spoke identificado)" --> T4["Roteamento direto para o Spoke"]
-        T1 --> T_CONFIG["Leitura de manifest.yaml no spec-hub (cloud_environments)"]
-        
-        subgraph LOOP_LOGS["Loop Iterativo de Logs Direto via WIF (< 500ms)"]
-            T_CONFIG --> LOG1["Autenticação Efêmera WIF (roles/logging.viewer)"]
-            LOG1 --> LOG2["Consulta Direta à API do Cloud Logging com Parâmetros Variáveis"]
-            LOG2 --> LOG3["Apresentação Instantânea dos Logs no Diálogo de Planejamento"]
-            LOG3 --> LOG_DEC{"Logs satisfatórios para isolar a causa raiz?"}
-            LOG_DEC -- "Não: Ajustar janela (ex: --since 30m, --start/end)" --> LOG2
-            LOG_DEC -- "Sim: Seleção Curada do Log Relevante" --> LOG_SEL["Log Selecionado Isolado (Excesso Descartado)"]
-        end
+    CLS -->|"Tipo A: Violacao de Spec\n(Spec correta, codigo divergiu)"| TA["Spec Architect: BUG-XXX.md\ndelta: ADD_REGRESSION_SCENARIO\n(dispensa Gate 2 de contrato)"]
+    CLS -->|"Tipo B: Lacuna / Ambiguidade\n(Spec omissa ou contrato incompleto)"| TB["Spec Architect: BUG-XXX.md\ndelta: MODIFY_REQ / ADD_REQ\n(EXIGE Gate 2 Humano)"]
 
-        LOG_SEL --> T2["Análise Topológica (capabilities/) & Traces (Langfuse/ES)"]
-        T2 --> T3{"Diagnóstico da Triagem"}
-        T3 -- "Causa isolada em um spoke" --> T4
-        T3 -- "Quebra de contrato transversal (múltiplos spokes)" --> T5["Issue Mestre no Hub + Fan-Out de Sub-Issues nos Spokes"]
-    end
+    TB --> G2["Gate 2: Aprovacao Humana da Spec"]
+    G2 --> TDD["3. Test Engineer (tests/)\nGera teste Fail-First com\n@pytest.mark.spec('REQ-...') + @pytest.mark.bug('ISSUE-...')"]
+    TA --> TDD
 
-    subgraph ETAPA_1["2. Registro da Issue (SSOT) e Gatilho de Status"]
-        T4 --> B1["Persistência do Texto, Log Curado e Plano no Corpo da Issue do Spoke
-[status:bug/planned]"]
-        T5 --> B1
-        B1 --> B2["Transição de Status: status:bug/ready
-[GATILHO CANÔNICO DE DISPARO]"]
-        B2 --> B3["Disparo do Pipeline: Geração Automática do Teste a partir da Issue"]
-        B3 --> B4["Registro no State Tracker (Redis: bug:<id>)"]
-    end
+    TDD --> RED{"Orquestrador comprova Red?"}
+    RED -- "Nao (False Green / Erro sintaxe)" --> STOP["Abortar / Corrigir especificacao do teste"]
+    RED -- "Sim (Red comprovado)" --> RCA["4. RCA Investigator (read-only)\nIshikawa (6 eixos) + 5 Whys\n+ escape_stage (sem mascaramento)"]
 
-    subgraph ETAPA_2["3. Reprodução Mandatória (TDD Red)"]
-        B4 --> B5["Execução Hermética do Teste Gerado (just test -> FAIL)"]
-        B5 --> B6["Falha Confirmada (Red) com Docstring 'Business Rule:'
-[status:bug/reproduced]"]
-    end
-
-    subgraph ETAPA_3["4. Análise de Causa Raiz (RCA)"]
-        B6 --> B7["Investigação da Falha (AST, Cloud Logs, Traces, Código)"]
-        B7 --> B8["Documentação do Diagnóstico de Causa Raiz (RCA)"]
-    end
-
-    subgraph ETAPA_4["5. Avaliação do Acervo de Specs no Hub"]
-        B8 --> D1{"A causa raiz afeta as especificações?"}
-        D1 -- "Regra existia mas estava ambígua / contrato incompleto" --> S1["Cenário A: Alteração de Spec Existente"]
-        D1 -- "Comportamento novo ou caso omisso não previsto" --> S2["Cenário B: Criação de Nova Spec"]
-        D1 -- "A spec já estava correta; defeito puramente de implementação" --> S3["Cenário C: Nenhuma alteração de spec necessária"]
-    end
-
-    subgraph ETAPA_5["6. Ciclo de Spec & Implementação do Fix"]
-        S1 --> SP1["Atualização da Spec no Hub + Gate 2 (Aprovação)"]
-        S2 --> SP2["Autoria da Nova Spec no Hub + Gate 2 (Aprovação)"]
-        S3 --> SP3["Vincular à Spec Vigente Existente"]
-        SP1 --> F1["Implementação do Código de Correção"]
-        SP2 --> F1
-        SP3 --> F1
-        F1 --> F2["Teste de Reprodução Passa (Green) + just verify (100% OK)"]
-        F2 --> F3["Abertura de PR com 'Fixes #<issue>' e 'Ref: SPEC-XXX'"]
-    end
-
-    subgraph ETAPA_6["7. Cross-Repo Gate e Fechamento Transacional"]
-        F3 --> CG1["Validação em Camadas (AST, Testes, LLM Judge)"]
-        CG1 -->|Score >= 90 & APPROVED| CG2["Gate 3: Code Review e Merge do PR"]
-        CG2 --> CG3["Fechamento Automático da Issue Original"]
-        CG3 --> CG4["Telemetria de RCA enviada ao Elasticsearch"]
-        CG1 -->|REJECTED| F1
-    end
+    RCA --> CODER["5. Coder (src/)\nTeste Red + RCA + Language Pack\n(core_rules + SPEC-PY roteadas)"]
+    CODER --> DRIFT{"AST Drift Sensor:\nAlterou contrato publico?"}
+    DRIFT -- "Sim em Bug Tipo A" --> PROM["BLOQUEAR: exigir promocao\npara Tipo B + Gate 2 Humano"]
+    PROM --> TB
+    DRIFT -- "Nao (ou Tipo B aprovado)" --> SENS["Sensores Deterministicos\nruff, isort, pyright, ast_sensor, complexipy"]
+    SENS -- "Falha" --> CODER
+    SENS -- "Verde" --> ROUTE{"spec_router.py no diff"}
+    ROUTE -- "Grupos A..E ativados" --> IDIOM["6. Idiom Reviewer (read-only)\nfindings 'must' (max 2 voltas)"]
+    IDIOM -- "must" --> CODER
+    ROUTE -- "Sem sinais" --> VER["7. Functional & Drift Verifier\nTraceability + AST vs Spec + Judge no REQ-ID"]
+    IDIOM -- "Aprovado" --> VER
+    VER -- "Aprovado" --> G3["Gate 3: Review e Merge do PR"]
+    G3 --> FIN["8. harness bug finish (Gate 5)\nConsolida cenario/REQ na Capability,\narquiva BUG-XXX.md, fecha Issue"]
+    FIN --> LRN["9. Loop de Melhoria Continua\n(escape_stage -> Telemetria -> harness learn synthesize\n-> PRs em Sensores / Language Packs / Evals)"]
 ```
 
 ---
 
-## 4. O Modo de Planejamento de Bug via Prompt e o Gatilho de Status (Etapa 0)
+## 4. Orquestração Multi-Agente e Control Plane Simétrico (CLI ↔ `harness-mcp`)
 
-Assim como uma especificação de arquitetura nasce através de uma interação guiada (`harness spec start` / `harness spec plan`), a entrada de um defeito exige um **Bug Intake & Planning Mode**:
+Cada papel carrega **exclusivamente** o contexto necessário para sua responsabilidade, eliminando *instruction dilution* e garantindo que regras críticas (como RCA e Python Fluente) sejam respeitadas de ponta a ponta:
 
-```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│               FLUXO DE ESPECIFICAÇÃO VIA PROMPT (BUG INTAKE MODE)                      │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 1. Entrada Informal:                                                                   │
-│    Desenvolvedor informa: harness bug plan "Ao cancelar consulta médica no gateway,   │
-│    o status do agendamento no CRM continua CONFIRMED em vez de CANCELLED."             │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 2. Elicitação Estruturada pelo Modelo de IA:                                           │
-│    • Módulo / Spoke Afetado: calendar-agent ou repo-service-crm (Incerto)              │
-│    • Capacidade DDD Impactada: scheduling (runtime_contracts: CalendarService)        │
-│    • Comportamento Observado: Evento 'event_deleted' recebido mas status inalterado    │
-│    • Comportamento Esperado: Status deve transitar para 'CANCELLED' e liberar agenda   │
-│    • Passos de Reprodução: Disparar webhook de cancelamento e consultar GET /booking   │
-│    • Esboço do Teste TDD: test_calendar_webhook_cancels_booking_in_crm                │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ 3. Gate Humano 0 (Confirmação do Plano de Bug):                                        │
-│    O desenvolvedor valida a síntese estruturada e confirma a criação da Issue.         │
-│    gh issue create --title "fix(calendar): webhook deletion not updating CRM" ...      │
-└────────────────────────────────────────────────────────────────────────────────────────┘
-```
+| Papel | Permissão | Contexto Carregado | Saída Obrigatória |
+|---|---|---|---|
+| **1. `Navigator / Triage Agent`** | `read-only` | `catalog.yaml` + relato + log curado + `code_owners` + `manifest.yaml` | `capability_id`, `REQ-ID`s impactados, onda topológica e sugestão `Tipo A` vs. `Tipo B`. |
+| **2. `Spec Architect`** | Escrita em `spec-hub/changes/` | Capability alvo + `REQ-*.md` afetados + schema `BUG-XXX.md` (sem regras Python/Git) | `changes/active/BUG-XXX.md` válido e pronto para Gate 0 / Gate 2. |
+| **3. `Test Engineer`** | Escrita apenas em `tests/` | Bloco BDD/TDD de `BUG-XXX.md` + contratos + `@pytest.mark.spec` / `@pytest.mark.bug` | Teste hermético com docstring `Business Rule:` pronto para prova `Red` imparcial. |
+| **4. `RCA Investigator`** | `read-only` | Teste `Red` + log curado + código afetado + **`rca_guidelines.md`** *(único papel que carrega RCA)* | Relatório estruturado: esporadicidade, Ishikawa (6 eixos), 5 Porquês, **`escape_stage`**, `ishikawa_axis`, `root_cause_category` e `proposed_prevention`. Proibido mascarar erros. |
+| **5. `Coder`** | Escrita apenas em `src/` | Teste `Red` + relatório RCA + contratos + `core_rules` (`fluent-python/SKILL.md` + `python-style/SKILL.md`) + `SPEC-PY-*` roteadas por `spec_router.py` | Patch mínimo até `Green` com sensores determinísticos 100% verdes (`ruff`, `isort`, `pyright`, `ast_sensor`, `complexipy`). |
+| **6. `Idiom Reviewer`** *(condicional)* | `read-only` | Apenas `git diff` + `SPEC-PY-*` dos grupos `A`–`E` ativados pelo `spec_router.py` | JSON estruturado (`file`, `line`, `rule_id`, `severity: must \| nit`, `idiomatic_fix`). Máx. 2 voltas com o `Coder`. |
+| **7. `Functional & Drift Verifier`** | `read-only` | Relatórios determinísticos (Traceability + `AST ↔ Spec` + `pytest`) + `REQ-ID` afetado | Veredito focado apenas no `REQ-ID` impactado (sem truncar specs inteiras). |
 
-### 4.1. Loop Iterativo de Leitura Direta de Logs via WIF na Fase de Planejamento
+**Paridade CLI ↔ Interface Conversacional (`harness-mcp`):**
 
-Na fase de construção da especificação do bug no ambiente remoto ou local:
-1. **Leitura Direta pelo Runner/Estação:** O runner ou estação local autentica-se diretamente via **Workload Identity Federation (WIF)** e consome a API do Google Cloud Logging em **tempo real (< 500ms de latência)**.
-2. **Menor Privilégio Estrito (`roles/logging.viewer`):** A Service Account associada ao processo possui apenas leitura de logs, garantindo total isolamento sem possibilidade de mutação de infraestrutura.
-3. **Parâmetros de Horário Variáveis em Tempo Real:** O usuário ou agente pode acionar consultas no diálogo do Bug Intake:
-   ```bash
-   # Investigação preliminar nas últimas 2 horas
-   harness bug logs --container app-crm --since 2h --severity ERROR
-
-   # Refinamento cirúrgico de intervalo específico (start/end)
-   harness bug logs --container app-crm --start "2026-10-24T08:10:00Z" --end "2026-10-24T08:25:00Z"
-
-   # Investigação transversal por trace_id em todos os containers
-   harness bug logs --filter "jsonPayload.trace_id=4bf92f3577b34da6a3ce929d0e0e4736"
-   ```
-4. **Curadoria dos Logs:**
-   - O servidor executa a query e exibe a resposta formatada.
-   - O desenvolvedor ou agente examina os resultados e seleciona o trecho relevante via `--cloud-log`.
-   - **Somente o log selecionado é incorporado na especificação final do bug**. Todos os logs brutos intermediários são descartados.
+| Tool MCP (`harness-mcp`) | Comando CLI Equivalente | Ação |
+|---|---|---|
+| `bug_triage(symptom, log_excerpt?)` | `harness bug plan` | Resolve `capability`, `REQ-ID`, spoke, onda e sugestão Tipo A/B. |
+| `bug_propose(classification, ...)` | `harness bug plan --ready` | Cria `changes/active/BUG-XXX.md` em branch dedicada e espelha na Issue. |
+| `get_role_brief(role, change_id)` | *(interno ao runner CLI)* | Retorna o prompt enxuto do papel ativo. |
+| `verify_code(spoke_dir, change_id)` | `harness change verify <id>` | Roda sensores determinísticos + `pytest` + Traceability Gate. |
+| `check_drift(spoke_dir, hub_dir)` | `harness sync check-drift` | Detecta `CONTRACT_DRIFT` e bloqueia promoção silenciosa Tipo A → B. |
+| `bug_finish(change_id, pr_ref)` | `harness bug finish <id> --pr <N>` | Executa consolidação na capability, arquivamento, emissão de `escape_stage`, prompts e fechamento da Issue. |
+| *(executado por cron/CLI)* | `harness learn synthesize --days 7` | Agrega bugs + sensores e gera propostas de prevenção pela Hierarquia de Prevenção. |
 
 ---
 
-### 4.2. Persistência da Evidência Curada no Corpo da Issue (SSOT)
+## 5. Bug Intake, Logs via WIF, Schema `BUG-XXX.md` e Máquina de Estados
+
+### 5.1. Loop Iterativo de Consulta Direta de Logs via WIF
+
+Na fase de planejamento (`Bug Intake`), o operador ou agente consulta os logs em tempo real (`< 500ms`) usando token OIDC efêmero restrito a `roles/logging.viewer`:
+
+```bash
+# Investigação preliminar nas últimas 2 horas
+harness bug logs --container app-crm --since 2h --severity ERROR
+
+# Refinamento cirúrgico de intervalo específico (start/end)
+harness bug logs --container app-crm --start "2026-10-24T08:10:00Z" --end "2026-10-24T08:25:00Z"
+
+# Investigação transversal por trace_id
+harness bug logs --filter "jsonPayload.trace_id=4bf92f3577b34da6a3ce929d0e0e4736"
+```
+
+Somente o trecho conclusivo selecionado (`--cloud-log`) entra em `changes/active/BUG-XXX.md` e no corpo da Issue. Consultas exploratórias intermediárias são descartadas.
+
+### 5.2. Schema Canônico de `changes/active/BUG-XXX.md`
+
+O arquivo unifica **YAML frontmatter estruturado** (parseado deterministicamente pelo `harness-state` e exibido como *Properties* no Obsidian) com Markdown navegável por `[[wikilinks]]`. O conteúdo sanitizado é espelhado na Issue GitHub associada:
 
 ```markdown
-<!-- flywheel:bug-plan:v1 -->
-## 📋 Sumário Executivo do Defeito
-Falha na propagação do status de cancelamento de eventos entre Calendar e CRM.
+---
+change_id: BUG-105
+change_type: bug
+bug_classification: type_a_violation   # type_a_violation | type_b_spec_gap
+issue_ref: "app-crm#105"
+origin_spoke: app-crm
+primary_capability: scheduling
+affected_capabilities:
+  - capability: "[[scheduling]]"
+    role: upstream-contract
+    requirements: ["[[REQ-SCHED-03]]"]
+execution_waves:
+  - wave: 1
+    capability: scheduling
+    repo: app-crm
+    depends_on: []
+    release_gate: false
+    required_release: null
+    status: PLANNED
+status: PLANNED                        # PLANNED | TRIAGE | READY_FOR_REPRO | REPRODUCING | REPRODUCED | REPRO_FAILED | PENDING_GATE2 | FIXING | WAVE_MERGED | FROZEN | RESOLVED | ARCHIVED
+prompts: []
+escape_stage: test_gap                 # spec_gap | test_gap | sensor_gap | language_pack_gap | role_prompt_gap | infra_env_gap
+ishikawa_axis: "Método"                # Método | Máquina/Ambiente | Mão de Obra/Agente | Material/Dependências | Medição/Testes | Meio Ambiente
+root_cause_category: "null_reference"
+proposed_prevention: "Adicionar teste de borda para referência nula em webhook e avaliar regra AST de checagem defensiva."
+delta:
+  operation: ADD_REGRESSION_SCENARIO   # ADD_REGRESSION_SCENARIO | MODIFY_REQ | ADD_REQ
+  target_req: REQ-SCHED-03
+  contract_changes: []
+test_refs:
+  - "app-crm:tests/unit/test_issue_105_calendar_cancellation_sync.py::test_cancellation_webhook_updates_crm_status_to_cancelled"
+---
 
-## 🔍 Sintomas Observados vs. Comportamento Esperado
-- **Comportamento Observado:** Quando um evento médico é removido no Calendar, o webhook é recebido pelo `calendar-agent`, mas o agendamento permanece `status: CONFIRMED` no CRM.
-- **Comportamento Esperado:** O status do agendamento no CRM deve transitar para `status: CANCELLED` e o horário deve ser liberado para novos agendamentos.
+# BUG-105: Cancelamento no Calendar não propaga status CANCELLED para o CRM
 
-## ☁️ Evidência Selecionada no Cloud Logging
-> **Evidência Curada via Cloud Logging (WIF):** Consulta executada em `2026-10-24T08:15:00Z` a `08:30:00Z`.
+## 1. Sintoma Observado vs. Esperado
+- **Observado:** Ao receber `event_deleted`, o agendamento permanece `CONFIRMED`.
+- **Esperado:** O agendamento deve transitar para `CANCELLED` e liberar o horário (conforme [[REQ-SCHED-03]]).
+
+## 2. Evidência Curada (Logs)
+> Apenas o trecho selecionado via `harness bug logs` (sem ruído exploratório).
+
 ```json
 {
   "timestamp": "2026-10-24T08:22:14Z",
@@ -230,145 +223,200 @@ Falha na propagação do status de cancelamento de eventos entre Calendar e CRM.
 }
 ```
 
-## 🎯 Fronteiras Arquiteturais & Capacidades DDD Afetadas
-- **Spoke Principal:** `calendar-agent`
-- **Spoke Secundário / Cliente:** `app-crm`
-- **Business Capability:** `scheduling` (`capabilities/scheduling/capability.yaml`)
-- **Runtime Contract:** `CalendarService.handle_cancellation_webhook()`
+## 3. Cenário de Regressão (Gherkin / TDD Fail-First)
+- **Cenário: Cancelamento via webhook quando booking existe com referência nula**
+  - **Dado** um agendamento `CONFIRMED` vinculado ao evento `evt_123`
+  - **Quando** o webhook `event_deleted` é processado
+  - **Então** o status no CRM deve transitar para `CANCELLED` sem lançar exceção não tratada.
 
-## 🔬 Passos Determinísticos de Reprodução
-1. Criar um agendamento com status `CONFIRMED` associado ao evento `evt_123`.
-2. Simular o payload de webhook `event_deleted` para `evt_123`.
-3. Consultar o agendamento via `CRMClient.get_booking(booking_id)`.
-4. Asserir que o status é `CANCELLED`.
+- **Marcadores obrigatórios no teste:** `@pytest.mark.spec("REQ-SCHED-03")` e `@pytest.mark.bug("ISSUE-105")`
+- **Docstring obrigatória:** `"""Business Rule: ..."""`
 
-## 🧪 Especificação do Teste TDD (Fail-First Contract)
-- **Arquivo Alvo:** `tests/unit/test_issue_105_calendar_cancellation_sync.py`
-- **Nome da Função de Teste:** `test_cancellation_webhook_updates_crm_status_to_cancelled`
-- **Docstring Mandatória:**
-  ```python
-  """Business Rule: Ao receber evento de cancelamento do Calendar,
+## 4. Análise de Causa Raiz (RCA)
+- **Esporadicidade:** Estrutural / Repetível
+- **Ishikawa (6 eixos):** Método | Máquina/Ambiente | Mão de Obra/Agente | Material/Dependências | Medição/Testes | Meio Ambiente
+- **5 Porquês:**
+  1. ...
+  2. ...
+  3. ...
+  4. ...
+  5. Causa raiz estrutural: ...
 
-  o status do agendamento no CRM deve transitar obrigatoriamente para CANCELLED.
-  """
-  ```
-- **Asserções Esperadas:**
-  - `assert booking.status == "CANCELLED"`
-  - `mock_crm_client.update_status.assert_called_once_with(booking_id, "CANCELLED")`
+## 5. Ação de Melhoria Contínua (Prevenção Estrutural)
+- **`escape_stage`:** `test_gap`
+- **Barreira recomendada:** Adicionar cenário de borda no `REQ-SCHED-03` e monitorar recorrência via `harness learn synthesize`.
+- **Destino esperado:** `harness-state` (sensor/Language Pack/eval), `<project>-spec-hub` (hotspot/invariante) ou flywheel (infra).
 ```
 
----
+### 5.3. Máquina de Estados da Issue e Gatilho Canônico de Disparo
 
-### 4.3. A Máquina de Estados da Issue e o Gatilho Canônico de Disparo
-
-| Estado da Issue | Rótulo / Label GitHub | Significado e Próxima Ação |
+| Estado | Label GitHub | Significado e Próxima Ação |
 |---|---|---|
-| `PLANNED` | `bug:planned` | Issue criada após o modo de planejamento. O plano estruturado está registrado no corpo da Issue, aguardando autorização de disparo. |
-| `TRIAGE` | `bug:triage-needed` | Issue aberta no `spec-hub` com repositório de origem incerto, aguardando investigação iterativa direta de logs via WIF. |
-| `READY_FOR_REPRO` | `bug:ready` | **GATILHO CANÔNICO DE DISPARO.** Acionado quando o engenheiro confirma a prontidão do plano (`Gate 0`) ou conclui a triagem com o log curado. Dispara imediatamente a geração do teste e a esteira. |
-| `REPRODUCING` | `bug:reproducing` | O runner (ou agente local) iniciou a execução: gerou o arquivo de teste e está executando `just test`. |
-| `REPRODUCED` | `bug:reproduced` | **Teste Red Comprovado.** O teste unitário falhou deterministicamente por violação de regra de negócio (`AssertionError`). Esteira avança para RCA. |
-| `REPRO_FAILED` | `bug:repro-failed` | **Falha de Reprodução.** O teste gerado passou inesperadamente (`False Green`) ou quebrou por erro de sintaxe. |
-| `RCA_PENDING_SPEC` | `bug:spec-approval-needed` | Causa raiz diagnosticada requer alteração/criação de spec no `spec-hub`. Esteira pausada aguardando o **Gate 2 Humano**. |
-| `FIXING` | `bug:fixing` | Spec aprovada (ou vigente mantida). Agente implementando a correção até o teste passar (`Green`) e `just verify` retornar 100%. |
-| `RESOLVED` | `bug:resolved` | Pull Request aberto com a correção e aprovado com nota $\ge 90$ pelo Cross-Repo Gate. |
-| `CLOSED` | *(Fechada)* | PR mergeado na branch `main`. A Issue é fechada transacionalmente pelo GitHub e o estado no Redis é arquivado. |
+| `PLANNED` | `bug:planned` | `BUG-XXX.md` e Issue criados após Intake; aguardando gatilho de disparo. |
+| `TRIAGE` | `bug:triage-needed` | Issue de triagem aberta no `<project>-spec-hub` (spoke de origem incerto). |
+| `READY_FOR_REPRO` | `bug:ready` | **Gatilho canônico:** dispara geração do teste pelo `Test Engineer` e execução `Red`. |
+| `REPRODUCING` | `bug:reproducing` | Teste gerado e sendo executado pelo pipeline hermético. |
+| `REPRODUCED` | `bug:reproduced` | Falha `Red` comprovada por violação de negócio; avança para `RCA Investigator`. |
+| `REPRO_FAILED` | `bug:repro-failed` | `False Green` ou erro de sintaxe no teste; pipeline pausa para correção. |
+| `PENDING_GATE2` | `bug:spec-approval-needed` | Bug **Tipo B** (ou Tipo A promovido por alteração de contrato); aguarda Gate 2 Humano. |
+| `FIXING` | `bug:fixing` | `Coder` implementando patch mínimo até `Green` + sensores + `Idiom Reviewer` condicional. |
+| `RESOLVED` | `bug:resolved` | PR aberto e aprovado no Verifier (`Traceability` + `AST ↔ Spec` + Judge por `REQ-ID`). |
+| `ARCHIVED` / `CLOSED` | *(Fechada)* | PR mergeado, delta consolidado na Living Capability Spec, `BUG-XXX.md` arquivado, telemetria de aprendizado emitida e Issue encerrada. |
 
 ---
 
-## 5. Triagem Cross-Repo: Incerteza do Repositório de Origem
+## 6. Triagem Cross-Repo e Ondas Topológicas Multi-Repositório
 
-Quando o desenvolvedor ou operador humano não sabe qual repositório causou a anomalia:
-1. **Registro Âncora no `spec-hub`:** A Issue nasce como Issue de Triagem no `<project>-spec-hub` com `status:bug/triage-needed`.
-2. **Leitura Declarativa:** O `harness` lê o `manifest.yaml` do spec-hub ativo para obter configurações de nuvem e WIF.
-3. **Leitura Direta de Logs via WIF:** Consulta iterativa direta à API do Cloud Logging com autenticação efêmera.
-4. **Resolução Topológica:** Consulta `capabilities/` para mapear o grafo de repositórios envolvidos.
-5. **Decisão de Roteamento:**
-   - **Origem Isolada:** Move a Issue para o spoke identificado (`gh issue transfer`) com o log curado e aciona `status:bug/ready`.
-   - **Defeito Transversal:** Mantém Issue Mestre no Hub e dispara Fan-Out de sub-issues nos spokes afetados.
+### 6.1. Protocolo de Incerteza do Repositório de Origem
 
----
+Quando o defeito é relatado como sintoma de jornada transversal e o spoke responsável não é conhecido:
+1. **Issue Âncora no `<project>-spec-hub`:** aberta com `bug:triage-needed`.
+2. **Configuração Declarativa:** o harness lê `cloud_environments` em `manifest.yaml`.
+3. **Investigação via WIF + `code_owners`:** consulta direta de logs (`< 500ms`) cruzada com `code_owners` das capabilities em `capabilities/`.
+4. **Roteamento:**
+   - **Causa isolada em um spoke:** transfere a Issue (`gh issue transfer`) com o log curado e `REQ-ID` identificado, aplicando `bug:ready`.
+   - **Quebra de contrato transversal:** mantém o `BUG-XXX.md` mestre no hub e dispara fan-out multi-onda nos spokes afetados (`.harness/spec-lock.json` read-only por spoke).
 
-## 6. Ondas Topológicas Multi-Repositório no Ciclo de Bug
+### 6.2. Ondas Topológicas Compostas (Multi-Repositório e Multi-Capability)
 
-Em arquiteturas federadas com dependências upstream (ex: SDKs e bibliotecas):
+Bugs também obedecem ao **DAG composto `(capability, repo)`** calculado por `calculate_composite_waves()` (combinando `manifest.yaml::depends_on` e `depends_on_capabilities` das Living Capability Specs):
+
+1. **Cenário 1 — 1 Capability, N Repositórios (lib upstream + consumidor):** borda vinda de `manifest.yaml`; **`release_gate: true`** obrigatório (exige merge + tag SemVer + `uv lock --upgrade-package` antes da Onda 2).
+2. **Cenário 2 — 2+ Capabilities dependentes no MESMO Repositório:** borda vinda de `depends_on_capabilities`; **`release_gate: false`** (basta a Onda 1 passar nos testes/AST antes da Onda 2 iniciar, sem tag intermediária).
+3. **Cenário 3 — 2+ Capabilities dependentes em Repositórios DIFERENTES:** combina as duas ordenações no DAG composto, aplicando `release_gate: true` apenas nas fronteiras entre repositórios.
 
 ```mermaid
 flowchart TD
-    A["Issue no Consumidor (Wave 2)<br/>ex: repo-app#55"] --> B["harness bug plan<br/>Elicitação & Análise Causal"]
-    B --> C{"Causa Raiz em Dependência Upstream?<br/>(DAG manifest.yaml)"}
-    
-    C -- "Spoke Único" --> D["Branch agent/bug-{id}-{slug}<br/>Fix ➔ PR ➔ Merge ➔ Encerramento"]
-    
-    C -- "Multi-Repo (Upstream + Consumidor)" --> E["Topologia Multi-Onda<br/>Wave 1: repo-sdk (SDK)<br/>Wave 2: repo-app (App)"]
-    
-    subgraph Wave1["Onda 1: SDK / Biblioteca Upstream"]
-        E --> F["harness bug run (Wave 1)<br/>Branch: agent/bug-issue-55-sdk-fix"]
-        F --> G["PR no SDK com prefixo agent/"]
-        G --> H["Merge do PR da Wave 1"]
-        H --> I["Pipeline de release dispara automaticamente<br/>Tag SemVer & Publicação de Pacote"]
-        H --> H_FINISH["harness bug finish (spoke != origin_spoke)<br/>• NÃO fecha a Issue originária<br/>• Comenta progresso e grava UPSTREAM_MERGED"]
+    A["Issue no Consumidor (Wave 2)\nex: app-crm#55"] --> B["Navigator / Triage\n(code_owners + logs WIF)"]
+    B --> C{"calculate_composite_waves()\n(manifest.yaml + depends_on_capabilities)"}
+
+    C -- "Ciclo detectado" --> CYC["FAIL-FAST (Gate 0 / Gate 2)\nBloquear ate quebrar ciclo"]
+    C -- "Spoke e Cap unicos" --> D["Branch agent/bug-issue-55-slug\nFix -> PR -> Merge -> harness bug finish"]
+    C -- "Multi-Onda (Cap/Repo)" --> E["DAG Composto\nWave 1: (cap_upstream, repo-sdk)\nWave 2: (cap_downstream, app-crm)"]
+
+    subgraph Wave1["Onda 1: Upstream (Lib / Cap Base)"]
+        E --> F["harness bug run (Wave 1)\nBranch: agent/bug-issue-55-w1-sdk"]
+        F --> G["PR -> Merge"]
+        G --> H["release_gate: true (se cross-repo)\nTag SemVer & Publicacao"]
+        G --> HF["harness bug finish (onda intermediaria)\nGrava WAVE_MERGED -> FROZEN;\nNAO fecha Issue nem arquiva BUG-XXX.md"]
     end
-    
-    subgraph Wave2["Onda 2: Microsserviço / Consumidor"]
-        I --> J["Gate de Release Satisfeito"]
-        H_FINISH --> J
-        J --> K["sync_consumer_dependency<br/>uv lock --upgrade-package & uv sync"]
-        K --> L["harness bug run (Wave 2)<br/>Branch: agent/bug-issue-55-app-repro"]
-        L --> M["PR no Consumidor com Fixes #55"]
-        M --> N["Merge do PR da Wave 2"]
-        N --> O["Passo 15: Fechamento Transacional Hub<br/>harness bug finish (spoke == origin_spoke)<br/>• Encerra Issue #55 no Consumidor & Telemetria CLOSED"]
+
+    subgraph Wave2["Onda 2: Downstream (Consumidor / Cap Dependente)"]
+        H --> J["Gate de Release Satisfeito"]
+        HF --> J
+        J --> K["sync_consumer_dependency\nuv lock --upgrade-package & uv sync"]
+        K --> L["harness bug run (Wave 2)\nBranch: agent/bug-issue-55-w2-app"]
+        L --> M["PR com Fixes #55 -> Merge"]
+        M --> O["harness bug finish (ultima onda)\nConsolida TODAS as affected_capabilities,\narquiva BUG, emite escape_stage, fecha Issue #55"]
     end
 ```
 
-### Regras Mandatórias de Ondas no Ciclo de Bug:
-1. **Grafo de Dependências Somente-Leitura:** As dependências são resolvidas dinamicamente via `manifest.yaml` sem criar specs extras no `spec-hub`.
-2. **Nomenclatura Canônica de Branches (`agent/bug-issue-{N}-{slug}`):** Toda branch de correção gerada por agente utiliza este prefixo obrigatório.
-3. **Proteção contra Fechamento Prematuro:** Merges upstream intermediários comentam o progresso sem fechar a Issue do consumidor; a Issue originária só é encerrada quando todas as ondas forem integradas.
-4. **Promoção Atômica de Prompts:** Prompts vinculados à correção são promovidos atomicamente no Langfuse para `production` no fechamento do spoke originário.
+**Regras mandatórias de ondas compostas:**
+1. **Detecção de ciclos (Fail-Fast):** ciclos em `capability_dag`, `repo_dag` ou no DAG composto bloqueiam o planejamento antes de criar branches ou PRs.
+2. **Grafo somente-leitura:** dependências de pacote derivadas de `manifest.yaml` e dependências de domínio derivadas de `depends_on_capabilities` no `catalog.yaml`.
+3. **Nomenclatura canônica de branch:** `agent/bug-issue-{N}-w{W}-{slug}`.
+4. **Congelamento intermediário (`WAVE_MERGED` → `FROZEN`):** merges intermediários preservam a onda entregue como `FROZEN` (se a Onda 2 falhar no Gate 4, a Onda 1 não é reexecutada) e **não** fecham a Issue originária nem arquivam `BUG-XXX.md`.
+5. **Consolidação atômica e promoção de prompts:** ocorrem apenas no fechamento da última onda, atualizando todas as `affected_capabilities` de uma só vez.
 
 ---
 
-## 7. Playbook Passo a Passo: Local-First vs. Cloud
+## 7. Playbooks Operacionais e Fechamento Transacional
 
-### 7.1. Fluxo Local-First (Desenvolvedor no Terminal)
+### 7.1. Fluxo Local-First (CLI) e Interativo (Chat/IDE via `harness-mcp`)
 
-#### Passo 1: Investigação e Curadoria de Logs
 ```bash
-# Consulta logs de erro para o container afetado
+# 1. Investigação e curadoria de logs (WIF < 500ms)
 harness bug logs --container app-crm --severity ERROR --since 1h --out /tmp/curated_log.json
-```
 
-#### Passo 2: Elicitação Estruturada do Defeito via Prompt (Gate 0)
-```bash
-harness bug plan "está dando erro na busca de agendamentos no CRM" --cloud-log /tmp/curated_log.json
-```
+# 2. Bug Intake (gera changes/active/BUG-XXX.md ancorado em capability + REQ-ID)
+harness bug plan "erro ao cancelar agendamento no CRM" --cloud-log /tmp/curated_log.json
 
-#### Passo 3: Execução Unificada do Ciclo de Correção (`harness bug run`)
-```bash
+# 3. Execução multi-agente (Test Engineer Red -> RCA -> Coder Green -> Idiom Reviewer -> Verifier)
 harness bug run 105
-```
-- **Fase Red:** Cria teste TDD e valida a falha (`AssertionError`).
-- **Fase Fix:** Agente de IA implementa o patch hermético.
-- **Fase Green:** Revalida teste (`Green`) e executa `just verify`.
 
-#### Passo 4: Envio da Branch e Abertura do Pull Request
-```bash
+# 4. Push e abertura de Pull Request (proibido commit direto na main)
 git push -u origin agent/bug-issue-105-fix
-gh pr create --title "fix(crm): sanitizar parâmetros de busca (fixes #105)" --body "Corrige #105. Testes Green."
-```
+gh pr create --title "fix(crm): propagar cancelamento (fixes #105)" --body "Ref: BUG-105 / REQ-SCHED-03"
 
-#### Passo 5: Fechamento Transacional
-```bash
+# 5. Fechamento transacional (consolida capability + emite escape_stage)
 harness bug finish 105 --pr 42
 ```
 
----
+No **Chat/IDE**, o coordenador executa exatamente a mesma sequência via `harness-mcp` (`bug_triage` → `bug_propose` → subagentes com `get_role_brief` → `verify_code` → `check_drift` → `bug_finish`).
 
 ### 7.2. Fluxo Cloud (Runner Remoto & CI/CD)
 
-1. **Disparo:** Issue aberta ou marcada com a label `bug:ready`.
-2. **Consulta Direta via WIF:** Runner autentica via OIDC (`roles/logging.viewer`) e extrai evidências em tempo real.
-3. **Geração e Reprodução Fail-First:** Runner compila o teste e valida estado `Red`.
-4. **Execução Hermética sob Lock:** Automação executa agente de IA sob lock exclusivo de concorrência.
-5. **Gate e Merge:** Cross-Repo Gate valida diff contra especificações correspondentes (Score $\ge 90$). Com aprovação humana (Gate 3), o PR é mergeado e a Issue encerrada.
+1. Issue marcada com `bug:ready` (ou merge de `changes/active/BUG-XXX.md` em bugs Tipo B).
+2. `Cloud Runner` autentica via WIF (`roles/logging.viewer`) quando necessário e adquire lock de concorrência.
+3. Executa `harness bug run <id> --ci` conduzindo todos os papéis (`Test Engineer` → `RCA Investigator` → `Coder` → `AST Drift Sensor` → `Idiom Reviewer` condicional → `Verifier`).
+4. Abre PR e aguarda Gate 3 humano; após merge, dispara `harness bug finish` no spoke correspondente.
+
+### 7.3. Sequência Atômica de Fechamento (`BUG → Living Capability Spec → Telemetria`)
+
+1. **Validação pré-fechamento:** teste `@pytest.mark.spec` + `@pytest.mark.bug` está `Green`, `drift_sensor.py` sem `CONTRACT_DRIFT` nem `UNOWNED_CODE`, e Verifier aprovou o `REQ-ID`.
+2. **Consolidação atômica nas Living Capability Specs** *(somente na última onda; ondas intermediárias gravam `WAVE_MERGED` → `FROZEN`)*:
+   - **Tipo A:** anexa o cenário de regressão e o `test_ref` em cada `REQ-*.md` de `affected_capabilities`.
+   - **Tipo B:** aplica o delta aprovado (`MODIFY_REQ` / `ADD_REQ` e eventuais `contracts`) em todas as capabilities listadas em `affected_capabilities`.
+3. **Arquivamento:** move `changes/active/BUG-XXX.md` para `changes/archive/BUG-XXX.md` (`status: ARCHIVED`) preservando `escape_stage`, `ishikawa_axis`, `root_cause_category` e `proposed_prevention`.
+4. **Rebuild determinístico:** regenera `catalog.yaml` e `Dashboard.base` (visão tabular para o Obsidian).
+5. **Promoção atômica de prompts:** se `prompts` não estiver vazio, promove todas as versões `draft` para `production` antes de encerrar a Issue.
+6. **Telemetria de aprendizado e encerramento:** emite evento estruturado (`stage: CLOSED`, `capability`, `escape_stage`, `ishikawa_axis`, `root_cause_category`, `proposed_prevention`) para o backend analítico (`<ES_INTERNAL_URL>` / `<ES_EXTERNAL_URL>`) e fecha a Issue originária (respeitando proteção multi-onda).
+
+---
+
+## 8. Melhoria Contínua Através dos Bugs Identificados (Flywheel Learning Loop)
+
+Cada bug corrigido não resolve apenas um incidente isolado: ele **ensina o sistema a impedir toda uma classe de bugs semelhantes**, sem inflar os prompts dos agentes.
+
+```mermaid
+flowchart LR
+    BUG["Bug Arquivado\n(changes/archive/BUG-XXX.md)"] --> ESC["Cadência 1: harness bug finish\n(escape_stage + ishikawa_axis +\nroot_cause_category + proposed_prevention)"]
+    SENS["Violações de Sensores\n(PYF*, complexipy, CONTRACT_DRIFT,\nIdiom Reviewer)"] --> ES["Backend de Telemetria\n(harness-sensor-telemetry)"]
+    ESC --> ES
+    ES --> LRN["Cadência 2: harness_state.learner\n(harness learn synthesize --days 7)\nPrioridades 1 -> 4"]
+    LRN --> WF["Workflow Agendado no Flywheel\n(flywheel-learner.yml — HITL)"]
+    WF --> PR1["PR -> harness-state\n(Sensores AST / Language Packs / Evals)"]
+    WF --> PR2["PR -> <project>-spec-hub\n(capability_hotspot / invariantes)"]
+    WF --> PR3["PR -> Flywheel de Deploy\n(Infra / Runner / CI em infra_env_gap)"]
+    PR1 -.->|"Menos bugs recorrentes"| BUG
+    PR2 -.->|"Capabilities blindadas"| BUG
+    PR3 -.->|"Ambiente estável"| BUG
+```
+
+### 8.1. Taxonomia Obrigatória `escape_stage`
+
+| `escape_stage` | Barreira que Falhou | Evolução Estrutural Alvo |
+|---|---|---|
+| `spec_gap` | Living Capability Spec omissa ou ambígua | Refinamento de `REQ-*.md` (Tipo B) + novo cenário Gherkin. |
+| `test_gap` | Cobertura ausente de borda ou contrato | Teste de regressão `@pytest.mark.spec` + `@pytest.mark.bug`. |
+| `sensor_gap` | Anti-padrão detectável estaticamente não foi pego | Nova regra determinística em `ast_sensor.py` / `drift_sensor.py` / linter. |
+| `language_pack_gap` | Erro idiomático recorrente de linguagem/framework | Novo par *Anti-padrão → Forma idiomática* em `SPEC-PY-*` + sinal em `spec_router.py`. |
+| `role_prompt_gap` | Desvio de comportamento de um papel multi-agente | Ajuste cirúrgico em `runtimes/roles.py` (sem ultrapassar teto de tokens). |
+| `infra_env_gap` | Falha de ambiente, runner, dependência ou CI | Ajuste de deploy/IaC no flywheel (nunca mascarado em `src/`). |
+
+### 8.2. As Duas Cadências e a Hierarquia de Prevenção
+
+- **Cadência 1 — Imediata no fechamento de cada bug (`harness bug finish`):** registra `escape_stage`, `ishikawa_axis`, `root_cause_category` e `proposed_prevention` em `changes/archive/BUG-XXX.md` e envia ao backend de telemetria.
+- **Cadência 2 — Síntese periódica (`harness learn synthesize --days 7`):** o motor `harness_state.learner` agrega dois sinais combinados — **violações recorrentes de sensores** + **padrões recorrentes de RCAs/bugs** — e gera propostas de evolução seguindo estritamente a **Hierarquia de Prevenção** (*Cybernetic Regulation*):
+  1. **Prioridade 1 — Novo Sensor Determinístico** (`ast_sensor.py` / `drift_sensor.py` / linter): **0 tokens** extras no prompt; bloqueio automático em AST/CI.
+  2. **Prioridade 2 — Evolução de `Language Pack`** (`deep_specs/` + `spec_router.py`): conhecimento injetado apenas sob demanda, mantendo `AGENTS.md` enxuto.
+  3. **Prioridade 3 — Sinalização de `capability_hotspot` & Evals:** marca capabilities com reincidência no `Dashboard.base` e adiciona casos em `tests/evals/`.
+  4. **Prioridade 4 — Ajuste Cirúrgico de *Role Brief*** (`runtimes/roles.py`): último recurso, respeitando orçamento de tokens (≤ 1.5k–3.5k) e podando instruções obsoletas.
+- **Fronteira Regras × Deploy e HITL:** o `harness-state` contém toda a lógica de agregação e síntese (`learner.py`); o flywheel de deploy agenda a execução (`flywheel-learner.yml`) e **sempre abre Pull Requests auditáveis** (nunca mergeia regras automaticamente).
+
+---
+
+## 9. Plano de Implementação Técnica no `harness-state`
+
+| Módulo em `src/harness_state/` | Entregável | Critério de Verificação (Testes em `tests/`) |
+|---|---|---|
+| `models.py` | `CapabilityNode` (`depends_on_capabilities`), `RequirementSpec`, `AffectedCapability`, `ExecutionWave`, `ChangeProposal`, `BugClassification` (`type_a_violation` \| `type_b_spec_gap`), `EscapeStage`, `DriftReport`, `TraceabilityReport`. | Validação Pydantic estrita, retrocompatibilidade com `SpecRun` e serialização JSON. |
+| `capabilities.py` | Corrigir `audit_capability` (chaves reais de `context_map`) e `update_spec_status` (`spec_id` vs. `id`); suportar `.md` com frontmatter + `depends_on_capabilities` + `code_owners` + `capability_hotspot`; resolver `file_path/symbol → (capability_id, REQ-ID)`; gerar `catalog.yaml` (com `capability_dag` e `repo_dag`) e `Dashboard.base`. | Testes cobrindo resolução de dono, `capability_dag`, atualização de status, hotspot e extração real de AST. |
+| `orchestrator.py` / `spec/waves.py` | Implementar `calculate_composite_waves()` sobre nós `(capability, repo)`, detecção de ciclos (Fail-Fast), flag `release_gate` automática em fronteiras entre repositórios e transições `WAVE_MERGED` → `FROZEN`. | Testes cobrindo os 3 cenários (1 cap/N repos, 2+ caps/1 repo, 2+ caps/N repos), detecção de ciclos e preservação `FROZEN`. |
+| `contracts.py` & `sensors/drift_sensor.py` | Comparar AST real dos módulos em `code_owners` contra `contracts`; detectar `CONTRACT_DRIFT` e `UNOWNED_CODE`; validar `@pytest.mark.spec("REQ-...")` via coleta do pytest. | Testes cobrindo assinatura alterada, parâmetro removido, símbolo órfão, refatoração interna livre e requisito sem teste. |
+| `bug.py` | Unificar `BugPlan` com `ChangeProposal` (`BUG-XXX.md`); remover dependência frouxa de `linked_spec`; implementar roteamento Tipo A / Tipo B, bloqueio de promoção silenciosa Tipo A → B, persistência de `escape_stage` e consolidação em `harness bug finish`. | Testes cobrindo Tipo A (sem Gate 2, exige cenário), Tipo B (exige Gate 2), bloqueio por alteração de contrato em Tipo A, emissão de `escape_stage` e proteção multi-onda. |
+| `learner.py` | Motor `harness learn synthesize`: agregar violações de sensores + padrões de bugs (`escape_stage`, `ishikawa_axis`, `capability`), detectar `capability_hotspot` e priorizar propostas pela Hierarquia de Prevenção (1 → 4). | Testes cobrindo classificação de prioridade, detecção de hotspot e geração determinística de propostas sem inflar *Role Briefs*. |
+| `runtimes/roles.py` & `runtimes/pydantic_coder.py` | `RoleBriefBuilder` com orçamento enxuto de tokens e isolamento de `rca_guidelines.md` + taxonomia `escape_stage` no `RCA Investigator`; `Language Packs` plugáveis (`spec_router.py` no `Coder` e `Idiom Reviewer` condicional); execução real no `PydanticCoderRunner`. | Testes garantindo que `Coder` não carrega `rca_guidelines.md`, `RCA Investigator` é read-only e `Idiom Reviewer` só dispara com sinais `A`–`E`. |
+| `mcp_server.py` & `cli.py` | Expor Control Plane único via `harness mcp serve` (`cap_tree`, `cap_get`, `bug_triage`, `bug_propose`, `get_role_brief`, `verify_code`, `check_drift`, `bug_finish`) espelhado nos comandos `harness cap`, `harness change`, `harness bug` e `harness learn`. | Testes de contrato garantindo paridade entre chamada CLI e tool MCP. |
+
+**Requisito transversal de qualidade:** todo teste novo deve residir em `tests/`, iniciar sua docstring com `Business Rule:`, declarar `@pytest.mark.spec("REQ-...")` (e `@pytest.mark.bug("ISSUE-...")` quando aplicável) e manter zero valores reais de infraestrutura em arquivos versionados (`tests/unit/test_doc_sanitization.py`).
