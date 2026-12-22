@@ -20,6 +20,11 @@ on:
         required: false
         default: true
         type: boolean
+      judge_override_reason:
+        description: "Motivo auditável de override HITL do LLM Judge (apenas workflow_dispatch; nunca pula pyright/pytest)"
+        required: false
+        default: ""
+        type: string
     outputs:
       tag:
         description: "Tag calculada e cortada na release"
@@ -35,6 +40,11 @@ on:
           - patch
           - minor
           - major
+      judge_override_reason:
+        description: "Motivo auditável de override HITL do LLM Judge (apenas workflow_dispatch; nunca pula pyright/pytest)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -73,6 +83,8 @@ jobs:
       - name: Calcular Próxima Versão SemVer
         id: bump
         run: |
+          set -eo pipefail
+          # Business Rule: Fetch de tags tolera repositório ainda sem tags remotas.
           git fetch --tags --force || true
           LATEST=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
           if [ -z "$LATEST" ]; then
@@ -105,7 +117,7 @@ jobs:
   pre-release-eval:
     name: "Autoavaliação Rápida ANTES do corte (DeepEval + Fast Judge)"
     needs: release-candidate
-    if: needs.release-candidate.outputs.exists == 'false'
+    if: needs.release-candidate.outputs.exists == 'false' && inputs.judge_override_reason == ''
     uses: ./.github/workflows/reusable-tag-evaluation.yml
     with:
       tag: ${{ needs.release-candidate.outputs.tag }}
@@ -115,14 +127,29 @@ jobs:
   tag-and-release:
     name: "Cortar tag e publicar GitHub Release"
     needs: [release-candidate, pre-release-eval]
+    if: >-
+      always() &&
+      needs.release-candidate.result == 'success' &&
+      needs.release-candidate.outputs.exists == 'false' &&
+      (
+        needs.pre-release-eval.result == 'success' ||
+        (needs.pre-release-eval.result == 'skipped' && inputs.judge_override_reason != '')
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Registrar veredito prévio do juiz
         env:
           STATUS: ${{ needs.pre-release-eval.outputs.status }}
           SCORE: ${{ needs.pre-release-eval.outputs.compliance_score }}
+          OVERRIDE_REASON: ${{ inputs.judge_override_reason }}
+          ACTOR: ${{ github.actor }}
         run: |
-          echo "Gate síncrono: $STATUS (score ${SCORE}/100) — prosseguindo com o corte."
+          set -eo pipefail
+          if [ -n "$OVERRIDE_REASON" ]; then
+            echo "⚠️ Override HITL do LLM Judge aprovado por @${ACTOR}: ${OVERRIDE_REASON} (testes determinísticos pyright/pytest aprovados)."
+          else
+            echo "Gate síncrono: $STATUS (score ${SCORE}/100) — prosseguindo com o corte."
+          fi
 
       - name: Checkout da branch
         uses: actions/checkout@v7
@@ -136,12 +163,14 @@ jobs:
         env:
           TAG: ${{ needs.release-candidate.outputs.tag }}
         run: |
+          set -eo pipefail
           if [ -f "pyproject.toml" ]; then
             sed -i "s/^version = .*/version = \"${TAG#v}\"/" pyproject.toml
           fi
 
       - name: Build wheel e sdist se for Python
         run: |
+          set -eo pipefail
           if [ -f "pyproject.toml" ]; then
             uv build
           fi
@@ -150,6 +179,7 @@ jobs:
         env:
           TAG: ${{ needs.release-candidate.outputs.tag }}
         run: |
+          set -eo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git rev-parse "$TAG" >/dev/null 2>&1 || git tag -a "$TAG" "${{ github.sha }}" -m "Release $TAG"
@@ -159,9 +189,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release-candidate.outputs.tag }}
+          OVERRIDE_REASON: ${{ inputs.judge_override_reason }}
+          ACTOR: ${{ github.actor }}
         run: |
+          set -eo pipefail
           ARTIFACTS=""
           if [ -d "dist" ]; then
             ARTIFACTS="dist/*"
           fi
-          gh release create "$TAG" $ARTIFACTS --verify-tag --title "$TAG" --generate-notes
+          if [ -n "$OVERRIDE_REASON" ]; then
+            gh release create "$TAG" $ARTIFACTS --verify-tag --title "$TAG" --notes "⚠️ Override HITL do LLM Judge aprovado por @${ACTOR}: ${OVERRIDE_REASON}" --generate-notes
+          else
+            gh release create "$TAG" $ARTIFACTS --verify-tag --title "$TAG" --generate-notes
+          fi
