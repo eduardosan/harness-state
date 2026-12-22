@@ -1,6 +1,7 @@
 """Módulo de validação de contratos OpenAPI e verificação cruzada multi-repo."""
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -8,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+from harness_state.models import ContractSpec
 
 
 @dataclass
@@ -204,6 +207,210 @@ def cross_validate_spec_contracts(
         errors=all_errors,
         endpoints=sorted(set(all_endpoints)),
         schemas=sorted(set(all_schemas)),
+    )
+
+
+def parse_contract_symbol(symbol: str) -> tuple[str | None, str, str]:
+    """Extrai `(repo, rel_path, qualname)` de um símbolo de contrato.
+
+    Aceita formatos `"<repo>:<rel_path>::<qualname>"` ou `"<rel_path>::<qualname>"`.
+
+    Args:
+        symbol: String de identificação do símbolo no contrato.
+
+    Returns:
+        Tupla `(repo_opcional, caminho_relativo, qualname)`.
+    """
+    cleaned = symbol.strip()
+    if "::" not in cleaned:
+        return None, cleaned, ""
+    target_part, qualname = cleaned.split("::", 1)
+    if ":" in target_part:
+        repo_part, rel_path = target_part.split(":", 1)
+        return repo_part.strip() or None, rel_path.strip(), qualname.strip()
+    return None, target_part.strip(), qualname.strip()
+
+
+def load_ast_module_cached(
+    file_path: Path,
+    ast_cache: dict[Path, ast.Module | None],
+) -> ast.Module | None:
+    """Carrega e faz cache da AST de um arquivo Python."""
+    if file_path in ast_cache:
+        return ast_cache[file_path]
+    if not file_path.is_file():
+        ast_cache[file_path] = None
+        return None
+    try:
+        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+    except (OSError, SyntaxError):
+        ast_cache[file_path] = None
+        return None
+    ast_cache[file_path] = tree
+    return tree
+
+
+def find_ast_symbol(
+    tree: ast.Module,
+    qualname: str,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    """Localiza função, classe ou método (`Class.method`) na AST do módulo."""
+    parts = [p for p in qualname.split(".") if p]
+    if not parts:
+        return None
+    current_body: list[ast.stmt] = tree.body
+    found: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
+    for idx, part in enumerate(parts):
+        match = next(
+            (
+                node
+                for node in current_body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == part
+            ),
+            None,
+        )
+        if match is None:
+            return None
+        found = match
+        if idx < len(parts) - 1:
+            if not isinstance(match, ast.ClassDef):
+                return None
+            current_body = match.body
+    return found
+
+
+def extract_ast_arg_names(args: ast.arguments, drop_self: bool = False) -> list[str]:
+    """Extrai nomes ordenados de parâmetros de uma função/método AST."""
+    names = [arg.arg for arg in args.posonlyargs]
+    names.extend(arg.arg for arg in args.args)
+    if args.vararg is not None:
+        names.append(f"*{args.vararg.arg}")
+    names.extend(arg.arg for arg in args.kwonlyargs)
+    if args.kwarg is not None:
+        names.append(f"**{args.kwarg.arg}")
+    if drop_self and names and names[0] in ("self", "cls"):
+        return names[1:]
+    return names
+
+
+def parse_expected_signature(signature: str) -> tuple[list[str], str | None] | None:
+    """Parseia uma assinatura esperada `"(a: int) -> str"` via AST."""
+    cleaned = signature.strip()
+    if not cleaned:
+        return None
+    if not cleaned.startswith("("):
+        cleaned = f"({cleaned})"
+    try:
+        stub_module = ast.parse(f"def signature_stub{cleaned}:\n    pass\n")
+    except SyntaxError:
+        return None
+    func_node = stub_module.body[0]
+    if not isinstance(func_node, ast.FunctionDef):
+        return None
+    params = extract_ast_arg_names(func_node.args, drop_self=False)
+    ret_ann = ast.unparse(func_node.returns) if func_node.returns is not None else None
+    return params, ret_ann
+
+
+def resolve_callable_for_class(
+    cls_node: ast.ClassDef,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """Encontra o método `__init__` de uma classe AST, se declarado."""
+    for item in cls_node.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
+            return item
+    return None
+
+
+def compare_symbol_signature(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    expected_sig: str,
+    is_method: bool,
+) -> list[str]:
+    """Compara parâmetros e retorno de um símbolo AST contra a assinatura esperada."""
+    parsed_expected = parse_expected_signature(expected_sig)
+    if parsed_expected is None:
+        return []
+    expected_params, expected_return = parsed_expected
+
+    if isinstance(node, ast.ClassDef):
+        target_fn = resolve_callable_for_class(node)
+        if target_fn is None:
+            return [] if not expected_params else [
+                f"classe {node.name} sem __init__ compatível com {expected_sig}"
+            ]
+        actual_params = extract_ast_arg_names(target_fn.args, drop_self=True)
+        actual_return = ast.unparse(target_fn.returns) if target_fn.returns is not None else None
+    else:
+        target_fn = node
+        actual_params = extract_ast_arg_names(target_fn.args, drop_self=is_method)
+        actual_return = ast.unparse(target_fn.returns) if target_fn.returns is not None else None
+
+    mismatches: list[str] = []
+    if actual_params != expected_params:
+        mismatches.append(
+            f"parâmetros divergem (esperado {expected_params}, encontrado {actual_params})"
+        )
+    if expected_return is not None and actual_return != expected_return:
+        mismatches.append(
+            f"retorno diverge (esperado {expected_return!r}, encontrado {actual_return!r})"
+        )
+    return mismatches
+
+
+def validate_single_ast_contract(
+    contract: ContractSpec,
+    repo_dir: Path,
+    ast_cache: dict[Path, ast.Module | None],
+) -> str | None:
+    """Valida um único `ContractSpec` contra a AST real do repositório."""
+    _, rel_path, qualname = parse_contract_symbol(contract.symbol)
+    if not rel_path or not qualname:
+        return f"Símbolo de contrato inválido: {contract.symbol}"
+
+    target_file = repo_dir / rel_path
+    tree = load_ast_module_cached(target_file, ast_cache)
+    if tree is None:
+        return f"Arquivo ausente ou AST inválida para contrato: {contract.symbol}"
+
+    node = find_ast_symbol(tree, qualname)
+    if node is None:
+        return f"Símbolo ausente na AST: {contract.symbol}"
+
+    is_method = "." in qualname
+    mismatches = compare_symbol_signature(node, contract.signature, is_method=is_method)
+    if mismatches:
+        return f"Assinatura divergente em {contract.symbol}: {'; '.join(mismatches)}"
+    return None
+
+
+def verify_contracts_against_ast(
+    contracts: list[ContractSpec],
+    repo_dir: Path,
+) -> ContractValidationResult:
+    """Valida uma lista de contratos públicos contra a AST real do repositório.
+
+    Args:
+        contracts: Lista de `ContractSpec` declarados nas Living Capabilities.
+        repo_dir: Diretório raiz do repositório alvo.
+
+    Returns:
+        `ContractValidationResult` com `valid`, `errors` e `schemas` verificados.
+    """
+    errors: list[str] = []
+    verified: list[str] = []
+    ast_cache: dict[Path, ast.Module | None] = {}
+    for contract in contracts:
+        err = validate_single_ast_contract(contract, repo_dir, ast_cache)
+        if err is not None:
+            errors.append(err)
+        else:
+            verified.append(contract.symbol)
+    return ContractValidationResult(
+        valid=len(errors) == 0,
+        errors=errors,
+        schemas=verified,
     )
 
 

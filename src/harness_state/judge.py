@@ -29,6 +29,7 @@ from deepeval.metrics import GEval
 from deepeval.models.llms import OpenAIModel
 from deepeval.test_case import LLMTestCase, SingleTurnParams
 
+from harness_state.models import RequirementSpec
 from harness_state.spec_router import (
     collect_fluent_python_guidelines,
     extract_added_lines,
@@ -1576,6 +1577,123 @@ def build_non_code_gate_skip(
                 "não-código deve ser auditável fora do diff (releases, deploy, docs)."
             )
         ],
+    )
+
+
+def extract_requirement_target_paths(req: RequirementSpec) -> set[str]:
+    """Extrai caminhos relativos referenciados por um `RequirementSpec`."""
+    paths: set[str] = set()
+    for ref in (*req.contracts, *req.test_refs):
+        cleaned = ref.strip()
+        if "::" in cleaned:
+            cleaned = cleaned.split("::", 1)[0]
+        if ":" in cleaned:
+            cleaned = cleaned.split(":", 1)[1]
+        normalized = cleaned.replace("\\", "/").lstrip("./")
+        if normalized:
+            paths.add(normalized)
+    return paths
+
+
+def filter_diff_for_requirement(req: RequirementSpec, diff_text: str) -> str:
+    """Seleciona blocos de diff pertinentes a um único `REQ-ID`, sem truncamento."""
+    code_diff = filter_diff_excluding_markdown(diff_text)
+    if not code_diff.strip():
+        return ""
+    target_paths = extract_requirement_target_paths(req)
+    if not target_paths:
+        return code_diff
+
+    blocks = split_diff_per_file(code_diff)
+    selected = [
+        block
+        for block in blocks
+        if diff_file_path(block).replace("\\", "/").lstrip("./") in target_paths
+    ]
+    if selected:
+        return "\n".join(selected)
+    return code_diff
+
+
+def build_requirement_judge_input(
+    req: RequirementSpec,
+    req_markdown: str = "",
+) -> str:
+    """Constrói o contexto integral e isolado de um único `REQ-ID` para o Judge."""
+    header = (
+        f"Avalie EXCLUSIVAMENTE a conformidade funcional do requisito {req.req_id} "
+        f"(capability: {req.capability}).\n"
+    )
+    if req_markdown.strip():
+        return f"{header}\n{req_markdown.strip()}"
+    contracts_str = "\n".join(f"- {c}" for c in req.contracts) or "- (nenhum)"
+    return f"{header}\nContratos:\n{contracts_str}"
+
+
+def evaluate_requirement_diff(
+    req: RequirementSpec,
+    diff_text: str,
+    req_markdown: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "",
+    functional_metric: Any | None = None,
+) -> JudgeEvaluation:
+    """Avalia um único `REQ-ID` contra os trechos pertinentes do diff, sem truncamento.
+
+    Args:
+        req: Requisito tipado (`RequirementSpec`) alvo da avaliação.
+        diff_text: Diff unificado completo da execução.
+        req_markdown: Texto integral em Markdown do `REQ-*.md`.
+        base_url: Endpoint opcional do modelo LLM Judge.
+        api_key: Chave opcional da API LLM.
+        model: Modelo opcional do juiz.
+        functional_metric: Métrica pré-instanciada opcional (útil para testes).
+
+    Returns:
+        `JudgeEvaluation` focado exclusivamente em `req.req_id`.
+    """
+    relevant_diff = filter_diff_for_requirement(req, diff_text)
+    if not relevant_diff.strip():
+        return JudgeEvaluation(
+            spec_id=req.req_id,
+            compliance_score=None,
+            status="APPROVED",
+            summary=f"skipped: sem diff de código pertinente ao requisito {req.req_id}.",
+            violations=[],
+            recommendations=[],
+        )
+
+    metric = functional_metric
+    if metric is None:
+        judge_model = build_judge_model(
+            base_url=base_url,
+            api_key=api_key,
+            model_name=model,
+        )
+        metric = build_gate_metric(model=judge_model)
+
+    test_case = LLMTestCase(
+        input=build_requirement_judge_input(req, req_markdown=req_markdown),
+        actual_output=relevant_diff,
+    )
+    metric.measure(test_case)
+    score = normalize_deepeval_score(metric.score)
+    is_ok = bool(metric.is_successful()) and score >= 90
+    reason = str(metric.reason or "Avaliacao de requisito concluida.")
+    violations = [] if is_ok else [f"[{req.req_id}] {reason}"]
+    recommendations = (
+        []
+        if is_ok
+        else [f"Ajustar implementação para atender integralmente {req.req_id}."]
+    )
+    return build_final_judge_evaluation(
+        effective_spec_id=req.req_id,
+        compliance_score=score,
+        is_approved=is_ok,
+        summary=reason,
+        violations=violations,
+        recommendations=recommendations,
     )
 
 

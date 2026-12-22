@@ -22,6 +22,10 @@ from .config_sensor import (
     run_config_sensor,
     scan_file_for_config_violations,
 )
+from .drift_sensor import (
+    check_spec_code_drift,
+    check_traceability,
+)
 from .prompt_sensor import (
     PROMPT_RULES,
     PromptGovernanceSensor,
@@ -53,6 +57,8 @@ __all__ = [
     # Type Baseline
     "TypeBaselineViolation",
     "check_forbidden_files",
+    "check_spec_code_drift",
+    "check_traceability",
     "run_complexity_sensor",
     "run_config_sensor",
     "scan_file_for_config_violations",
