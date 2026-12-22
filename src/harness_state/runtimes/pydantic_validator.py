@@ -259,7 +259,9 @@ def build_single_rule_prompt(
         f"Criteria: {criteria}\n\n"
         f"Input:\n{input_text}\n\n"
         f"Actual Output:\n{actual_output}\n\n"
-        "Evaluate strictly against this single rule and return a RuleVerdict."
+        "Evaluate strictly against this single rule and return a RuleVerdict "
+        "with score as an integer on the 0-100 scale (100 and passed=true when "
+        "no direct violation is found; 0 and passed=false for a direct violation)."
     )
 
 
@@ -288,6 +290,13 @@ def aggregate_forced_choice_votes(
     )
 
 
+def normalize_rule_verdict_score(verdict: RuleVerdict) -> int:
+    """Normaliza score legado 0-10 para 0-100 apenas quando `verdict.passed=True`."""
+    if verdict.passed and 0 < verdict.score <= 10:
+        return verdict.score * 10
+    return min(max(verdict.score, 0), 100)
+
+
 def aggregate_rule_verdicts(
     rule_name: str,
     verdicts: list[RuleVerdict],
@@ -310,9 +319,14 @@ def aggregate_rule_verdicts(
             score=0,
             reason="Nenhum voto recebido para a regra.",
         )
-    passed_count = sum(1 for item in verdicts if item.passed and item.score >= threshold)
+    normalized_scores = [normalize_rule_verdict_score(item) for item in verdicts]
+    passed_count = sum(
+        1
+        for item, score in zip(verdicts, normalized_scores, strict=True)
+        if item.passed and score >= threshold
+    )
     majority_ok = passed_count > len(verdicts) / 2
-    avg_score = round(sum(item.score for item in verdicts) / len(verdicts))
+    avg_score = round(sum(normalized_scores) / len(normalized_scores))
     reasons = "; ".join(item.reason for item in verdicts if item.reason.strip())
     return RuleVerdict(
         rule_name=rule_name,

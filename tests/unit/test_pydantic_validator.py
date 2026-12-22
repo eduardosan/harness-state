@@ -16,6 +16,7 @@ from harness_state.runtimes.pydantic_validator import (
     RuleVerdict,
     SingleChoiceOutput,
     ValidationVerdict,
+    aggregate_rule_verdicts,
     build_pydantic_ai_model,
     resolve_pydantic_validator_settings,
 )
@@ -272,3 +273,35 @@ def test_validator_uses_ollama_provider_and_parses_fenced_prompted_output() -> N
     assert choice.choice == "B"
     assert choice.votes_b == 3
     assert choice.majority_passed is True
+
+
+@pytest.mark.spec("REQ-AR-03")
+def test_aggregate_rule_verdicts_normalizes_legacy_0_to_10_passing_score_only() -> None:
+    """Business Rule: Normaliza score legado 0-10 apenas quando passed=True, sem mascarar falhas."""
+    legacy_pass = aggregate_rule_verdicts(
+        "Gate Rule 1",
+        [RuleVerdict(rule_name="Gate Rule 1", passed=True, score=10, reason="No violation")],
+    )
+    assert legacy_pass.passed is True
+    assert legacy_pass.score == 100
+
+    legacy_fail = aggregate_rule_verdicts(
+        "Gate Rule 1",
+        [RuleVerdict(rule_name="Gate Rule 1", passed=False, score=10, reason="Violation")],
+    )
+    assert legacy_fail.passed is False
+    assert legacy_fail.score == 10
+
+    full_pass = aggregate_rule_verdicts(
+        "Gate Rule 1",
+        [RuleVerdict(rule_name="Gate Rule 1", passed=True, score=100, reason="No violation")],
+    )
+    assert full_pass.passed is True
+    assert full_pass.score == 100
+
+    zero_fail = aggregate_rule_verdicts(
+        "Gate Rule 1",
+        [RuleVerdict(rule_name="Gate Rule 1", passed=False, score=0, reason="Masked error")],
+    )
+    assert zero_fail.passed is False
+    assert zero_fail.score == 0

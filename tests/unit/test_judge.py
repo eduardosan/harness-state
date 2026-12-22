@@ -1505,12 +1505,7 @@ def test_evaluate_spec_diff_with_only_markdown_is_approved_via_skip(
 
 
 def test_geval_rubrics_use_0_to_10_scale_not_1_0() -> None:
-    """Business Rule: rubricas GEval devem usar escala 0-10, nunca instruir '1.0'.
-
-    O GEval do DeepEval solicita ao LLM um inteiro de 0 a 10 e divide por 10
-    internamente. Instruir 'Score 1.0' induz o modelo a emitir 1 ou 0 (0.1/0.0),
-    causando falsos negativos (REJECTED 0/100) mesmo sem nenhuma violação.
-    """
+    """Business Rule: rubricas Pydantic AI devem usar escala inteira 0-100, nunca instruir '1.0'."""
     dummy_model = build_judge_model(
         base_url="http://127.0.0.1:11435/v1",
         api_key="secret",
@@ -1528,7 +1523,7 @@ def test_geval_rubrics_use_0_to_10_scale_not_1_0() -> None:
             [metric.criteria or "", *(metric.evaluation_steps or [])]
         )
         assert "1.0" not in full_prompt_text
-        assert "10" in full_prompt_text
+        assert "100" in full_prompt_text
 
 
 @pytest.mark.spec("REQ-QG-01")
