@@ -1,16 +1,18 @@
-"""Testes do avaliador LLM-as-a-Judge para o Cross-Repo Harness Gate via DeepEval."""
+"""Testes do avaliador LLM-as-a-Judge para o Cross-Repo Harness Gate via Pydantic AI."""
 
+import importlib.util
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from deepeval.test_case import LLMTestCase
 
 from harness_state.judge import (
     JUDGE_DEFAULT_MODEL,
     JUDGE_FALLBACK_MODEL,
+    EvaluationCase,
     JudgeEvaluation,
+    PydanticJudgeModel,
     aggregate_functional_votes,
     build_fluent_python_metric,
     build_gate_metric,
@@ -19,12 +21,18 @@ from harness_state.judge import (
     build_single_rule_metric,
     evaluate_fluent_python_stage,
     evaluate_language_diff,
+    evaluate_requirement_diff,
     evaluate_spec_diff,
     filter_diff_excluding_markdown,
     main,
     measure_metric_with_majority,
     resolve_fallback_judge_model,
     resolve_primary_judge_model,
+)
+from harness_state.runtimes.pydantic_validator import (
+    PydanticValidatorConfig,
+    PydanticValidatorRunner,
+    ValidationVerdict,
 )
 
 
@@ -271,16 +279,16 @@ class FlakyJsonMetric:
 
 
 class CapturingMetric:
-    """Metrica fake que registra o LLMTestCase recebido e sempre aprova."""
+    """Metrica fake que registra o EvaluationCase recebido e sempre aprova."""
 
     def __init__(self, name: str = "Gate Rule Capture") -> None:
         """Inicializa o registro."""
         self.name = name
-        self.cases: list[LLMTestCase] = []
+        self.cases: list[EvaluationCase] = []
         self.score = 0.95
         self.reason = "ok"
 
-    def measure(self, test_case: LLMTestCase) -> None:
+    def measure(self, test_case: EvaluationCase) -> None:
         """Registra o case e devolve voto de aprovacao."""
         self.cases.append(test_case)
         self.score = 0.95
@@ -369,7 +377,7 @@ def test_battery_is_a_cohesive_container_model() -> None:
     assert battery[1] is rules[1]
     assert rules[0] in battery
     assert "anything-else" not in battery
-    battery.measure(LLMTestCase(input="spec", actual_output="diff"))
+    battery.measure(EvaluationCase(input="spec", actual_output="diff"))
     representation = repr(battery)
     assert "FunctionalRuleBattery" in representation
     assert "2" in representation
@@ -434,7 +442,7 @@ def test_vote_retries_only_measurement_json_error() -> None:
     propaga a excecao de forma audivel (proibido mascaramento)."""
     metric = FlakyJsonMetric("Gate Rule 1", failures=1)
     score, ok, _reason = measure_metric_with_majority(
-        metric, LLMTestCase(input="spec", actual_output="diff"), votes=1
+        metric, EvaluationCase(input="spec", actual_output="diff"), votes=1
     )
     assert metric.calls == 2
     assert ok is True
@@ -450,7 +458,7 @@ def test_vote_retries_only_measurement_json_error() -> None:
         ),
     )
     schema_score, schema_ok, _schema_reason = measure_metric_with_majority(
-        schema, LLMTestCase(input="spec", actual_output="diff"), votes=1
+        schema, EvaluationCase(input="spec", actual_output="diff"), votes=1
     )
     assert schema.calls == 2
     assert schema_ok is True
@@ -459,7 +467,7 @@ def test_vote_retries_only_measurement_json_error() -> None:
     broken = FlakyJsonMetric("Gate Rule 1", failures=99)
     try:
         measure_metric_with_majority(
-            broken, LLMTestCase(input="spec", actual_output="diff"), votes=1
+            broken, EvaluationCase(input="spec", actual_output="diff"), votes=1
         )
     except RuntimeError as error:
         assert "invalid JSON" in str(error)
@@ -481,11 +489,11 @@ def test_battery_approves_only_when_every_rule_passes_by_majority() -> None:
         BatteryRuleFake("Gate Rule Contracts", [0.95, 0.95, 0.95], [True] * 3),
     ]
     battery = FunctionalRuleBattery(rules=rules)
-    battery.measure(LLMTestCase(input="spec", actual_output="diff"))
+    battery.measure(EvaluationCase(input="spec", actual_output="diff"))
     # Idempotencia: a maioria interna ja fecha o veredito; as leituras do
     # laco externo do pipeline NAO re-medem (9 calls totais, nao 27).
-    battery.measure(LLMTestCase(input="spec", actual_output="diff"))
-    battery.measure(LLMTestCase(input="spec", actual_output="diff"))
+    battery.measure(EvaluationCase(input="spec", actual_output="diff"))
+    battery.measure(EvaluationCase(input="spec", actual_output="diff"))
     assert rules[0].calls == 3
     assert battery.is_successful() is False
     assert 0.6 < battery.score < 0.7  # 2 de 3 regras aprovadas
@@ -500,7 +508,7 @@ def test_battery_approves_only_when_every_rule_passes_by_majority() -> None:
             BatteryRuleFake("Gate Rule Contracts", [0.95] * 3, [True] * 3),
         ]
     )
-    clean.measure(LLMTestCase(input="spec", actual_output="diff"))
+    clean.measure(EvaluationCase(input="spec", actual_output="diff"))
     assert clean.is_successful() is True
     assert clean.score == 1.0
     assert "violacao" in clean.reason.lower()
@@ -1172,9 +1180,9 @@ def test_is_maintenance_or_refactor_reason_handles_no_violation_test_diff() -> N
 
 def test_build_single_rule_metric_scores_1_when_guideline_not_applicable() -> None:
     """Business Rule: Rubrica de regra unica pontua 1.0 quando nao ha violacao."""
-    from harness_state.judge import OpenAIModel, build_single_rule_metric
+    from harness_state.judge import build_single_rule_metric
 
-    model = OpenAIModel(
+    model = PydanticJudgeModel(
         model="test-judge",
         base_url="http://127.0.0.1:1/v1",
         api_key="test-key",
@@ -1538,7 +1546,7 @@ def test_evaluate_requirement_diff_single_req_no_truncation(
     )
     from harness_state.models import RequirementSpec
 
-    captured_cases: list[LLMTestCase] = []
+    captured_cases: list[EvaluationCase] = []
     fake_metric = MagicMock()
     fake_metric.score = 0.95
     fake_metric.is_successful.return_value = True
@@ -1601,3 +1609,98 @@ def test_evaluate_requirement_diff_single_req_no_truncation(
     assert "drift_sensor.py" in sent_case.actual_output
     assert "contracts.py" not in sent_case.actual_output
     assert FUNC_STAGE_ELIDED_MARKER not in sent_case.actual_output
+
+
+def approved_req_verdict_executor(model_name: str, prompt: str) -> ValidationVerdict:
+    """Stub determinístico que retorna `ValidationVerdict` aprovado."""
+    return ValidationVerdict(
+        approved=True,
+        score=97,
+        summary=f"Aprovado via Pydantic AI ({model_name}).",
+    )
+
+
+def rejected_req_verdict_executor(model_name: str, prompt: str) -> ValidationVerdict:
+    """Stub determinístico que retorna `ValidationVerdict` reprovado."""
+    return ValidationVerdict(
+        approved=False,
+        score=40,
+        summary=f"Regra violada via {model_name}.",
+    )
+
+
+@pytest.mark.spec("REQ-QG-03")
+def test_judge_delegates_requirement_diff_to_pydantic_validator_without_deepeval() -> (
+    None
+):
+    """Business Rule: evaluate_requirement_diff delega ao PydanticValidatorRunner sem DeepEval."""
+    from harness_state.models import RequirementSpec
+
+    assert importlib.util.find_spec("deepeval") is None
+    req = RequirementSpec(
+        req_id="REQ-QG-03",
+        capability="quality-gates",
+        contracts=["harness-state:src/harness_state/judge.py::evaluate_requirement_diff"],
+    )
+    diff_text = (
+        "diff --git a/src/harness_state/judge.py b/src/harness_state/judge.py\n"
+        "--- a/src/harness_state/judge.py\n"
+        "+++ b/src/harness_state/judge.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        "+def evaluate_requirement_diff():\n"
+        "+    return True\n"
+    )
+    cfg = PydanticValidatorConfig(
+        primary_model="judge-primary",
+        fallback_model="judge-fallback",
+        base_url="http://mock/v1",
+        api_key="k",
+    )
+
+    approved_runner = PydanticValidatorRunner(
+        config=cfg,
+        verdict_executor=approved_req_verdict_executor,
+    )
+    ok_eval = evaluate_requirement_diff(
+        req=req,
+        diff_text=diff_text,
+        req_markdown="## Cenário\nSem DeepEval.",
+        validator_runner=approved_runner,
+    )
+    assert ok_eval.status == "APPROVED"
+    assert ok_eval.compliance_score == 97
+    assert ok_eval.violations == []
+
+    rejected_runner = PydanticValidatorRunner(
+        config=cfg,
+        verdict_executor=rejected_req_verdict_executor,
+    )
+    bad_eval = evaluate_requirement_diff(
+        req=req,
+        diff_text=diff_text,
+        validator_runner=rejected_runner,
+    )
+    assert bad_eval.status == "REJECTED"
+    assert bad_eval.compliance_score == 40
+    assert any("REQ-QG-03" in v for v in bad_eval.violations)
+
+
+@pytest.mark.spec("REQ-QG-03")
+def test_harness_state_has_zero_deepeval_imports_and_dependencies() -> None:
+    """Business Rule: harness-state usa pydantic-ai-slim[openai] e não importa nem depende de deepeval."""
+    repo_root = Path(__file__).resolve().parents[2]
+    pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    assert "pydantic-ai-slim[openai]" in pyproject_text
+    assert "deepeval" not in pyproject_text.lower()
+
+    offenders: list[str] = []
+    for folder in ("src/harness_state", "tests"):
+        for py_file in sorted((repo_root / folder).rglob("*.py")):
+            for line_no, line in enumerate(
+                py_file.read_text(encoding="utf-8").splitlines(),
+                start=1,
+            ):
+                stripped = line.strip()
+                if stripped.startswith(("from deepeval", "import deepeval")):
+                    offenders.append(f"{py_file.relative_to(repo_root)}:{line_no}")
+    assert offenders == [], f"Imports de deepeval encontrados: {offenders}"

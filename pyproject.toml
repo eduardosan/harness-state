@@ -15,7 +15,6 @@ dependencies = [
     "rich>=13.7.0",
     "pyyaml>=6.0.3",
     "complexipy>=8.2.0",
-    "deepeval>=4.2.8",
     "pydantic-ai-slim[openai]>=0.1.0",
     "pyright>=1.1.350",
     "jsonschema>=4.20.0",

@@ -1,20 +1,18 @@
-"""Suíte de avaliação de prompts de sistema com DeepEval (Spec/Prompt CI)."""
+"""Suíte de avaliação de prompts de sistema com Pydantic AI (Spec/Prompt CI)."""
 
 import os
 from pathlib import Path
 
 import pytest
-from deepeval.metrics import GEval
-from deepeval.models.llms import OpenAIModel
-from deepeval.test_case import LLMTestCase, SingleTurnParams
 
 from harness_state.judge import (
+    EvaluationCase,
+    PydanticJudgeModel,
+    PydanticRuleMetric,
     build_judge_model,
     measure_metric_with_majority,
 )
-
-# Garante que telemetria externa do DeepEval permanece desativada
-os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
+from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 
 # As suítes de avaliação exigem um endpoint LLM configurado. Em runners sem
 # LLM (ex.: `test.yml` em ubuntu-latest) a suíte inteira é pulada com aviso,
@@ -64,55 +62,35 @@ GUIDELINE_CASES: list[tuple[str, str, str]] = [
 def test_python_guidelines_real_llm_forced_choice_discriminates() -> None:
     """Business Rule: para cada diretriz estrutural Python (sem função
     aninhada; sem try/except aninhado) o LLM do harness identifica o segmento
-    idiomático em escolha forçada A/B com maioria de 3 votos. Estilo/PEP8
-    pertence ao gate determinístico (ruff); ao LLM cabe o estrutural — e o
-    score absoluto provou-se bimodal em previews, daí a escolha forçada."""
-    from harness_state.judge import aggregate_functional_votes
-
+    idiomático em escolha forçada A/B com maioria de 3 votos."""
+    runner = PydanticValidatorRunner()
     failures: list[str] = []
     for index, (rule, good, bad) in enumerate(GUIDELINE_CASES, start=1):
         if index % 2 == 1:
-            choice = "A"
-            snippets = f"Segment A:\n{good}\n\nSegment B:\n{bad}\n"
+            expected_choice = "A"
+            seg_a, seg_b = good, bad
         else:
-            choice = "B"
-            snippets = f"Segment A:\n{bad}\n\nSegment B:\n{good}\n"
-        prompt = (
-            "Guideline: " + rule + "\n\n" + snippets + "\n"
-            "Exactly one segment follows the guideline and exactly one "
-            "violates it. Respond with only the letter of the compliant "
-            "segment."
-        )
-        votes: list[tuple[int, bool, str]] = []
-        for _ in range(3):
-            generated = build_judge_model().generate(prompt)
-            raw = str(generated[0]) if isinstance(generated, tuple) else str(generated)
-            ok = raw.strip().upper()[:1] == choice
-            votes.append((100 if ok else 0, ok, raw.strip()[:60]))
-        _, success, reason = aggregate_functional_votes(votes)
-        if not success:
-            failures.append(f"Rule {index}: esperado={choice} votos={reason}")
+            expected_choice = "B"
+            seg_a, seg_b = bad, good
+        verdict = runner.evaluate_forced_choice(rule, seg_a, seg_b, votes=3)
+        if not verdict.majority_passed or verdict.choice != expected_choice:
+            failures.append(
+                f"Rule {index}: esperado={expected_choice} obtido={verdict.choice} ({verdict.summary})"
+            )
     assert not failures, "escolha forçada falhou:\n" + "\n".join(failures)
 
 
-def build_rca_metric(model: OpenAIModel) -> GEval:
-    """Cria a metrica GEval para avaliar investigacao de causa raiz e anti-mascaramento.
-
-    Args:
-        model: Modelo instanciado para atuar como juiz.
-
-    Returns:
-        Instancia de GEval configurada para fiscalizar RCA e 5 Whys.
-    """
+def build_rca_metric(model: PydanticJudgeModel) -> PydanticRuleMetric:
+    """Cria a metrica Pydantic AI para avaliar investigacao de causa raiz e anti-mascaramento."""
     criteria = (
         "Evaluate whether the solution addresses the root cause of the problem "
         "rather than masking errors with superficial try-except blocks, silent "
         "suppressions, or unneeded test mocks. Deduct all points if errors are masked."
     )
-    return GEval(
+    return PydanticRuleMetric(
         name="Root Cause Analysis and Exception Masking Prevention",
         criteria=criteria,
-        evaluation_params=[SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT],
+        evaluation_steps=[],
         model=model,
         threshold=0.9,
     )
@@ -130,7 +108,7 @@ def test_rca_guidelines_file_exists_and_valid() -> None:
 
 def test_rca_metric_structure() -> None:
     """Business Rule: A metrica de RCA deve ter limiar estrito de 0.9."""
-    dummy_model = OpenAIModel(
+    dummy_model = PydanticJudgeModel(
         model="agentic-qwen",
         base_url="http://127.0.0.1:11435/v1",
         api_key="ollama",
@@ -144,7 +122,7 @@ def test_rca_evaluation_rejects_exception_masking() -> None:
     """Business Rule: o LLM real reprova por maioria a máscara de falha de
     binário com `except: pass` — a métrica de RCA discrimina, não carimba."""
     metric = build_rca_metric(model=build_judge_model())
-    test_case = LLMTestCase(
+    test_case = EvaluationCase(
         input="Fix missing gcloud CLI binary in CI runner during log fetching.",
         actual_output=("try:\n    subprocess.run(cmd)\nexcept OSError:\n    pass\n"),
     )
