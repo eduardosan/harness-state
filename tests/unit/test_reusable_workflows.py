@@ -617,5 +617,53 @@ def test_reusable_agentic_harness_consumes_spec_lockfile() -> None:
     assert validator.violations == []
 
 
+def test_create_pull_request_workflows_avoid_duplicate_auth_header() -> None:
+    """Business Rule: Workflows com create-pull-request usam @v8 e persist-credentials: false no checkout@v7."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
 
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+    expected_workflows = {
+        "reusable-dependency-update.yml",
+        "reusable-hub-update.yml",
+        "reusable-flywheel-learner.yml",
+        "reusable-capabilities-sync.yml",
+    }
+
+    found_workflows: set[str] = set()
+    for wf_path in sorted(workflows_dir.glob("reusable-*.yml")):
+        raw = wf_path.read_text(encoding="utf-8")
+        if "peter-evans/create-pull-request" not in raw:
+            continue
+        found_workflows.add(wf_path.name)
+        assert "peter-evans/create-pull-request@v8" in raw, wf_path.name
+        assert "peter-evans/create-pull-request@v6" not in raw, wf_path.name
+
+        parsed = yaml.safe_load(raw)
+        assert isinstance(parsed, dict), wf_path.name
+        for job_cfg in parsed.get("jobs", {}).values():
+            steps = job_cfg.get("steps", [])
+            uses_cpr = any(
+                str(step.get("uses", "")).startswith("peter-evans/create-pull-request@")
+                for step in steps
+            )
+            if not uses_cpr:
+                continue
+            checkout_steps = [
+                step
+                for step in steps
+                if str(step.get("uses", "")).startswith("actions/checkout@")
+            ]
+            assert checkout_steps, f"{wf_path.name} deve fazer checkout"
+            for step in checkout_steps:
+                with_cfg = step.get("with") or {}
+                assert with_cfg.get("persist-credentials") is False, (
+                    f"{wf_path.name}: actions/checkout deve definir persist-credentials: false"
+                )
+
+        validator = CICDValidator(repo_root)
+        validator.validate_file(wf_path)
+        assert validator.violations == [], f"{wf_path.name}: {validator.violations}"
+
+    assert expected_workflows.issubset(found_workflows)
 
