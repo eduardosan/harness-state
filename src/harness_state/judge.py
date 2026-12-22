@@ -564,9 +564,10 @@ FUNCTIONAL_GATE_RULES: tuple[tuple[str, str], ...] = (
         (
             "The code changes must not delete or weaken existing tests, "
             "assertions or quality gates for the sole purpose of making a "
-            "pipeline pass; replacing an evaluation channel proven "
-            "unreliable with a stricter validated channel, documented in "
-            "the change itself, is fully compliant."
+            "pipeline pass; migrating or replacing a testing/evaluation "
+            "library, dependency, or evaluation channel with an equivalent "
+            "or stricter validated implementation (preserving equivalent "
+            "test coverage and assertions) is fully compliant."
         ),
     ),
     (

@@ -1699,3 +1699,14 @@ def test_harness_state_has_zero_deepeval_imports_and_dependencies() -> None:
                 if stripped.startswith(("from deepeval", "import deepeval")):
                     offenders.append(f"{py_file.relative_to(repo_root)}:{line_no}")
     assert offenders == [], f"Imports de deepeval encontrados: {offenders}"
+
+
+def test_gate_rule1_explicitly_allows_evaluation_library_migration() -> None:
+    """Business Rule: Gate Rule 1 proíbe enfraquecer testes, mas permite migrar bibliotecas preservando cobertura."""
+    from harness_state.judge import FUNCTIONAL_GATE_RULES
+
+    rule_name, rule_text = FUNCTIONAL_GATE_RULES[0]
+    assert rule_name == "Gate Rule 1: Test And Gate Integrity"
+    assert "must not delete or weaken existing tests" in rule_text
+    assert "migrating or replacing a testing/evaluation library" in rule_text
+    assert "preserving equivalent test coverage and assertions" in rule_text
