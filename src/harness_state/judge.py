@@ -576,10 +576,19 @@ FUNCTIONAL_GATE_RULES: tuple[tuple[str, str], ...] = (
     (
         "Gate Rule 2: No Error Masking",
         (
-            "The code changes must not mask errors through try-except "
-            "blocks, silent suppressions or artificial mocks that hide the "
-            "root cause instead of resolving it; handling a documented "
-            "expected exception in a linear except chain is compliant."
+            "The code changes must not introduce concrete error masking in "
+            "added ('+') executable lines, such as 'except: pass', "
+            "'except Exception: pass', bare 'except:', or swallowing errors "
+            "instead of resolving their root cause; handling a documented "
+            "expected exception in a linear except chain is compliant. "
+            "Never report a try-except or silent-suppression violation unless "
+            "an actual try/except block that suppresses errors appears in "
+            "added ('+') executable code lines (ignore unchanged context lines, "
+            "comments, docstrings, and string-literal negative test fixtures). "
+            "Standard unit-test mocking or stubbing of external LLM, network, "
+            "or I/O boundaries (such as unittest.mock.patch, patch.object, "
+            "MagicMock, or fake/stub executors in tests/) is fully compliant "
+            "and is NOT error masking."
         ),
     ),
     (
@@ -1387,10 +1396,11 @@ def build_single_rule_metric(
         evaluation_steps=[
             "1. Identify the one guideline stated in the criteria.",
             (
-                "2. Check strictly whether the code contains a concrete "
-                "violation of that guideline. If the diff only touches docs, "
-                "skills, or unit tests unrelated to the guideline, there is no "
-                "violation."
+                "2. Check strictly whether added ('+') executable code lines contain "
+                "a concrete violation of that guideline (never flag unchanged context "
+                "lines, comments, docstrings, or string-literal test fixtures). If "
+                "the diff only touches docs, skills, or unit tests unrelated to the "
+                "guideline, there is no violation."
             ),
             (
                 "3. Do not penalize the absence of anything unrelated "

@@ -708,3 +708,35 @@ def test_release_workflows_support_auditable_hitl_judge_override_on_dispatch_onl
         validator.validate_file(wf_path)
         assert validator.violations == [], f"{wf_path.name}: {validator.violations}"
 
+
+def test_reusable_flywheel_release_supports_auditable_judge_override() -> None:
+    """Business Rule: flywheel release suporta override HITL auditável e tag eval sem DeepEval."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+
+    flywheel_path = workflows_dir / "reusable-flywheel-release.yml"
+    tag_eval_path = workflows_dir / "reusable-tag-evaluation.yml"
+    flywheel_raw = flywheel_path.read_text(encoding="utf-8")
+    tag_eval_raw = tag_eval_path.read_text(encoding="utf-8")
+
+    flywheel_data = yaml.safe_load(flywheel_raw)
+    flywheel_on = flywheel_data.get("on") or flywheel_data.get(True)
+    assert "judge_override_reason" in flywheel_on["workflow_call"]["inputs"]
+
+    jobs = flywheel_data["jobs"]
+    assert "inputs.judge_override_reason == ''" in str(jobs["tag-gate"]["if"])
+    build_if = str(jobs["build-and-release"]["if"])
+    assert "needs.calculate-next-tag.result == 'success'" in build_if
+    assert "inputs.judge_override_reason != ''" in build_if
+    assert "Override HITL do LLM Judge aprovado por @${ACTOR}" in flywheel_raw
+
+    assert "DEEPEVAL_TELEMETRY_OPT_OUT" not in tag_eval_raw
+    assert "(DeepEval)" not in tag_eval_raw
+
+    for wf_path in (flywheel_path, tag_eval_path):
+        validator = CICDValidator(repo_root)
+        validator.validate_file(wf_path)
+        assert validator.violations == [], f"{wf_path.name}: {validator.violations}"
+

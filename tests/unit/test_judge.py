@@ -1712,3 +1712,17 @@ def test_gate_rule1_explicitly_allows_evaluation_library_migration() -> None:
     assert "|| true" in rule_text
     assert "Replacing or migrating a testing/evaluation library" in rule_text
     assert "never speculate" in rule_text
+
+
+def test_gate_rule2_allows_unit_test_mocks_and_requires_concrete_added_try_except() -> (
+    None
+):
+    """Business Rule: Gate Rule 2 permite mocks em testes unitários e exige '+' concreto."""
+    from harness_state.judge import FUNCTIONAL_GATE_RULES
+
+    rule_name, rule_text = FUNCTIONAL_GATE_RULES[1]
+    assert rule_name == "Gate Rule 2: No Error Masking"
+    assert "added ('+') executable" in rule_text
+    assert "patch.object" in rule_text
+    assert "NOT error masking" in rule_text
+    assert "Never report a try-except" in rule_text
