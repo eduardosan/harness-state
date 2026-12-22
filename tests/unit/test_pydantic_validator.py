@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from harness_state.models import ChangeProposal, RequirementSpec, SubTask
@@ -16,6 +16,7 @@ from harness_state.runtimes.pydantic_validator import (
     RuleVerdict,
     SingleChoiceOutput,
     ValidationVerdict,
+    build_pydantic_ai_model,
     resolve_pydantic_validator_settings,
 )
 from harness_state.runtimes.roles import AgentRole, RolePermission
@@ -25,8 +26,8 @@ def respond_with_verdict(
     messages: list[ModelMessage],
     info: AgentInfo,
 ) -> ModelResponse:
-    """Resposta determinística para `FunctionModel` simulando saída estruturada."""
-    tool_name = info.output_tools[0].name if info.output_tools else "final_result"
+    """Resposta determinística em `TextPart` garantindo `PromptedOutput` sem tools."""
+    assert info.output_tools == [], "PromptedOutput não deve enviar tool final_result"
     prompt_text = str(messages[0]) if messages else ""
     if "Segment A:" in prompt_text:
         payload = {"choice": "A", "reason": "Segment A segue a regra."}
@@ -39,9 +40,17 @@ def respond_with_verdict(
             "recommendations": [],
             "rule_verdicts": [],
         }
-    return ModelResponse(
-        parts=[ToolCallPart(tool_name=tool_name, args=json.dumps(payload))]
-    )
+    return ModelResponse(parts=[TextPart(json.dumps(payload))])
+
+
+def respond_with_fenced_verdict(
+    messages: list[ModelMessage],
+    info: AgentInfo,
+) -> ModelResponse:
+    """Simula modelo local/Ollama devolvendo JSON em bloco Markdown fenced."""
+    assert info.output_tools == [], "PromptedOutput não deve enviar tool final_result"
+    payload = {"choice": "B", "reason": "Segment B segue a diretriz."}
+    return ModelResponse(parts=[TextPart(f"```json\n{json.dumps(payload)}\n```")])
 
 
 def sample_verdict_executor(model_name: str, prompt: str) -> ValidationVerdict:
@@ -231,4 +240,35 @@ def test_validator_runner_executes_real_pydantic_ai_agent_with_function_model() 
     )
     assert choice.choice == "A"
     assert choice.votes_a == 3
+    assert choice.majority_passed is True
+
+
+@pytest.mark.spec("REQ-AR-03")
+def test_validator_uses_ollama_provider_and_parses_fenced_prompted_output() -> None:
+    """Business Rule: Endpoint Ollama usa OllamaProvider e PromptedOutput aceita JSON fenced sem tool_call."""
+    ollama_model = build_pydantic_ai_model(
+        model_name="agentic-qwen",
+        base_url="http://127.0.0.1:11435/v1",
+        api_key="ollama",
+    )
+    assert type(ollama_model.provider).__name__ == "OllamaProvider"
+
+    openai_model = build_pydantic_ai_model(
+        model_name="gpt-4o-mini",
+        base_url="https://api.openai.com/v1",
+        api_key="sk-real-key",
+    )
+    assert type(openai_model.provider).__name__ == "OpenAIProvider"
+
+    runner = PydanticValidatorRunner(
+        model_override=FunctionModel(function=respond_with_fenced_verdict)
+    )
+    choice = runner.evaluate_forced_choice(
+        rule="Evite default mutável.",
+        segment_a="def f(x=[]): return x",
+        segment_b="def f(x=None): return [] if x is None else x",
+        votes=3,
+    )
+    assert choice.choice == "B"
+    assert choice.votes_b == 3
     assert choice.majority_passed is True

@@ -14,9 +14,14 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent
+from pydantic_ai import Agent, PromptedOutput
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
+
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 from harness_state.models import ChangeProposal, RequirementSpec
 from harness_state.runtimes.roles import (
@@ -152,12 +157,22 @@ def resolve_pydantic_validator_settings(
     )
 
 
+def is_ollama_endpoint(base_url: str, api_key: str) -> bool:
+    """Identifica se o endpoint LLM configurado corresponde a um servidor Ollama."""
+    normalized_url = base_url.lower()
+    return (
+        api_key.strip().lower() == "ollama"
+        or ":1143" in normalized_url
+        or "ollama" in normalized_url
+    )
+
+
 def build_pydantic_ai_model(
     model_name: str,
     base_url: str,
     api_key: str,
 ) -> OpenAIChatModel:
-    """Instancia `OpenAIChatModel` apontado para endpoint OpenAI-compatible ou Ollama.
+    """Instancia `OpenAIChatModel` com `OllamaProvider` ou `OpenAIProvider`.
 
     Args:
         model_name: Nome do modelo LLM configurado.
@@ -167,7 +182,11 @@ def build_pydantic_ai_model(
     Returns:
         Instância de `OpenAIChatModel` pronta para uso no `Agent`.
     """
-    provider = OpenAIProvider(base_url=base_url, api_key=api_key)
+    provider: OllamaProvider | OpenAIProvider = (
+        OllamaProvider(base_url=base_url, api_key=api_key)
+        if is_ollama_endpoint(base_url, api_key)
+        else OpenAIProvider(base_url=base_url, api_key=api_key)
+    )
     return OpenAIChatModel(model_name, provider=provider)
 
 
@@ -177,7 +196,11 @@ def run_typed_agent[ModelT: BaseModel](
     system_prompt: str,
     user_prompt: str,
 ) -> ModelT:
-    """Executa um `Agent` Pydantic AI síncrono exigindo saída tipada.
+    """Executa um `Agent` Pydantic AI síncrono usando `PromptedOutput`.
+
+    Usa `PromptedOutput(output_type)` para não enviar definições sintéticas de
+    ferramenta (`final_result`) a modelos locais/Ollama, evitando o embrulho
+    `{"name": "final_result", "arguments": ...}` em `TextPart`.
 
     Args:
         model: Modelo Pydantic AI (`OpenAIChatModel`, `FunctionModel`, etc.).
@@ -190,8 +213,10 @@ def run_typed_agent[ModelT: BaseModel](
     """
     agent = Agent(
         model=model,  # type: ignore[arg-type]
-        output_type=output_type,
+        output_type=PromptedOutput(output_type),
         system_prompt=system_prompt,
+        retries=3,
+        model_settings=ModelSettings(temperature=0.0),
     )
     result = agent.run_sync(user_prompt)
     return result.output
