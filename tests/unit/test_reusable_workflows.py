@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -203,7 +204,11 @@ def test_reusable_capabilities_sync_uses_harness_state_directly_without_flywheel
     assert "workflow_call" in content
     assert "harness_state.capabilities audit --spec-hub-dir ." in content
     assert "harness_state.capabilities sync --spec-hub-dir ." in content
-    assert "add-paths: capabilities/" in content
+    assert "harness cap build-catalog --spec-hub-dir . --with-dashboard" in content
+    assert "add-paths:" in content
+    assert "capabilities/" in content
+    assert "catalog.yaml" in content
+    assert "Dashboard.base" in content
     assert ".flywheel_src" not in content
     assert "flywheel.capabilities" not in content
     validator = CICDValidator(repo_root)
@@ -509,6 +514,71 @@ def test_release_workflow_dispatches_core_released_to_configured_spec_hubs() -> 
 
     validator = CICDValidator(repo_root)
     validator.validate_file(wf_path)
+    assert validator.violations == []
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_reusable_spec_dispatch_supports_change_proposals_and_spec_lockfile() -> None:
+    """Business Rule: dispatch deve observar changes/active/** e emitir .harness/spec-lock.json com SHA do Spec Hub."""
+    from harness_state.installer import get_catalog_root
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dispatch_path = repo_root / ".github" / "workflows" / "reusable-spec-dispatch.yml"
+    caller_path = get_catalog_root() / "pipeline" / "hub" / "spec-dispatch.yml"
+
+    dispatch_raw = dispatch_path.read_text(encoding="utf-8")
+    caller_raw = caller_path.read_text(encoding="utf-8")
+
+    assert "changes/active/**" in caller_raw
+    assert "changes/active/" in dispatch_raw
+    assert "generate_spec_lockfile" in dispatch_raw
+    assert "write_spec_lockfile" in dispatch_raw
+    assert ".harness/spec-lock.json" in dispatch_raw
+    assert "SPEC_HUB_SHA" in dispatch_raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(dispatch_path)
+    assert validator.violations == []
+
+
+@pytest.mark.spec("REQ-QG-01")
+def test_reusable_cross_repo_gate_runs_deterministic_quality_gates_before_judge() -> None:
+    """Business Rule: reusable-cross-repo-gate.yml deve rodar traceability, AST contracts e drift antes do LLM Judge."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    gate_path = repo_root / ".github" / "workflows" / "reusable-cross-repo-gate.yml"
+    raw = gate_path.read_text(encoding="utf-8")
+
+    idx_trace = raw.index("check-traceability")
+    idx_contracts = raw.index("verify-contracts")
+    idx_drift = raw.index("check-drift")
+    idx_judge = raw.index("harness_state.judge")
+    assert idx_trace < idx_judge
+    assert idx_contracts < idx_judge
+    assert idx_drift < idx_judge
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(gate_path)
+    assert validator.violations == []
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_reusable_capabilities_sync_builds_catalog_and_obsidian_base() -> None:
+    """Business Rule: reusable-capabilities-sync.yml deve gerar catalog.yaml e Dashboard.base e incluí-los no PR automático."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    sync_path = repo_root / ".github" / "workflows" / "reusable-capabilities-sync.yml"
+    raw = sync_path.read_text(encoding="utf-8")
+
+    assert "harness cap build-catalog --spec-hub-dir . --with-dashboard" in raw
+    assert "catalog.yaml" in raw
+    assert "Dashboard.base" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(sync_path)
     assert validator.violations == []
 
 

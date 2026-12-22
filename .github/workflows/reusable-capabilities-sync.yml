@@ -53,13 +53,14 @@ jobs:
           PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}"
           uv run --no-project --with "$PKG_SPEC" python -m harness_state.capabilities audit --spec-hub-dir .
           uv run --no-project --with "$PKG_SPEC" python -m harness_state.capabilities sync --spec-hub-dir .
+          uv run --no-project --with "$PKG_SPEC" harness cap build-catalog --spec-hub-dir . --with-dashboard
 
       - name: Verificar se há alterações nos contratos
         id: git-check
         run: |
           set -eo pipefail
           git status --porcelain
-          if [ -n "$(git status --porcelain capabilities/)" ]; then
+          if [ -n "$(git status --porcelain capabilities/ catalog.yaml Dashboard.base)" ]; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -80,7 +81,10 @@ jobs:
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
-          add-paths: capabilities/
+          add-paths: |
+            capabilities/
+            catalog.yaml
+            Dashboard.base
           commit-message: "chore(capabilities): automated sync of runtime contracts"
           branch: ${{ inputs.capabilities_branch }}
           title: "chore(capabilities): sincronização automática de contratos de runtime"
