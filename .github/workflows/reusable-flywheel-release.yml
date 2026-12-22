@@ -29,6 +29,11 @@ on:
         required: false
         default: ""
         type: string
+      judge_override_reason:
+        description: "Motivo auditável de override HITL do LLM Judge (apenas workflow_dispatch; vazio mantém o Judge obrigatório)"
+        required: false
+        default: ""
+        type: string
     secrets:
       OLLAMA_API_KEY:
         description: "Chave opcional para servidor Ollama/LLM"
@@ -106,6 +111,7 @@ jobs:
   tag-gate:
     name: "Harness Tag Gate"
     needs: calculate-next-tag
+    if: inputs.judge_override_reason == ''
     uses: ./.github/workflows/reusable-tag-evaluation.yml
     with:
       tag: ${{ needs.calculate-next-tag.outputs.tag }}
@@ -119,8 +125,23 @@ jobs:
   build-and-release:
     name: "Build, Tag e Release (SHA pós-squash da main)"
     needs: [calculate-next-tag, tag-gate]
+    if: >-
+      always() &&
+      needs.calculate-next-tag.result == 'success' &&
+      (needs.tag-gate.result == 'success' ||
+       (needs.tag-gate.result == 'skipped' && inputs.judge_override_reason != ''))
     runs-on: ubuntu-latest
     steps:
+      - name: Registrar auditoria de override HITL do Judge (quando aplicável)
+        if: inputs.judge_override_reason != ''
+        env:
+          OVERRIDE_REASON: ${{ inputs.judge_override_reason }}
+          ACTOR: ${{ github.actor }}
+          NEXT_TAG: ${{ needs.calculate-next-tag.outputs.tag }}
+        run: |
+          set -eo pipefail
+          echo "::warning::Override HITL do LLM Judge aprovado por @${ACTOR} para ${NEXT_TAG}: ${OVERRIDE_REASON}"
+
       - name: Checkout do SHA do push
         uses: actions/checkout@v7
         with:
@@ -170,12 +191,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEXT_TAG: ${{ needs.calculate-next-tag.outputs.tag }}
+          OVERRIDE_REASON: ${{ inputs.judge_override_reason }}
+          ACTOR: ${{ github.actor }}
         run: |
           set -eo pipefail
-          gh release create "${NEXT_TAG}" dist/* \
-            --verify-tag \
-            --title "${NEXT_TAG}" \
-            --generate-notes
+          if [ -n "${OVERRIDE_REASON}" ]; then
+            gh release create "${NEXT_TAG}" dist/* \
+              --verify-tag \
+              --title "${NEXT_TAG}" \
+              --notes "Override HITL do LLM Judge aprovado por @${ACTOR}: ${OVERRIDE_REASON}" \
+              --generate-notes
+          else
+            gh release create "${NEXT_TAG}" dist/* \
+              --verify-tag \
+              --title "${NEXT_TAG}" \
+              --generate-notes
+          fi
 
   notify-slackbot:
     name: "Disparar deploy no Slack Bot (flywheel-released)"

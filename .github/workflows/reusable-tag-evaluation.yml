@@ -85,7 +85,7 @@ env:
 
 jobs:
   guidelines-eval:
-    name: "Autoavaliação Paralela de Diretrizes (DeepEval)"
+    name: "Autoavaliação Paralela de Diretrizes (Pydantic AI)"
     if: inputs.target_repo == ''
     uses: ./.github/workflows/reusable-spec-ci.yml
     secrets:
@@ -169,8 +169,6 @@ jobs:
           OPENAI_BASE_URL: ${{ vars.LLM_INTERNAL_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
           LLM_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
-          DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
-          DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE: "600"
         run: |
           set -eo pipefail
           FAST_FLAG=""
