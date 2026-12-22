@@ -19,6 +19,7 @@ from harness_state.runtimes.coder_prompts import (
     CODER_SYSTEM_INSTRUCTION,
     RCA_SUBAGENT_INSTRUCTION,
 )
+from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 from harness_state.runtimes.roles import (
     ROLE_PERMISSIONS,
     AgentRole,
@@ -130,6 +131,7 @@ class PydanticCoderRunner:
         agent_executor: Callable[..., Any] | None = None,
         role_executor: Callable[[AgentRole, str, Path], Any] | None = None,
         brief_builder: RoleBriefBuilder | None = None,
+        validator_runner: PydanticValidatorRunner | None = None,
     ) -> None:
         """Inicializa o runner com configuração opcional e executores plugáveis.
 
@@ -138,11 +140,13 @@ class PydanticCoderRunner:
             agent_executor: Injetor legado opcional para mocks em testes.
             role_executor: Executor opcional chamado por papel (`role, brief, spoke_dir`).
             brief_builder: Construtor de briefs isolados por papel.
+            validator_runner: Agente Pydantic AI unificado para `AgentRole.VERIFIER`.
         """
         self.config = config or resolve_pydantic_coder_settings()
         self.agent_executor = agent_executor
         self.role_executor = role_executor
         self.brief_builder = brief_builder or RoleBriefBuilder()
+        self.validator_runner = validator_runner
 
     def _invoke_role(
         self,
@@ -157,6 +161,12 @@ class PydanticCoderRunner:
         permission = ROLE_PERMISSIONS[role]
         if self.role_executor is not None:
             output = str(self.role_executor(role, brief, spoke_dir))
+        elif role == AgentRole.VERIFIER and self.validator_runner is not None:
+            verdict = self.validator_runner.verify_change(
+                change, brief, spoke_dir, diff=diff
+            )
+            status = "APPROVED" if verdict.approved else "REJECTED"
+            output = f"[VERIFIER:{status} {verdict.score}/100] {verdict.summary}"
         elif not self.is_pydantic_ai_available():
             output = (
                 f"[PydanticCoderRunner] Papel {role.value} simulado "
