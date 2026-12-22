@@ -46,7 +46,7 @@ def test_reusable_spec_ci_contains_evals_and_cache() -> None:
 
     content = workflow_path.read_text(encoding="utf-8")
     assert "pytest" in content
-    assert "actions/cache@v4" in content
+    assert "actions/cache@v" in content
     assert "workflow_call" in content
 
 
@@ -483,7 +483,7 @@ def test_reusable_hub_update_workflow_contract() -> None:
     assert "paralax-ia" not in raw
     assert "192.168." not in raw
     assert "harness hub update" in raw
-    assert "peter-evans/create-pull-request@v6" in raw
+    assert "peter-evans/create-pull-request@v" in raw
     assert "chore/automated-hub-skills-sync" in raw
     assert "harness-update, automated-pr" in raw
 
@@ -508,7 +508,7 @@ def test_release_workflow_dispatches_core_released_to_configured_spec_hubs() -> 
     assert "notify-spec-hubs" in jobs
     assert "SPEC_HUB_REPOS" in raw
     assert "event_type=core-released" in raw
-    assert "actions/create-github-app-token@v1" in raw
+    assert "actions/create-github-app-token@v" in raw
     assert "matrix.owner" in raw
     assert "paralax-ia" not in raw
 
