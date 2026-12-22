@@ -1670,6 +1670,131 @@ def cap_change_cmd(
         console.print(f"  Requisitos relacionados: {', '.join(req_matches)}")
 
 
+@cap_group.command(name="check-traceability")
+@click.option(
+    "--req",
+    "req_ids",
+    multiple=True,
+    help="REQ-ID exigido (pode repetir). Se omitido, lista todos os encontrados.",
+)
+@click.option(
+    "--repo-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Diretório raiz do repositório alvo",
+)
+def cap_check_traceability_cmd(
+    req_ids: tuple[str, ...],
+    repo_dir: Path,
+) -> None:
+    """Valida cobertura `@pytest.mark.spec` para os REQ-IDs informados."""
+    from harness_state.sensors.drift_sensor import check_traceability
+
+    report = check_traceability(list(req_ids), repo_dir)
+    for req_id, refs in sorted(report.covered_reqs.items()):
+        console.print(f"[bold green]✓[/bold green] {req_id} ({len(refs)} tests)")
+    for missing in report.missing_reqs:
+        console.print(f"[bold red]✗[/bold red] {missing} sem teste @pytest.mark.spec")
+    if not report.passed:
+        raise click.ClickException(
+            f"Traceability Gate reprovado: {', '.join(report.missing_reqs)}"
+        )
+
+
+@cap_group.command(name="verify-contracts")
+@click.option(
+    "--repo-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Diretório raiz do repositório alvo",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+def cap_verify_contracts_cmd(
+    repo_dir: Path,
+    spec_hub_dir: Path | None,
+) -> None:
+    """Valida contratos públicos das Living Capabilities contra a AST real."""
+    from harness_state.capabilities import load_all_capability_nodes
+    from harness_state.contracts import verify_contracts_against_ast
+    from harness_state.sensors.drift_sensor import (
+        contract_relevant_for_repo,
+        has_matching_repo_owner,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
+    strict_match = has_matching_repo_owner(capabilities, repo_dir)
+    contracts = [
+        contract
+        for cap in capabilities
+        for contract in cap.contracts
+        if contract_relevant_for_repo(contract, repo_dir, strict_match)
+    ]
+    result = verify_contracts_against_ast(contracts, repo_dir)
+    if not result.valid:
+        for error in result.errors:
+            console.print(f"[bold red]✗[/bold red] {error}")
+        raise click.ClickException(
+            f"Contract-to-AST Gate reprovado ({len(result.errors)} divergência(s))."
+        )
+    console.print(
+        f"[bold green]✓[/bold green] {len(result.schemas)} contrato(s) validado(s) via AST."
+    )
+
+
+@cap_group.command(name="check-drift")
+@click.option(
+    "--repo-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Diretório raiz do repositório alvo",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--change",
+    "change_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Change Proposal ativo autorizando evolução de contratos",
+)
+def cap_check_drift_cmd(
+    repo_dir: Path,
+    spec_hub_dir: Path | None,
+    change_path: Path | None,
+) -> None:
+    """Detecta drift de contratos (`CONTRACT_DRIFT`) e código sem dono (`UNOWNED_CODE`)."""
+    from harness_state.capabilities import load_all_capability_nodes
+    from harness_state.sensors.drift_sensor import check_spec_code_drift
+    from harness_state.spec.lifecycle import load_change_proposal
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
+    active_change = (
+        load_change_proposal(change_path) if change_path is not None else None
+    )
+    report = check_spec_code_drift(repo_dir, capabilities, active_change=active_change)
+    if not report.has_drift:
+        console.print("[bold green]✓[/bold green] Nenhum drift detectado.")
+        return
+    for item in (*report.contract_drifts, *report.unowned_symbols):
+        console.print(f"[bold red]✗[/bold red] {item}")
+    total = len(report.contract_drifts) + len(report.unowned_symbols)
+    raise click.ClickException(f"AST Drift Sensor detectou {total} violação(ões).")
+
+
 @main.command(name="map-all")
 @click.option(
     "--spec-hub-dir",

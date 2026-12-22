@@ -1521,3 +1521,83 @@ def test_geval_rubrics_use_0_to_10_scale_not_1_0() -> None:
         )
         assert "1.0" not in full_prompt_text
         assert "10" in full_prompt_text
+
+
+@pytest.mark.spec("REQ-QG-01")
+@patch("harness_state.judge.build_judge_model")
+@patch("harness_state.judge.build_gate_metric")
+def test_evaluate_requirement_diff_single_req_no_truncation(
+    mock_build_metric: MagicMock,
+    mock_build_model: MagicMock,
+) -> None:
+    """Business Rule: evaluate_requirement_diff deve enviar 1 REQ-ID integral e apenas seu diff sem truncamento."""
+    from harness_state.judge import (
+        FUNC_STAGE_ELIDED_MARKER,
+        MAX_FUNC_STAGE_SPEC_CHARS,
+        evaluate_requirement_diff,
+    )
+    from harness_state.models import RequirementSpec
+
+    captured_cases: list[LLMTestCase] = []
+    fake_metric = MagicMock()
+    fake_metric.score = 0.95
+    fake_metric.is_successful.return_value = True
+    fake_metric.reason = "Requisito atendido integralmente."
+    fake_metric.measure.side_effect = captured_cases.append
+    mock_build_metric.return_value = fake_metric
+    mock_build_model.return_value = MagicMock()
+
+    req = RequirementSpec(
+        req_id="REQ-QG-01",
+        capability="quality-gates",
+        phase=2,
+        status="active",
+        contracts=[
+            "harness-state:src/harness_state/sensors/drift_sensor.py::check_traceability"
+        ],
+        test_refs=[
+            "harness-state:tests/unit/test_drift_sensor.py::test_traceability_passes_with_pytest_mark_spec"
+        ],
+    )
+    long_tail = "DETAIL_END_MARKER_REQ_QG_01"
+    req_markdown = (
+        "# REQ-QG-01: Traceability Gate\n"
+        + ("Linha detalhada de critério executável.\n" * 160)
+        + long_tail
+    )
+    assert len(req_markdown) > MAX_FUNC_STAGE_SPEC_CHARS
+
+    diff_text = (
+        "diff --git a/src/harness_state/sensors/drift_sensor.py b/src/harness_state/sensors/drift_sensor.py\n"
+        "--- a/src/harness_state/sensors/drift_sensor.py\n"
+        "+++ b/src/harness_state/sensors/drift_sensor.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        "+def check_traceability(req_ids, repo_dir):\n"
+        "+    return True\n"
+        "diff --git a/src/harness_state/contracts.py b/src/harness_state/contracts.py\n"
+        "--- a/src/harness_state/contracts.py\n"
+        "+++ b/src/harness_state/contracts.py\n"
+        "@@ -1,2 +1,3 @@\n"
+        "+# REQ-QG-02 unrelated change\n"
+    )
+
+    evaluation = evaluate_requirement_diff(
+        req=req,
+        diff_text=diff_text,
+        req_markdown=req_markdown,
+    )
+
+    assert evaluation.spec_id == "REQ-QG-01"
+    assert evaluation.status == "APPROVED"
+    assert evaluation.compliance_score == 95
+    assert len(captured_cases) == 1
+
+    sent_case = captured_cases[0]
+    assert sent_case.input is not None
+    assert sent_case.actual_output is not None
+    assert long_tail in sent_case.input
+    assert FUNC_STAGE_ELIDED_MARKER not in sent_case.input
+    assert "REQ-QG-02" not in sent_case.input
+    assert "drift_sensor.py" in sent_case.actual_output
+    assert "contracts.py" not in sent_case.actual_output
+    assert FUNC_STAGE_ELIDED_MARKER not in sent_case.actual_output

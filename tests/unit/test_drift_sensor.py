@@ -1,0 +1,358 @@
+"""Testes unitários para Traceability Gate, Contract-to-AST Gate e Drift Sensor (REQ-QG-01, REQ-QG-02)."""
+
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from harness_state.cli import main
+from harness_state.contracts import verify_contracts_against_ast
+from harness_state.models import (
+    AffectedCapability,
+    CapabilityNode,
+    ChangeProposal,
+    CodeOwnerRef,
+    ContractSpec,
+)
+from harness_state.sensors.drift_sensor import (
+    check_spec_code_drift,
+    check_traceability,
+)
+
+
+def write_sample_repo(repo_dir: Path, source_code: str, module_rel: str = "src/pkg/service.py") -> None:
+    """Cria estrutura mínima de repositório Python para testes do drift sensor."""
+    module_file = repo_dir / module_rel
+    module_file.parent.mkdir(parents=True, exist_ok=True)
+    module_file.write_text(source_code, encoding="utf-8")
+
+
+@pytest.mark.spec("REQ-QG-01")
+def test_traceability_blocks_req_without_spec_marker(tmp_path: Path) -> None:
+    """Business Rule: check_traceability deve reprovar quando um REQ-ID não possui teste marcado com @pytest.mark.spec."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_sample.py").write_text(
+        "def test_unmarked() -> None:\n    assert 1 + 1 == 2\n",
+        encoding="utf-8",
+    )
+
+    report = check_traceability(["REQ-LC-02"], tmp_path)
+
+    assert report.passed is False
+    assert report.missing_reqs == ["REQ-LC-02"]
+    assert report.covered_reqs == {}
+
+
+@pytest.mark.spec("REQ-QG-01")
+def test_traceability_passes_with_pytest_mark_spec(tmp_path: Path) -> None:
+    """Business Rule: check_traceability deve aprovar e vincular test_ref quando encontra @pytest.mark.spec."""
+    tests_dir = tmp_path / "tests" / "unit"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_feature.py").write_text(
+        "import pytest\n\n"
+        '@pytest.mark.spec("REQ-LC-02")\n'
+        "def test_composite_wave_rule() -> None:\n"
+        '    """Business Rule: valida regra."""\n'
+        "    assert True is not False\n\n"
+        "class TestGrouped:\n"
+        '    @pytest.mark.spec("REQ-CR-01", "REQ-CR-02")\n'
+        "    def test_grouped_rule(self) -> None:\n"
+        "        assert 2 == 2\n",
+        encoding="utf-8",
+    )
+
+    report = check_traceability(["REQ-LC-02", "REQ-CR-02"], tmp_path)
+
+    assert report.passed is True
+    assert report.missing_reqs == []
+    assert report.covered_reqs["REQ-LC-02"] == [
+        "tests/unit/test_feature.py::test_composite_wave_rule"
+    ]
+    assert report.covered_reqs["REQ-CR-02"] == [
+        "tests/unit/test_feature.py::TestGrouped.test_grouped_rule"
+    ]
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_contract_drift_on_signature_change_without_proposal(tmp_path: Path) -> None:
+    """Business Rule: Alteração de assinatura pública sem Change Proposal deve reportar CONTRACT_DRIFT."""
+    write_sample_repo(
+        tmp_path,
+        "def compute_total(amount: int, tax: int) -> int:\n"
+        "    return amount + tax\n",
+    )
+    cap = CapabilityNode(
+        capability_id="billing",
+        code_owners=[
+            CodeOwnerRef(
+                repo=tmp_path.name,
+                path="src/pkg/service.py",
+                symbols=["compute_total"],
+            )
+        ],
+        contracts=[
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/service.py::compute_total",
+                signature="(amount: int) -> int",
+            )
+        ],
+    )
+
+    report = check_spec_code_drift(tmp_path, [cap], active_change=None)
+
+    assert report.has_drift is True
+    assert len(report.contract_drifts) == 1
+    assert "CONTRACT_DRIFT" in report.contract_drifts[0]
+    assert "harness sync code-to-spec" in report.contract_drifts[0]
+    assert report.unowned_symbols == []
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_unowned_public_symbol_reported(tmp_path: Path) -> None:
+    """Business Rule: Símbolo público fora de qualquer code_owners deve ser reportado como UNOWNED_CODE."""
+    write_sample_repo(
+        tmp_path,
+        "def known_fn(value: str) -> str:\n"
+        "    return value\n\n"
+        "class OrphanService:\n"
+        "    pass\n",
+    )
+    cap = CapabilityNode(
+        capability_id="core",
+        code_owners=[
+            CodeOwnerRef(
+                repo=tmp_path.name,
+                path="src/pkg/service.py",
+                symbols=["known_fn"],
+            )
+        ],
+        contracts=[
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/service.py::known_fn",
+                signature="(value: str) -> str",
+            )
+        ],
+    )
+
+    report = check_spec_code_drift(tmp_path, [cap], active_change=None)
+
+    assert report.has_drift is True
+    assert report.contract_drifts == []
+    assert len(report.unowned_symbols) == 1
+    assert "UNOWNED_CODE" in report.unowned_symbols[0]
+    assert "OrphanService" in report.unowned_symbols[0]
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_internal_refactor_passes_without_drift(tmp_path: Path) -> None:
+    """Business Rule: Refatoração interna preservando assinatura pública e ownership não deve gerar drift."""
+    write_sample_repo(
+        tmp_path,
+        "def _normalize(value: str) -> str:\n"
+        "    return value.strip().lower()\n\n"
+        "def known_fn(value: str) -> str:\n"
+        "    return _normalize(value)\n",
+    )
+    cap = CapabilityNode(
+        capability_id="core",
+        code_owners=[
+            CodeOwnerRef(
+                repo=tmp_path.name,
+                path="src/pkg/service.py",
+                symbols=["known_fn"],
+            )
+        ],
+        contracts=[
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/service.py::known_fn",
+                signature="(value: str) -> str",
+            )
+        ],
+    )
+
+    report = check_spec_code_drift(tmp_path, [cap], active_change=None)
+
+    assert report.has_drift is False
+    assert report.contract_drifts == []
+    assert report.unowned_symbols == []
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_verify_contracts_against_ast_validates_methods_and_functions(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: verify_contracts_against_ast deve inspecionar AST real de funções, métodos e retornos."""
+    write_sample_repo(
+        tmp_path,
+        "class Engine:\n"
+        "    def __init__(self, name: str) -> None:\n"
+        "        self.name = name\n\n"
+        "    def run(self, count: int) -> bool:\n"
+        "        return count > 0\n\n"
+        "def helper_api(items: list[str]) -> int:\n"
+        "    return len(items)\n",
+    )
+
+    ok_result = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::Engine",
+                signature="(name: str) -> None",
+            ),
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::Engine.run",
+                signature="(count: int) -> bool",
+            ),
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::helper_api",
+                signature="(items: list[str]) -> int",
+            ),
+        ],
+        tmp_path,
+    )
+    assert ok_result.valid is True
+    assert ok_result.errors == []
+    assert len(ok_result.schemas) == 3
+
+    bad_result = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::Engine.run",
+                signature="(count: int, mode: str) -> str",
+            ),
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::MissingSymbol",
+                signature="() -> None",
+            ),
+        ],
+        tmp_path,
+    )
+    assert bad_result.valid is False
+    assert len(bad_result.errors) >= 2
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_active_change_proposal_allows_governed_contract_evolution(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Change Proposal ativo cobrindo a capability dispensa alerta de CONTRACT_DRIFT."""
+    write_sample_repo(
+        tmp_path,
+        "def compute_total(amount: int, tax: int) -> int:\n"
+        "    return amount + tax\n",
+    )
+    cap = CapabilityNode(
+        capability_id="billing",
+        code_owners=[
+            CodeOwnerRef(
+                repo=tmp_path.name,
+                path="src/pkg/service.py",
+                symbols=["compute_total"],
+            )
+        ],
+        contracts=[
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/service.py::compute_total",
+                signature="(amount: int) -> int",
+            )
+        ],
+    )
+    active_change = ChangeProposal(
+        change_id="CHG-010",
+        status="APPROVED",
+        primary_capability="billing",
+        affected_capabilities=[
+            AffectedCapability(
+                capability="billing",
+                role="upstream-contract",
+                requirements=["REQ-B-01"],
+            )
+        ],
+    )
+
+    report = check_spec_code_drift(tmp_path, [cap], active_change=active_change)
+
+    assert report.has_drift is False
+    assert report.contract_drifts == []
+
+
+@pytest.mark.spec("REQ-QG-01")
+def test_cli_cap_quality_gate_commands(tmp_path: Path) -> None:
+    """Business Rule: CLI deve expor check-traceability, verify-contracts e check-drift sob `harness cap`."""
+    repo_dir = tmp_path / "sample-repo"
+    hub_dir = tmp_path / "spec-hub"
+    write_sample_repo(
+        repo_dir,
+        "def greet(name: str) -> str:\n    return f'hi {name}'\n",
+    )
+    tests_dir = repo_dir / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_greet.py").write_text(
+        "import pytest\n\n"
+        '@pytest.mark.spec("REQ-GR-01")\n'
+        "def test_greet_ok() -> None:\n"
+        '    """Business Rule: greet ok."""\n'
+        "    assert len('hi') == 2\n",
+        encoding="utf-8",
+    )
+    cap_dir = hub_dir / "capabilities" / "greeting"
+    cap_dir.mkdir(parents=True)
+    (hub_dir / "manifest.yaml").write_text(
+        yaml.safe_dump({"version": "1.0", "project": "demo", "repositories": []}),
+        encoding="utf-8",
+    )
+    (cap_dir / "greeting.md").write_text(
+        "---\n"
+        "type: capability\n"
+        "capability_id: greeting\n"
+        "status: active\n"
+        "phase: 1\n"
+        "code_owners:\n"
+        "  - repo: sample-repo\n"
+        "    path: src/pkg/service.py\n"
+        "    symbols:\n"
+        "      - greet\n"
+        "contracts:\n"
+        '  - symbol: "sample-repo:src/pkg/service.py::greet"\n'
+        '    signature: "(name: str) -> str"\n'
+        "requirements:\n"
+        '  - "[[REQ-GR-01]]"\n'
+        "---\n# Greeting\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    res_trace = runner.invoke(
+        main,
+        ["cap", "check-traceability", "--req", "REQ-GR-01", "--repo-dir", str(repo_dir)],
+    )
+    assert res_trace.exit_code == 0, res_trace.output
+    assert "REQ-GR-01" in res_trace.output
+
+    res_ast = runner.invoke(
+        main,
+        [
+            "cap",
+            "verify-contracts",
+            "--repo-dir",
+            str(repo_dir),
+            "--spec-hub-dir",
+            str(hub_dir),
+        ],
+    )
+    assert res_ast.exit_code == 0, res_ast.output
+
+    res_drift = runner.invoke(
+        main,
+        [
+            "cap",
+            "check-drift",
+            "--repo-dir",
+            str(repo_dir),
+            "--spec-hub-dir",
+            str(hub_dir),
+        ],
+    )
+    assert res_drift.exit_code == 0, res_drift.output
