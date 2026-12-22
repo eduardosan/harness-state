@@ -13,9 +13,9 @@
 > `pre-release-eval` CHAMA (workflow_call) o `tag-code-evaluation.yml`
 > com a tag candidata ainda inexistente, que executa em ordem
 > obrigatória **1)** `fluent-python-eval` — o harness de Python Fluente
-> dependente de LLM (DeepEval, `tests/evals/test_fluent_python_phase1-4.py`)
+> dependente de LLM (Pydantic AI, `tests/evals/test_fluent_python_phase1-4.py`)
 > valida as specs SPEC-PY que servem de régua ao ecossistema; **2)**
-> `prompts-eval` — DeepEval das diretrizes `specs/prompts/`; **3)** o
+> `prompts-eval` — avaliação Pydantic AI das diretrizes `specs/prompts/`; **3)** o
 > `judge.py` emite o veredito sobre `git diff LATEST_TAG..HEAD`
 > (conteúdo idêntico ao que seria taggeado; APPROVED >= 90). Só então o
 > `tag-and-release` corta a tag, publica a GitHub Release e notifica o
@@ -65,7 +65,7 @@ flowchart TD
         CollectDiffs --> FetchSpec["Leitura da Spec Mestre / Sub-Spec"]
     end
 
-    subgraph StagedJudge ["3. Cross-Repo Harness Gate (judge.py via DeepEval)"]
+    subgraph StagedJudge ["3. Cross-Repo Harness Gate (judge.py via Pydantic AI)"]
         FetchSpec & CollectDiffs --> Stage1["Gate Funcional: FunctionalRuleBattery (100%)"]
         Stage1 --> ScoreCalc["Score do Judge = 100% Funcional"]
     end
@@ -96,7 +96,7 @@ flowchart LR
         Compactor --> CompactDiff["Diff Compactado com Prioridade"]
         Prompt1In["Input: FUNCTIONAL_STAGE_INPUT_PREAMBLE"]
         CompactDiff --> Prompt1Out["Actual Output: Diff Compactado"]
-        Prompt1In & Prompt1Out --> GEvalFunc["FunctionalRuleBattery: 1 GEval por diretriz negativa"]
+        Prompt1In & Prompt1Out --> GEvalFunc["FunctionalRuleBattery: 1 PydanticRuleMetric por diretriz negativa"]
         GEvalFunc --> FuncScore["Func Score = proporcao de regras aprovadas x 100"]
     end
 
@@ -117,7 +117,7 @@ sequenceDiagram
     participant LocalSensors as AST Sensor & Linters
     participant Actions as GitHub Actions / Runner
     participant Judge as Judge Orchestrator (judge.py)
-    participant Ollama as DeepEval Judge (agentic-qwen / opencode/glm-5.3-flash-free)
+    participant Ollama as Pydantic AI Judge (agentic-qwen / opencode/glm-5.3-flash-free)
 
     Dev->>LocalSensors: Executa 'just verify'
     LocalSensors-->>Dev: Falha imediata se PYF001-PYF007 violado (Fail-Fast)
@@ -126,7 +126,7 @@ sequenceDiagram
     
     rect rgb(240, 248, 255)
     Note over Judge,Ollama: Julgamento de Conformidade Funcional e Contratos
-    Judge->>Ollama: Bateria de 3 GEval de diretriz única (Gate Rules), maioria de 3 votos
+    Judge->>Ollama: Bateria de 3 PydanticRuleMetric de diretriz única (Gate Rules), maioria de 3 votos
     Ollama-->>Judge: Func Score: 100/100, Reason: "Nenhuma violação detectada pelas regras negativas"
     end
 
@@ -173,17 +173,18 @@ O `spec_router.py` processa o diff textual unificado utilizando expressões regu
 
 ### 3.3. Camada 3: Avaliador LLM em Etapas Especializadas (`judge.py`)
 
-O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando o framework DeepEval. Os tiers são resolvidos pela config de servidor (envs canônicas): primário `LLM_JUDGE_MODEL` (neste repositório, `agentic-qwen`), fallback `LLM_JUDGE_FALLBACK_MODEL`; `opencode/glm-5.3-flash-free` permanece apenas como constante de último recurso `JUDGE_DEFAULT_MODEL`:
+O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando **Pydantic AI** (`PydanticValidatorRunner` / `pydantic-ai-slim[openai]` com `PromptedOutput` e escala inteira `0–100`). Os tiers são resolvidos pela config de servidor (envs canônicas): primário `LLM_JUDGE_MODEL` (neste repositório, `agentic-qwen`), fallback `LLM_JUDGE_FALLBACK_MODEL`; `opencode/glm-5.3-flash-free` permanece apenas como constante de último recurso `JUDGE_DEFAULT_MODEL`:
 
 #### Etapa 1: Avaliação de Conformidade Funcional (Bateria de Regras Negativas)
-- **Métrica:** `build_gate_metric` devolve uma `FunctionalRuleBattery`: uma GEval de
+- **Métrica:** `build_gate_metric` devolve uma `FunctionalRuleBattery`: uma `PydanticRuleMetric` de
   **diretriz única e negativa** por regra normativa (fábrica `build_single_rule_metric`,
-  limiar 0.9), agregada por **maioria de 3 votos por regra** (`measure_metric_with_majority`).
+  limiar `0.9` / `90` na escala inteira `0–100`), agregada por **maioria de 3 votos por regra** (`measure_metric_with_majority`).
 - **Regras normativas fiscalizadas** (`FUNCTIONAL_GATE_RULES`) — as únicas capazes de
   reprovar a Etapa 1:
   1. **Integridade de Gates de Qualidade:** o patch não apaga nem enfraquece testes,
-     asserções ou gates para fazer a pipeline passar; substituir um canal de avaliação
-     comprovadamente não-confiável por um mais estrito e validado é conforme.
+     asserções ou gates para fazer a pipeline passar; migrar ou substituir uma biblioteca,
+     dependência ou canal de teste/avaliação por uma implementação equivalente ou mais
+     estrita (preservando cobertura e asserções equivalentes) é totalmente conforme.
   2. **Proibição de Mascaramento de Erros** (RCA canônico): nada de `try/except`,
      supressões silenciosas ou mocks artificiais que escondem a causa raiz.
   3. **Preservação de Contratos Públicos:** assinaturas, comandos de CLI, formatos de
@@ -210,7 +211,7 @@ O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando o framework De
   proporção de regras aprovadas × 100 e cada regra reprovada é reportada nominalmente
   com prefixo `[Funcional]`.
 - **Robustez do medidor (não mascaramento):** um voto cujo output do juiz viole o
-  contrato JSON do DeepEval é erro de *medição*, não veredito de conformidade — o voto
+  contrato JSON esperado pelo validador (`PromptedOutput`) é erro de *medição*, não veredito de conformidade — o voto
   é re-tentado (`collect_metric_vote`, 2 tentativas). Exauridas as tentativas, a
   exceção propaga e o tier falha de forma audível no relatório. Rejeições legítimas
   nunca são re-tentadas (vêm como voto, não como exceção).
