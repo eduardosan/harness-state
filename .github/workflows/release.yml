@@ -55,6 +55,7 @@ jobs:
           TAG: ${{ needs.release.outputs.tag }}
           SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           gh api "repos/eduardosan/agentic-flywheel/dispatches" \
             -X POST \
             -f event_type=core-released \
@@ -81,7 +82,74 @@ jobs:
           TAG: ${{ needs.release.outputs.tag }}
           SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           gh api "repos/eduardosan/harness-slack-bot/dispatches" \
+            -X POST \
+            -f event_type=core-released \
+            -f "client_payload[version]=${TAG#v}" \
+            -f "client_payload[conclusion]=success" \
+            -f "client_payload[eval_sha]=${SHA}"
+
+  resolve-spec-hubs:
+    name: "Resolver Spec Hubs configurados (vars.SPEC_HUB_REPOS)"
+    needs: release
+    runs-on: ubuntu-latest
+    outputs:
+      has_hubs: ${{ steps.parse.outputs.has_hubs }}
+      matrix: ${{ steps.parse.outputs.matrix }}
+    steps:
+      - name: Montar matriz de Spec Hubs para dispatch
+        id: parse
+        env:
+          SPEC_HUB_REPOS: ${{ vars.SPEC_HUB_REPOS || '' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          raw = os.environ.get("SPEC_HUB_REPOS", "").strip()
+          repos = [item.strip() for item in re.split(r"[\s,]+", raw) if item.strip()]
+          entries = []
+          for slug in repos:
+              if "/" not in slug or slug.count("/") != 1:
+                  raise SystemExit(f"Slug inválido em SPEC_HUB_REPOS: {slug}")
+              owner, _ = slug.split("/", 1)
+              entries.append({"repo": slug, "owner": owner})
+
+          output_path = os.environ["GITHUB_OUTPUT"]
+          with open(output_path, "a", encoding="utf-8") as fh:
+              fh.write(f"has_hubs={'true' if entries else 'false'}\n")
+              fh.write(f"matrix={json.dumps({'include': entries})}\n")
+          PY
+
+  notify-spec-hubs:
+    name: "Notificar Spec Hubs configurados (core-released)"
+    needs: [release, resolve-spec-hubs]
+    if: needs.resolve-spec-hubs.outputs.has_hubs == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.resolve-spec-hubs.outputs.matrix) }}
+    steps:
+      - name: Gerar token de instalação da GitHub App por owner do Spec Hub
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+
+      - name: repository_dispatch core-released ao Spec Hub
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET_REPO: ${{ matrix.repo }}
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${TARGET_REPO}/dispatches" \
             -X POST \
             -f event_type=core-released \
             -f "client_payload[version]=${TAG#v}" \

@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout do commit avaliado
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.client_payload.eval_sha || inputs.sha }}
           fetch-depth: 0
@@ -51,7 +51,7 @@ jobs:
           fi
 
       - name: Instalar uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v7
 
       - name: Calcular próxima tag SemVer (Conventional Commits)
         id: semver

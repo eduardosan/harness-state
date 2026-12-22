@@ -44,6 +44,18 @@ def get_templates_root() -> Path:
     return Path(__file__).resolve().parents[2] / "templates" / "harness"
 
 
+def is_spec_hub_root(project_root: Path) -> bool:
+    """Identifica se o diretório raiz corresponde a um Spec Hub federado.
+
+    Args:
+        project_root: Caminho para a raiz do repositório local.
+
+    Returns:
+        True quando existir `manifest.yaml` na raiz do diretório.
+    """
+    return (project_root / "manifest.yaml").is_file()
+
+
 def detect_project_language(project_root: Path) -> str:
     """Detecta a linguagem principal do módulo local a partir de arquivos de manifesto.
 
@@ -51,7 +63,7 @@ def detect_project_language(project_root: Path) -> str:
         project_root: Caminho para a raiz do pacote local.
 
     Returns:
-        Identificador da linguagem ('python', 'go', 'typescript' ou 'cicd').
+        Identificador da linguagem ('python', 'go', 'typescript', 'cicd' ou 'hub').
     """
     if (project_root / "pyproject.toml").is_file() or (
         project_root / "setup.py"
@@ -63,6 +75,8 @@ def detect_project_language(project_root: Path) -> str:
         project_root / "tsconfig.json"
     ).is_file():
         return "typescript"
+    if is_spec_hub_root(project_root):
+        return "hub"
     if (project_root / ".github" / "workflows").is_dir() or (
         project_root / "cloudbuild"
     ).is_dir():
@@ -310,6 +324,14 @@ def install_module_harness(
     installed_skills.extend(
         copy_skill_group(lang_skills_dir, target_skills_dir, resolved_root)
     )
+    if (
+        is_spec_hub_root(resolved_root)
+        and resolved_lang != "hub"
+    ) or resolved_lang == "yaml":
+        hub_skills_dir = catalog_root / "skills" / "hub"
+        installed_skills.extend(
+            copy_skill_group(hub_skills_dir, target_skills_dir, resolved_root)
+        )
     install_agent_guidelines(resolved_root)
 
     if with_superpowers:

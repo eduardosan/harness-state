@@ -12,9 +12,14 @@ from rich.table import Table
 
 from harness_state.client import StateStore, StateStoreProtocol
 from harness_state.models import SpecRun, SubTask, TaskState
+from harness_state.orchestrator import parse_spec_with_waves
 from harness_state.spec.discovery import SpecDiscoveryEngine
 from harness_state.spec.evolution import SpecEvolutionEngine
-from harness_state.spec.lifecycle import approve_spec, resolve_spec_file_path
+from harness_state.spec.lifecycle import (
+    approve_spec,
+    extract_yaml_frontmatter,
+    resolve_spec_file_path,
+)
 from harness_state.spec_parser import parse_spec_tasks
 
 console = Console()
@@ -1077,15 +1082,23 @@ def flywheel_group() -> None:
     default=None,
     help="Arquivo de configuração customizado",
 )
-def flywheel_init(path: Path, version: str | None, config: Path | None) -> None:
+@click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+def flywheel_init(
+    path: Path, version: str | None, config: Path | None, harness_ref: str
+) -> None:
     """Inicializa um novo Flywheel Execution Engine em <path>.
 
     Cria estrutura de pastas, pyproject.toml com dependências,
-    workflows CI e config.yaml inicial.
+    workflows CI thin callers e config.yaml inicial.
     """
     from .flywheel import init_flywheel
 
-    init_flywheel(path, version=version, config_file=config)
+    init_flywheel(path, version=version, config_file=config, harness_ref=harness_ref)
 
 
 @flywheel_group.command(name="update")
@@ -1096,13 +1109,38 @@ def flywheel_init(path: Path, version: str | None, config: Path | None) -> None:
     help="Versão fixa do harness-state/agentic-flywheel (ex: 0.4.1)",
 )
 @click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+@click.option(
     "--dry-run", is_flag=True, help="Apenas mostra o que seria alterado sem aplicar"
 )
-def flywheel_update(path: Path, version: str | None, dry_run: bool) -> None:
-    """Atualiza um Flywheel existente: bump de versões, regenera workflows, valida imports."""
+@click.option(
+    "--sync/--no-sync",
+    "sync_deps",
+    default=True,
+    show_default=True,
+    help="Executa `uv sync` após regenerar workflows (use --no-sync para atualizar apenas CI/CD)",
+)
+def flywheel_update(
+    path: Path,
+    version: str | None,
+    harness_ref: str,
+    dry_run: bool,
+    sync_deps: bool,
+) -> None:
+    """Atualiza um Flywheel existente: regenera workflows thin callers, bump de versões e valida imports."""
     from .flywheel import update_flywheel
 
-    update_flywheel(path, version=version, dry_run=dry_run)
+    update_flywheel(
+        path,
+        version=version,
+        dry_run=dry_run,
+        harness_ref=harness_ref,
+        sync_deps=sync_deps,
+    )
 
 
 @flywheel_group.command(name="status")
@@ -1137,6 +1175,117 @@ def flywheel_update_all(dry_run: bool, strategy: str, only: str | None) -> None:
 main.add_command(flywheel_group)
 
 
+@click.group(name="hub")
+def hub_group() -> None:
+    """Gerencia a criação e atualização de CI/CD de Spec Hubs federados (SPEC-015)."""
+
+
+@hub_group.command(name="init")
+@click.argument("path", type=click.Path(path_type=Path))
+@click.option(
+    "--project",
+    required=True,
+    help="Nome lógico do projeto no ecossistema (ex: harness)",
+)
+@click.option(
+    "--org",
+    default="eduardosan",
+    show_default=True,
+    help="Organização ou usuário GitHub proprietário do Spec Hub",
+)
+@click.option(
+    "--flywheel-repo",
+    default="eduardosan/agentic-flywheel",
+    show_default=True,
+    help="Repositório org/repo do Flywheel Execution Engine",
+)
+@click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+@click.option(
+    "--with-superpowers/--no-superpowers",
+    "with_superpowers",
+    default=False,
+    help="Baixa skills upstream do Superpowers junto com o catálogo local",
+)
+def hub_init_cmd(
+    path: Path,
+    project: str,
+    org: str,
+    flywheel_repo: str,
+    harness_ref: str,
+    with_superpowers: bool,
+) -> None:
+    """Instancia um novo Spec Hub federado em <path>."""
+    from .hub import init_spec_hub
+
+    init_spec_hub(
+        path=path,
+        project=project,
+        org=org,
+        flywheel_repo=flywheel_repo,
+        harness_ref=harness_ref,
+        with_superpowers=with_superpowers,
+    )
+
+
+@hub_group.command(name="update")
+@click.argument("path", type=click.Path(path_type=Path), default=Path("."))
+@click.option(
+    "--harness-ref",
+    default="main",
+    show_default=True,
+    help="Ref (branch ou tag) do harness-state usada nos thin callers",
+)
+@click.option(
+    "--flywheel-repo",
+    default=None,
+    help="Sobrescreve o repositório org/repo do Flywheel (padrão: inferido do manifest.yaml)",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Apenas exibe os workflows que seriam atualizados sem alterar o disco",
+)
+@click.option(
+    "--with-superpowers/--no-superpowers",
+    "with_superpowers",
+    default=False,
+    help="Sincroniza skills upstream do Superpowers",
+)
+@click.option(
+    "--skip-workflows",
+    is_flag=True,
+    default=False,
+    help="Sincroniza apenas skills, sensores e diretrizes sem sobrescrever .github/workflows/",
+)
+def hub_update_cmd(
+    path: Path,
+    harness_ref: str,
+    flywheel_repo: str | None,
+    dry_run: bool,
+    with_superpowers: bool,
+    skip_workflows: bool,
+) -> None:
+    """Atualiza os workflows thin callers e sensores de um Spec Hub existente."""
+    from .hub import update_spec_hub
+
+    update_spec_hub(
+        path=path,
+        harness_ref=harness_ref,
+        flywheel_repo=flywheel_repo,
+        dry_run=dry_run,
+        with_superpowers=with_superpowers,
+        skip_workflows=skip_workflows,
+    )
+
+
+main.add_command(hub_group)
+
+
 @main.command(name="install")
 @click.option(
     "--path",
@@ -1145,11 +1294,17 @@ main.add_command(flywheel_group)
     default=Path("."),
     help="Raiz do pacote local onde as skills e o pipeline serão instalados",
 )
-def install_cmd(project_path: Path) -> None:
-    """Instala templates de harness, skills e isolamento em um spoke."""
+@click.option(
+    "--with-superpowers/--no-superpowers",
+    "with_superpowers",
+    default=True,
+    help="Instala as skills do Superpowers junto com as skills do harness (padrão: ativado)",
+)
+def install_cmd(project_path: Path, with_superpowers: bool) -> None:
+    """Instala templates de harness, skills de hub/spoke e Superpowers."""
     from harness_state.installer import install_module_harness
 
-    res = install_module_harness(project_path)
+    res = install_module_harness(project_path, with_superpowers=with_superpowers)
     console.print(
         f"[bold green]✓ Harness instalado com sucesso em {res.project_root} (linguagem: {res.language})[/bold green]"
     )
@@ -1519,6 +1674,13 @@ def resolve_spec_file_context(
             target_manifest = candidate_same_dir
         elif candidate_parent.exists():
             target_manifest = candidate_parent
+
+    raw_text = file_path.read_text(encoding="utf-8")
+    frontmatter, _ = extract_yaml_frontmatter(raw_text)
+    declared_targets = frontmatter.get("target_repositories")
+    if isinstance(declared_targets, list) and declared_targets:
+        spec_run = parse_spec_with_waves(file_path, manifest_path=target_manifest)
+        return target_manifest, spec_run.spec_id, spec_run.title, spec_run.tasks
 
     parsed_id, parsed_title, parsed_subtasks = parse_spec_markdown(
         file_path,

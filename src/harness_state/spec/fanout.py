@@ -1,5 +1,6 @@
 """Módulo de decomposição, geração cirúrgica e reconciliação de specs com spokes."""
 
+import logging
 import re
 import subprocess
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ import yaml
 
 from harness_state.models import SpecRun, SubTask
 from harness_state.spec.lifecycle import extract_yaml_frontmatter, get_next_spec_id
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -1293,6 +1296,7 @@ def fanout_all_repository_specs(
     workspace_root: Path,
     main_spec: SpecRun | None = None,
     manifest_path: Path | None = None,
+    fail_on_missing: bool = False,
 ) -> dict[str, Path]:
     """Decompõe a especificação mestre em sub-specs cirúrgicas para todos os spokes.
 
@@ -1301,6 +1305,8 @@ def fanout_all_repository_specs(
         workspace_root: Diretório raiz onde os repositórios residem.
         main_spec: Instância opcional de SpecRun.
         manifest_path: Caminho opcional do manifest.yaml.
+        fail_on_missing: Se True, lança FileNotFoundError quando algum repo alvo
+            não for localizado em `workspace_root`.
 
     Returns:
         Dicionário mapeando cada repo_slug para o Path da sub-spec salva.
@@ -1314,15 +1320,22 @@ def fanout_all_repository_specs(
         for item in declared_targets
         if isinstance(item, dict) and "repo" in item
     }
-    if main_spec:
+    if not all_repo_slugs and main_spec:
         all_repo_slugs.update(task.repo for task in main_spec.tasks.values())
 
     spec_id = str(frontmatter.get("spec_id") or "SPEC")
     results: dict[str, Path] = {}
+    unresolved: list[str] = []
 
     for repo_slug in sorted(all_repo_slugs):
         repo_dir = resolve_spoke_repo_dir(repo_slug, workspace_root)
         if repo_dir is None:
+            unresolved.append(repo_slug)
+            logger.warning(
+                "Fan-out: repositório alvo '%s' não localizado em '%s'.",
+                repo_slug,
+                workspace_root,
+            )
             continue
 
         repo_tasks = build_repo_tasks_for_slug(
@@ -1341,6 +1354,13 @@ def fanout_all_repository_specs(
             spec_id=spec_id,
             content=sub_spec_text,
             task_id=repo_tasks[0].id if repo_tasks else "",
+        )
+
+    if fail_on_missing and unresolved:
+        missing_list = ", ".join(unresolved)
+        raise FileNotFoundError(
+            f"Fan-out incompleto: {len(unresolved)} repositório(s) não "
+            f"localizado(s) em '{workspace_root}': [{missing_list}]"
         )
 
     return results

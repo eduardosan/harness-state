@@ -1,6 +1,7 @@
 ---
 name: go-idioms
 description: >
+  MANDATÓRIO ANTES de escrever, refatorar ou abrir PR de qualquer código Go.
   Regras de engenharia, formatação, tratamento de erros e testes para módulos em Go.
 ---
 

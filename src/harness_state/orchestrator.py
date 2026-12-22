@@ -26,6 +26,7 @@ from harness_state.config import (
 from harness_state.contracts import ContractValidationResult
 from harness_state.gate import GateGitHubCLIClient, TransactionalGateClosure
 from harness_state.git_ops import (
+    auto_commit_pending_task_changes,
     ensure_task_issue,
     ensure_working_branch,
     is_github_repo,
@@ -216,6 +217,8 @@ def calculate_waves(
         repo_to_task_id[task.repo.split("/")[-1]] = tid
 
     for task in subtasks.values():
+        if task.wave == 0:
+            continue
         short_name = task.repo.split("/")[-1]
         direct_deps = dep_map.get(task.repo, []) or dep_map.get(short_name, [])
         declared_deps = list(task.depends_on)
@@ -232,6 +235,8 @@ def calculate_waves(
         task.depends_on = all_deps
 
     for tid, task in subtasks.items():
+        if task.wave == 0:
+            continue
         task.wave = calculate_task_wave(tid, subtasks, set())
 
     ordered = dict(sorted(subtasks.items(), key=lambda item: (item[1].wave, item[0])))
@@ -527,7 +532,8 @@ def parse_spec_with_waves(
         subtasks = calculate_waves(subtasks, dep_map)
     else:
         for tid, task in subtasks.items():
-            task.wave = calculate_task_wave(tid, subtasks, set())
+            if task.wave != 0:
+                task.wave = calculate_task_wave(tid, subtasks, set())
         subtasks = dict(
             sorted(subtasks.items(), key=lambda item: (item[1].wave, item[0]))
         )
@@ -1205,15 +1211,19 @@ class HarnessOrchestrator:
             gate_waiting="Gate 3: Revisão Humana de Código (Merge do PR)",
         )
 
-    def _publish_task_pr_if_local(
+    def _publish_task_pr(
         self,
         target_repo_dir: Path,
         active_spec: SpecRun,
         next_task: SubTask,
         spec_path: Path,
         ci_mode: bool,
+        publish_pr: bool = True,
     ) -> tuple[int | None, str | None]:
-        """Publica o Pull Request da subtarefa e reconecta o túnel se em modo local.
+        """Publica o Pull Request da subtarefa e garante o túnel quando aplicável.
+
+        Publica o Pull Request por padrão tanto em execuções locais quanto em
+        modo `--ci`, podendo ser desativado explicitamente via `publish_pr=False`.
 
         Args:
             target_repo_dir: Diretório local do spoke.
@@ -1221,12 +1231,23 @@ class HarnessOrchestrator:
             next_task: Subtarefa concluída.
             spec_path: Caminho da spec central.
             ci_mode: Indica modo CI/Cloud.
+            publish_pr: Se True, faz commit automático e abre/atualiza o PR.
 
         Returns:
             Tupla `(pr_num, pr_url)`.
         """
-        if ci_mode:
+        if not publish_pr:
+            self.tunnel_manager.ensure_tunnel(config=self.config, ci_mode=ci_mode)
             return None, None
+        committed, commit_msg = auto_commit_pending_task_changes(
+            repo_dir=target_repo_dir,
+            spec_id=active_spec.spec_id,
+            spec_title=active_spec.title,
+        )
+        if committed:
+            console.print(
+                f"  • [bold green]Commit automático:[/bold green] {commit_msg}"
+            )
         pr_num, pr_url, pr_msg = publish_task_pr(
             repo_dir=target_repo_dir,
             spec_id=active_spec.spec_id,
@@ -1253,6 +1274,7 @@ class HarnessOrchestrator:
         selected_agent: DetectedAgent | None,
         max_iterations: int,
         tunnel_status: TunnelStatus | None,
+        publish_pr: bool = True,
     ) -> PipelineStepOutcome:
         """Executa o fluxo completo de uma tarefa desbloqueada na esteira.
 
@@ -1266,6 +1288,7 @@ class HarnessOrchestrator:
             selected_agent: Agente de IA selecionado.
             max_iterations: Limite de iterações.
             tunnel_status: Status do túnel SSH.
+            publish_pr: Se True, publica o Pull Request após verificação.
 
         Returns:
             `PipelineStepOutcome` da execução da tarefa.
@@ -1386,8 +1409,13 @@ class HarnessOrchestrator:
                 issue_url=next_task.issue_url,
             )
 
-        pr_num, pr_url = self._publish_task_pr_if_local(
-            target_repo_dir, active_spec, next_task, spec_path, ci_mode
+        pr_num, pr_url = self._publish_task_pr(
+            target_repo_dir,
+            active_spec,
+            next_task,
+            spec_path,
+            ci_mode,
+            publish_pr=publish_pr,
         )
         declared_ver = get_repo_declared_version(target_repo_dir)
         updated_spec = await self.store.update_task_status(
@@ -1441,6 +1469,7 @@ class HarnessOrchestrator:
         selected_agent: DetectedAgent | None = None,
         max_iterations: int = 10,
         closure_only: bool = False,
+        publish_pr: bool = True,
     ) -> PipelineStepOutcome:
         """Executa a máquina de estados (`init` -> `plan` -> `agent` -> `verify`).
 
@@ -1456,6 +1485,7 @@ class HarnessOrchestrator:
                 ondas estejam concluídas e dispara apenas o fechamento
                 transacional (Gate 5). Se houver tarefas desbloqueadas, retorna
                 um outcome indicando que a spec não está pronta para fechar.
+            publish_pr: Se True, faz commit automático e publica PR ao concluir.
 
         Returns:
             `PipelineStepOutcome` descrevendo o resultado da rodada.
@@ -1520,6 +1550,7 @@ class HarnessOrchestrator:
                 max_iterations=max_iterations,
                 tunnel_status=tunnel_status,
                 closure_only=closure_only,
+                publish_pr=publish_pr,
             )
 
     def _closure_blocked_outcome(
@@ -1568,6 +1599,7 @@ class HarnessOrchestrator:
         max_iterations: int,
         tunnel_status: TunnelStatus | None,
         closure_only: bool,
+        publish_pr: bool = True,
     ) -> PipelineStepOutcome:
         """Executa a fase de store do pipeline: fanout, persistência e ação seguinte.
 
@@ -1584,6 +1616,7 @@ class HarnessOrchestrator:
             max_iterations: Limite de iterações do loop de resolução.
             tunnel_status: Status do túnel SSH.
             closure_only: Se True, não executa o agente (apenas fechamento).
+            publish_pr: Se True, publica o Pull Request após verificação.
 
         Returns:
             `PipelineStepOutcome` da tarefa ativa, do fechamento ou do bloqueio.
@@ -1629,6 +1662,7 @@ class HarnessOrchestrator:
             selected_agent=selected_agent,
             max_iterations=max_iterations,
             tunnel_status=tunnel_status,
+            publish_pr=publish_pr,
         )
 
     async def _handle_no_unblocked_task(

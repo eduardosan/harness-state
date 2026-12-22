@@ -1,0 +1,25 @@
+name: Spec Guidelines DeepEval Validation
+
+# Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-016).
+
+on:
+  pull_request:
+    paths:
+      - 'specs/prompts/**'
+      - 'tests/evals/**'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-spec:
+    name: "Validação de Diretrizes de Prompt via DeepEval"
+    uses: eduardosan/harness-state/.github/workflows/reusable-spec-ci.yml@__HARNESS_REF__
+    with:
+      cache-prefix: "flywheel-evals-guidelines"
+      eval_paths: "tests/evals/"
+      runs_on: self-hosted
+      llm_internal_base_url: ${{ vars.LLM_INTERNAL_BASE_URL }}
+    secrets:
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

@@ -667,7 +667,6 @@ class DomainInspector:
         """
         audit_result = self.audit_capability(capability, workspace_root)
 
-        contracts: dict[str, Any] = {}
         if audit_result["classes"]:
             formatted_classes = []
             for cls_info in audit_result["classes"]:
@@ -678,9 +677,10 @@ class DomainInspector:
                         "methods": method_names,
                     }
                 )
+            contracts: dict[str, Any] = dict(capability.runtime_contracts or {})
             contracts["classes"] = formatted_classes
+            capability.runtime_contracts = contracts
 
-        capability.runtime_contracts = contracts
         save_business_capability(capability, target_path)
         return capability
 

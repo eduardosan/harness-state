@@ -15,6 +15,16 @@ def test_reusable_workflows_exist_and_are_valid_yaml() -> None:
         "reusable-tag-evaluation.yml",
         "reusable-release.yml",
         "reusable-test.yml",
+        "reusable-capabilities-sync.yml",
+        "reusable-hub-update.yml",
+        "reusable-spec-dispatch.yml",
+        "reusable-spec-lint.yml",
+        "reusable-flywheel-release.yml",
+        "reusable-dependency-update.yml",
+        "reusable-cross-repo-gate.yml",
+        "reusable-bug-post-merge.yml",
+        "reusable-agentic-harness.yml",
+        "reusable-flywheel-learner.yml",
     ]
 
     for workflow_name in reusable_workflows:
@@ -168,4 +178,339 @@ def test_installer_provisions_bug_post_merge_with_bot_app_id(
     installed_content = installed_path.read_text(encoding="utf-8")
     assert "BOT_APP_ID" in installed_content
     assert "paralax-ia" not in installed_content
+
+
+def test_reusable_capabilities_sync_uses_harness_state_directly_without_flywheel_src() -> (
+    None
+):
+    """Business Rule: reusable-capabilities-sync.yml executa harness_state.capabilities sem .flywheel_src.
+
+    O workflow reutilizável canônico de sincronização de capacidades do Spec Hub deve
+    consumir `harness-state` diretamente via `uv`, auditar e sincronizar capabilities,
+    restringir `add-paths` a `capabilities/` e passar no sensor de CI/CD sem violações.
+    """
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow_path = (
+        repo_root / ".github" / "workflows" / "reusable-capabilities-sync.yml"
+    )
+    assert workflow_path.is_file()
+
+    content = workflow_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(content)
+    assert isinstance(parsed, dict)
+    assert "workflow_call" in content
+    assert "harness_state.capabilities audit --spec-hub-dir ." in content
+    assert "harness_state.capabilities sync --spec-hub-dir ." in content
+    assert "add-paths: capabilities/" in content
+    assert ".flywheel_src" not in content
+    assert "flywheel.capabilities" not in content
+    validator = CICDValidator(repo_root)
+    validator.validate_file(workflow_path)
+    assert validator.violations == []
+
+
+def test_reusable_spec_dispatch_and_lint_contracts() -> None:
+    """Business Rule: reusable-spec-dispatch.yml e reusable-spec-lint.yml cumprem workflow_call e cicd-strictness."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    dispatch_path = repo_root / ".github" / "workflows" / "reusable-spec-dispatch.yml"
+    lint_path = repo_root / ".github" / "workflows" / "reusable-spec-lint.yml"
+
+    assert dispatch_path.is_file()
+    assert lint_path.is_file()
+
+    dispatch_content = dispatch_path.read_text(encoding="utf-8")
+    assert "workflow_call" in dispatch_content
+    assert "MERGED|ARCHIVED|CLOSED|COMPLETED" in dispatch_content
+    assert "BOT_APP_ID" in dispatch_content
+    assert "harness spec fanout" in dispatch_content
+    assert '[ ! -f "$SPEC_FILE" ]' in dispatch_content
+    assert 'if [ "$DRY_RUN" = "true" ]; then' in dispatch_content
+    dispatch_validator = CICDValidator(repo_root)
+    dispatch_validator.validate_file(dispatch_path)
+    assert dispatch_validator.violations == []
+
+    lint_content = lint_path.read_text(encoding="utf-8")
+    assert "workflow_call" in lint_content
+    assert "markdownlint" in lint_content
+    assert "spectral" in lint_content
+    assert "pip install" not in lint_content
+    assert "astral-sh/setup-uv" in lint_content
+    assert "find specs" in lint_content
+    assert "harness_state.sensors.cicd_sensor" in lint_content
+    lint_validator = CICDValidator(repo_root)
+    lint_validator.validate_file(lint_path)
+    assert lint_validator.violations == []
+
+
+def test_reusable_test_and_release_support_flywheel_inputs() -> None:
+    """Business Rule: reusable-test.yml e reusable-release.yml aceitam inputs para consumo por Flywheels."""
+    repo_root = Path(__file__).resolve().parents[2]
+    test_wf = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "reusable-test.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    release_wf = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "reusable-release.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    test_inputs = test_wf[True]["workflow_call"]["inputs"]
+    assert "src_dir" in test_inputs
+    assert "test_path" in test_inputs
+    assert "run_pyright" in test_inputs
+
+    release_inputs = release_wf[True]["workflow_call"]["inputs"]
+    assert "test_path" in release_inputs
+    assert "run_pyright" in release_inputs
+
+
+def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
+    """Business Rule: Catálogo deve fornecer thin callers válidos de Hub e Flywheel com secrets explícitos."""
+    from harness_state.installer import get_catalog_root
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    catalog_pipeline = get_catalog_root() / "pipeline"
+    expected_templates = {
+        ("hub", "capabilities-sync.yml"): "reusable-capabilities-sync.yml@main",
+        ("hub", "hub-update.yml"): "reusable-hub-update.yml@main",
+        ("hub", "spec-dispatch.yml"): "reusable-spec-dispatch.yml@main",
+        ("hub", "spec-lint.yml"): "reusable-spec-lint.yml@main",
+        ("flywheel", "tag-code-evaluation.yml"): "reusable-tag-evaluation.yml@main",
+        ("flywheel", "unit-tests.yml"): "reusable-test.yml@main",
+        ("flywheel", "release.yml"): "reusable-flywheel-release.yml@main",
+        ("flywheel", "dependency-update.yml"): "reusable-dependency-update.yml@main",
+        ("flywheel", "cross-repo-gate.yml"): "reusable-cross-repo-gate.yml@main",
+        ("flywheel", "bug-post-merge.yml"): "reusable-bug-post-merge.yml@main",
+        ("flywheel", "agentic-harness.yml"): "reusable-agentic-harness.yml@main",
+        ("flywheel", "flywheel-learner.yml"): "reusable-flywheel-learner.yml@main",
+        ("flywheel", "spec-ci.yml"): "reusable-spec-ci.yml@main",
+    }
+
+    for (role, filename), expected_target in expected_templates.items():
+        template_path = catalog_pipeline / role / filename
+        assert template_path.is_file(), f"Template ausente: {role}/{filename}"
+
+        rendered = (
+            template_path.read_text(encoding="utf-8")
+            .replace("__HARNESS_REF__", "main")
+            .replace("__FLYWHEEL_REPO__", "eduardosan/agentic-flywheel")
+        )
+        parsed = yaml.safe_load(rendered)
+        assert isinstance(parsed, dict)
+        assert (
+            f"eduardosan/harness-state/.github/workflows/{expected_target}" in rendered
+        )
+        assert "paralax-ia" not in rendered
+        assert "192.168." not in rendered
+        assert "flywheel.capabilities" not in rendered
+        assert "secrets: inherit" not in rendered
+        assert "SPEC-001-crm-healthcheck.md" not in rendered
+        validator = CICDValidator(catalog_pipeline)
+        validator.validate_file(template_path)
+        assert validator.violations == [], f"{role}/{filename}: {validator.violations}"
+
+        if (role, filename) == ("flywheel", "tag-code-evaluation.yml"):
+            assert "repository_dispatch" in rendered
+            assert "BOT_APP_ID" in rendered
+            assert "evaluate-tag" in parsed["jobs"]
+            assert "uses" in parsed["jobs"]["evaluate-tag"]
+        else:
+            for job_cfg in parsed.get("jobs", {}).values():
+                assert "uses" in job_cfg
+                assert "steps" not in job_cfg
+
+
+def test_flywheel_operational_reusable_workflows_are_12factor_and_cicd_strict() -> None:
+    """Business Rule: Workflows reutilizáveis operacionais do Flywheel cumprem 12-Factor e cicd-strictness."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+
+    operational_workflows = {
+        "reusable-flywheel-release.yml": "harness_state.release",
+        "reusable-dependency-update.yml": "uv lock --upgrade-package",
+        "reusable-cross-repo-gate.yml": "harness_state.judge",
+        "reusable-bug-post-merge.yml": "harness bug finish",
+        "reusable-agentic-harness.yml": "harness_state.prepare",
+        "reusable-flywheel-learner.yml": "flywheel.learner",
+        "reusable-spec-ci.yml": "eval_paths",
+        "reusable-tag-evaluation.yml": "harness_state.judge",
+    }
+
+    for filename, expected_marker in operational_workflows.items():
+        wf_path = workflows_dir / filename
+        assert wf_path.is_file(), f"Workflow operacional ausente: {filename}"
+        content = wf_path.read_text(encoding="utf-8")
+        parsed = yaml.safe_load(content)
+        assert isinstance(parsed, dict)
+        assert "workflow_call" in content
+        assert expected_marker in content, f"{filename} deve conter {expected_marker}"
+        assert "paralax-ia" not in content, f"{filename} não deve hardcodar paralax-ia"
+        assert "192.168." not in content, f"{filename} não deve hardcodar IPs internos"
+        assert "secrets: inherit" not in content, (
+            f"{filename} não deve usar secrets: inherit"
+        )
+        assert "pip install" not in content, f"{filename} não deve usar pip install"
+        validator = CICDValidator(repo_root)
+        validator.validate_file(wf_path)
+        assert validator.violations == [], f"{filename}: {validator.violations}"
+
+
+def test_spec_016_critical_and_important_workflow_safeguards() -> None:
+    """Business Rule: Workflows SPEC-016 garantem --repo no pr comment, gate closure sem mascaramento, checkout do hub, ES_TOKEN e coerção de tipos."""
+    from harness_state.installer import get_catalog_root
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+    flywheel_catalog = get_catalog_root() / "pipeline" / "flywheel"
+
+    # Crítico #3: acknowledge-review passa --repo
+    rel_text = (workflows_dir / "reusable-flywheel-release.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '--repo "${GITHUB_REPOSITORY}"' in rel_text
+
+    # Crítico #2: judge-step permite closure-step rodar na rejeição e gate não mascara falha de contrato
+    gate_text = (workflows_dir / "reusable-cross-repo-gate.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "if: ${{ !cancelled() }}" in gate_text
+    assert "steps.closure-step.outcome" in gate_text
+
+    # Crítico #1: agent job faz checkout do flywheel-hub e valida flock
+    agent_text = (workflows_dir / "reusable-agentic-harness.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "path: flywheel-hub" in agent_text
+    assert "ES_URL:" in agent_text
+    assert "flock" in agent_text.split("Validar dependências do ambiente")[1].split(
+        "Baixar Artefato"
+    )[0]
+
+    # Crítico #4: bug-post-merge e flywheel-learner declaram ES_TOKEN e variáveis de config 12-Factor
+    for wf_name in ("reusable-bug-post-merge.yml", "reusable-flywheel-learner.yml"):
+        txt = (workflows_dir / wf_name).read_text(encoding="utf-8")
+        assert "ES_TOKEN:" in txt, wf_name
+        assert "ES_URL:" in txt, wf_name
+        assert "LLM_INTERNAL_BASE_URL:" in txt, wf_name
+
+    # Importante #1: agentic-harness thin caller coage números/booleanos para string
+    agent_caller = (flywheel_catalog / "agentic-harness.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "format('{0}'," in agent_caller
+
+    # Importante #3: cross-repo-gate e bug-post-merge não mascaram fallback com github.repository_owner
+    for caller_name in ("cross-repo-gate.yml", "bug-post-merge.yml"):
+        caller_txt = (flywheel_catalog / caller_name).read_text(encoding="utf-8")
+        assert "vars.SPEC_HUB_ORG || github.repository_owner" not in caller_txt, (
+            caller_name
+        )
+
+    # Importante #6: dependency-update atualiza pyproject.toml antes de uv lock --upgrade-package
+    dep_text = (workflows_dir / "reusable-dependency-update.yml").read_text(
+        encoding="utf-8"
+    )
+    assert dep_text.index("sed -i") < dep_text.index("uv lock --upgrade-package")
+
+
+def test_reusable_flywheel_release_exports_tag_output() -> None:
+    """Business Rule: reusable-flywheel-release exporta tag e notifica Slack Bot."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-release.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    on_block = data.get("on") or data.get(True)
+    wf_call = on_block["workflow_call"]
+    assert wf_call["outputs"]["tag"]["value"] == (
+        "${{ jobs.calculate-next-tag.outputs.tag }}"
+    )
+    assert "slackbot_repo" in wf_call["inputs"]
+    assert "BOT_APP_ID" in wf_call["secrets"]
+    assert "BOT_PRIVATE_KEY" in wf_call["secrets"]
+    assert "notify-slackbot" in data["jobs"]
+    assert "event_type=flywheel-released" in raw
+
+
+def test_reusable_spec_dispatch_uses_github_app_for_flywheel_and_no_ephemeral_redis() -> (
+    None
+):
+    """Business Rule: reusable-spec-dispatch usa GitHub App (sem PAT) e sem Redis efêmero."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-spec-dispatch.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    on_block = data.get("on") or data.get(True)
+    inputs = on_block["workflow_call"]["inputs"]
+    assert "redis_host" in inputs
+    assert "redis_port" in inputs
+    assert "flywheel_owner" in inputs
+    assert "redis:alpine" not in raw
+    assert 'FLYWHEEL_CLONE_TOKEN="${FLYWHEEL_APP_TOKEN:-$GH_TOKEN}"' in raw
+    assert "DISPATCH_TOKEN" not in raw
+    assert "harness spec fanout" in raw
+    assert 'cp manifest.yaml "$FANOUT_WS/manifest.yaml"' in raw
+    assert '--workspace-root "$FANOUT_WS"' in raw
+
+
+def test_reusable_hub_update_workflow_contract() -> None:
+    """Business Rule: reusable-hub-update.yml atualiza skills/sensores do Hub via PR HITL sem secrets:inherit ou hardcoded."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-hub-update.yml"
+    assert wf_path.is_file()
+
+    raw = wf_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+    assert isinstance(parsed, dict)
+    assert "workflow_call" in raw
+    assert "BOT_APP_ID" in raw
+    assert "BOT_PRIVATE_KEY" in raw
+    assert "secrets: inherit" not in raw
+    assert "pip install" not in raw
+    assert "paralax-ia" not in raw
+    assert "192.168." not in raw
+    assert "harness hub update" in raw
+    assert "peter-evans/create-pull-request@v6" in raw
+    assert "chore/automated-hub-skills-sync" in raw
+    assert "harness-update, automated-pr" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == []
+
+
+def test_release_workflow_dispatches_core_released_to_configured_spec_hubs() -> None:
+    """Business Rule: release.yml despacha core-released para Spec Hubs via vars.SPEC_HUB_REPOS e matriz por owner."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "release.yml"
+    assert wf_path.is_file()
+
+    raw = wf_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+    assert isinstance(parsed, dict)
+    jobs = parsed.get("jobs", {})
+    assert "resolve-spec-hubs" in jobs
+    assert "notify-spec-hubs" in jobs
+    assert "SPEC_HUB_REPOS" in raw
+    assert "event_type=core-released" in raw
+    assert "actions/create-github-app-token@v1" in raw
+    assert "matrix.owner" in raw
+    assert "paralax-ia" not in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == []
+
+
+
 

@@ -767,3 +767,41 @@ def test_generate_obsidian_base_valid_yaml() -> None:
         assert "Business Capabilities" in view_names
         assert "Requirements (REQ-IDs)" in view_names
         assert "Active Changes & Bugs" in view_names
+
+
+def test_sync_capability_preserves_existing_runtime_contracts_when_no_classes_extracted(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: sync_capability preserva runtime_contracts quando nenhuma classe é extraída pela AST.
+
+    Em ambientes como o CI do Spec Hub onde os repositórios spokes não estão clonados
+    localmente, `audit_capability` retorna zero classes; `sync_capability` não deve
+    sobrescrever nem apagar contratos de runtime previamente catalogados.
+    """
+    existing_contracts = {
+        "harness_state.spec.discovery": {
+            "SpecDiscoveryEngine": {
+                "discover_related_specs": "(query: str) -> list[SpecMatch]"
+            }
+        }
+    }
+    cap = BusinessCapability(
+        version="1.0",
+        capability_id="agent-workflow-platform",
+        name="Plataforma de Governança",
+        subdomain_type="core",
+        description="Governança SDD",
+        ubiquitous_language={"Spec Hub": "Repositório SSOT"},
+        context_map={"harness-state": "Pacote canônico"},
+        specs=[],
+        runtime_contracts=existing_contracts,
+    )
+    cap_file = tmp_path / "capabilities" / "agent-workflow-platform" / "capability.yaml"
+    save_business_capability(cap, cap_file)
+
+    inspector = DomainInspector()
+    synced = inspector.sync_capability(cap, tmp_path, cap_file)
+
+    assert synced.runtime_contracts == existing_contracts
+    reloaded = load_business_capability(cap_file)
+    assert reloaded.runtime_contracts == existing_contracts

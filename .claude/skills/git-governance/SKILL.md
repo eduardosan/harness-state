@@ -11,5 +11,7 @@ description: >
    - Toda modificação deve ocorrer em uma branch de trabalho (`feat/...`, `fix/...`, `chore/...`, `docs/...`).
 2. **Proibição de Criação de Tags:**
    - Agentes nunca devem executar `git tag` ou `git push --tags`.
-3. **Abertura de Pull Request (`gh pr create`):**
-   - Após validar com `just verify`, envie a branch e abra o Pull Request referenciando o identificador `SPEC-XXX` e incluindo obrigatoriamente `Closes #<issue>` no corpo do PR para fechar automaticamente a issue vinculada no merge (ou deixe o `harness spec run` automatizar o push e abertura do PR).
+3. **Skills de Harness da Linguagem Obrigatórias Antes de Abrir ou Fechar o PR:**
+   - Em **qualquer ciclo de desenvolvimento** (spec, bugfix, refatoração ou manutenção), **antes de abrir ou fechar o PR**, execute obrigatoriamente as skills de harness da linguagem do repositório (`fluent-python` e `python-style` para Python; `go-idioms` para Go; `ts-react` para TypeScript/React; além de `tdd-workflow`, `cicd-strictness` e `harness-judge-verification`) e valide `just verify` 100% verde.
+4. **Abertura de Pull Request (`gh pr create`):**
+   - Após validar as skills da linguagem e `just verify`, envie a branch (`git push -u origin <branch>`) e abra o Pull Request referenciando o identificador `SPEC-XXX` (ou `Ref: SPEC-XXX`) e incluindo obrigatoriamente `Closes #<issue>` (ou `Fixes #<issue>` em bugs) no corpo do PR para fechar automaticamente a issue vinculada no merge (ou deixe o `harness spec run` automatizar o push e abertura do PR).

@@ -1,0 +1,58 @@
+name: Bug Post-Merge Transacional (Passo 15)
+
+# Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-016).
+
+on:
+  repository_dispatch:
+    types: [bug-post-merge, bug-closed]
+  workflow_dispatch:
+    inputs:
+      issue_id:
+        description: "ID da Issue no GitHub (ex: 24)"
+        required: true
+        type: string
+      spoke:
+        description: "Spoke do defeito"
+        required: true
+        type: string
+      pr_number:
+        description: "Número do Pull Request mesclado"
+        required: false
+        default: ""
+        type: string
+      repo:
+        description: "Repositório GitHub (ex: org/repo)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  post-merge:
+    name: "Passo 15: Fechamento Transacional & Telemetria"
+    uses: eduardosan/harness-state/.github/workflows/reusable-bug-post-merge.yml@__HARNESS_REF__
+    with:
+      issue_id: ${{ format('{0}', github.event.client_payload.issue_id || inputs.issue_id) }}
+      spoke: ${{ github.event.client_payload.spoke || inputs.spoke }}
+      pr_number: ${{ format('{0}', github.event.client_payload.pr_number || inputs.pr_number || '') }}
+      repo: ${{ github.event.client_payload.repo || inputs.repo || '' }}
+      spec_hub_org: ${{ vars.SPEC_HUB_ORG }}
+      spec_hub_repo: ${{ vars.SPEC_HUB_REPO }}
+      flywheel_repo: ${{ vars.FLYWHEEL_REPO || github.repository }}
+      runs_on: self-hosted
+      harness_redis_host: ${{ vars.HARNESS_REDIS_HOST }}
+      harness_redis_port: ${{ vars.HARNESS_REDIS_PORT || '6379' }}
+      es_internal_url: ${{ vars.ES_INTERNAL_URL }}
+      es_index: ${{ vars.ES_INDEX || 'harness-bug-telemetry' }}
+      llm_internal_base_url: ${{ vars.LLM_INTERNAL_BASE_URL || vars.OPENAI_BASE_URL }}
+      llm_default_model: ${{ vars.LLM_DEFAULT_MODEL }}
+      llm_judge_model: ${{ vars.LLM_JUDGE_MODEL }}
+      langfuse_host: ${{ vars.LANGFUSE_HOST }}
+    secrets:
+      BOT_APP_ID: ${{ secrets.BOT_APP_ID }}
+      BOT_PRIVATE_KEY: ${{ secrets.BOT_PRIVATE_KEY }}
+      ES_TOKEN: ${{ secrets.ES_TOKEN }}
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
