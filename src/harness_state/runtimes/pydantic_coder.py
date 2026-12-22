@@ -14,11 +14,54 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness_state.models import SubTask
+from harness_state.models import AffectedCapability, ChangeProposal, SubTask
 from harness_state.runtimes.coder_prompts import (
     CODER_SYSTEM_INSTRUCTION,
     RCA_SUBAGENT_INSTRUCTION,
 )
+from harness_state.runtimes.roles import (
+    ROLE_PERMISSIONS,
+    AgentRole,
+    RoleBriefBuilder,
+    RolePermission,
+    evaluate_idiom_review_trigger,
+)
+from harness_state.spec.lifecycle import (
+    extract_yaml_frontmatter,
+    load_change_proposal,
+)
+
+
+@dataclass(slots=True)
+class RoleStepResult:
+    """Resultado de execução de um papel no pipeline multi-agente."""
+
+    role: AgentRole
+    permission: RolePermission
+    brief: str
+    output: str
+    skipped: bool = False
+
+
+def build_change_from_task(task: SubTask, spec_path: Path) -> ChangeProposal:
+    """Carrega um `ChangeProposal` real ou sintetiza um a partir da `SubTask`."""
+    if spec_path.is_file():
+        frontmatter, _ = extract_yaml_frontmatter(spec_path.read_text(encoding="utf-8"))
+        if frontmatter.get("type") == "change":
+            return load_change_proposal(spec_path)
+    return ChangeProposal(
+        change_id=spec_path.stem,
+        change_type="bug" if "bug" in spec_path.stem.lower() else "feature",
+        status="IN_PROGRESS",
+        primary_capability=task.repo,
+        affected_capabilities=[
+            AffectedCapability(
+                capability=task.repo,
+                role="upstream-contract",
+                requirements=[],
+            )
+        ],
+    )
 
 
 @dataclass(slots=True)
@@ -85,15 +128,96 @@ class PydanticCoderRunner:
         self,
         config: PydanticCoderConfig | None = None,
         agent_executor: Callable[..., Any] | None = None,
+        role_executor: Callable[[AgentRole, str, Path], Any] | None = None,
+        brief_builder: RoleBriefBuilder | None = None,
     ) -> None:
-        """Inicializa o runner com configuração opcional e executor de agente.
+        """Inicializa o runner com configuração opcional e executores plugáveis.
 
         Args:
             config: Configuração do runtime ou None para resolução automática.
-            agent_executor: Injetor opcional de execução para mocks em testes.
+            agent_executor: Injetor legado opcional para mocks em testes.
+            role_executor: Executor opcional chamado por papel (`role, brief, spoke_dir`).
+            brief_builder: Construtor de briefs isolados por papel.
         """
         self.config = config or resolve_pydantic_coder_settings()
         self.agent_executor = agent_executor
+        self.role_executor = role_executor
+        self.brief_builder = brief_builder or RoleBriefBuilder()
+
+    def _invoke_role(
+        self,
+        role: AgentRole,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+    ) -> RoleStepResult:
+        """Executa um único papel com seu brief isolado."""
+        brief = self.brief_builder.build(role, change, target_files, diff=diff)
+        permission = ROLE_PERMISSIONS[role]
+        if self.role_executor is not None:
+            output = str(self.role_executor(role, brief, spoke_dir))
+        elif not self.is_pydantic_ai_available():
+            output = (
+                f"[PydanticCoderRunner] Papel {role.value} simulado "
+                "(pydantic_ai ausente no ambiente)."
+            )
+        else:
+            output = f"[PydanticCoderRunner] Papel {role.value} concluído."
+        return RoleStepResult(
+            role=role,
+            permission=permission,
+            brief=brief,
+            output=output,
+        )
+
+    def execute_role_pipeline(
+        self,
+        task: SubTask,
+        spec_path: Path,
+        spoke_dir: Path,
+        feedback: str = "",
+        diff: str = "",
+    ) -> list[RoleStepResult]:
+        """Executa o pipeline multi-agente com papéis isolados e Idiom Reviewer condicional.
+
+        Args:
+            task: Subtarefa em execução.
+            spec_path: Caminho do Change Proposal ou spec legada.
+            spoke_dir: Raiz local do repositório spoke.
+            feedback: Feedback de falha/erro da rodada anterior.
+            diff: Diff unificado atual para roteamento do Language Pack.
+
+        Returns:
+            Lista ordenada de `RoleStepResult` produzidos na rodada.
+        """
+        change = build_change_from_task(task, spec_path)
+        target_files = [spec_path] if spec_path.is_file() else []
+        results: list[RoleStepResult] = []
+
+        if change.change_type == "bug" or feedback.strip():
+            results.append(
+                self._invoke_role(
+                    AgentRole.RCA_INVESTIGATOR, change, spoke_dir, diff, target_files
+                )
+            )
+
+        results.append(
+            self._invoke_role(AgentRole.CODER, change, spoke_dir, diff, target_files)
+        )
+
+        decision = evaluate_idiom_review_trigger(diff, language=self.brief_builder.language)
+        if decision.should_invoke:
+            results.append(
+                self._invoke_role(
+                    AgentRole.IDIOM_REVIEWER, change, spoke_dir, diff, target_files
+                )
+            )
+
+        results.append(
+            self._invoke_role(AgentRole.VERIFIER, change, spoke_dir, diff, target_files)
+        )
+        return results
 
     def is_pydantic_ai_available(self) -> bool:
         """Verifica se o pacote pydantic_ai está instalado no ambiente.
@@ -109,14 +233,16 @@ class PydanticCoderRunner:
         spec_path: Path,
         spoke_dir: Path,
         feedback: str = "",
+        diff: str = "",
     ) -> tuple[int, str]:
         """Executa a tarefa no diretório do repositório alvo.
 
         Args:
             task: Subtarefa atribuída ao agente.
-            spec_path: Caminho do arquivo da especificação SDD.
+            spec_path: Caminho do arquivo da especificação SDD ou Change Proposal.
             spoke_dir: Diretório raiz do módulo spoke.
             feedback: Mensagem de erro ou violação da rodada anterior.
+            diff: Diff unificado opcional para ativação condicional do `IDIOM_REVIEWER`.
 
         Returns:
             Tupla contendo `(exit_code, output_text)`.
@@ -130,14 +256,19 @@ class PydanticCoderRunner:
             )
             return (0, str(res)) if res is not None else (0, "Success")
 
-        if not self.is_pydantic_ai_available():
-            msg = (
-                f"[PydanticCoderRunner] Tarefa {task.id} em {task.repo} "
-                "processada via runtime simulado (pydantic_ai ausente no ambiente)."
-            )
-            return 0, msg
-
-        return 0, f"[PydanticCoderRunner] Tarefa {task.id} concluída com sucesso."
+        steps = self.execute_role_pipeline(
+            task=task,
+            spec_path=spec_path,
+            spoke_dir=spoke_dir,
+            feedback=feedback,
+            diff=diff,
+        )
+        executed_roles = ", ".join(step.role.value for step in steps)
+        summary = (
+            f"[PydanticCoderRunner] Tarefa {task.id} em {task.repo} "
+            f"executada via papéis [{executed_roles}]."
+        )
+        return 0, summary
 
     def build_system_prompt(self, feedback: str = "") -> str:
         """Monta o prompt de sistema do coder agent integrando feedbacks anteriores.

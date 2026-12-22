@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from harness_state import installer
 from harness_state.guidelines import SUPERPOWERS_GUIDELINES_BLOCK
 from harness_state.installer import install_agent_guidelines
@@ -109,3 +111,14 @@ def test_install_agent_guidelines_cria_arquivos_idempotentemente(
     assert second == []
     again = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert again == agents_text
+
+
+@pytest.mark.spec("REQ-AR-01")
+def test_guidelines_block_compact_mcp_first() -> None:
+    """Business Rule: Bloco de diretrizes injetado deve ter no máximo 25 linhas, ser MCP-first e delegar papéis."""
+    lines = SUPERPOWERS_GUIDELINES_BLOCK.splitlines()
+    assert len(lines) <= 25, f"Esperado <= 25 linhas, encontrado {len(lines)}"
+    assert "harness-mcp" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "CODER" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "RCA_INVESTIGATOR" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "IDIOM_REVIEWER" in SUPERPOWERS_GUIDELINES_BLOCK
