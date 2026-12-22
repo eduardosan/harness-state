@@ -1569,3 +1569,306 @@ def test_refine_bug_plan_with_pydantic_coder_agent() -> None:
         )
     assert refined.title == "[Bug] Erro refinado"
 
+
+def setup_bug_lifecycle_hub(tmp_path: Path) -> tuple[Path, Path]:
+    """Cria spec-hub e repo Python mínimos para testes do ciclo unificado BUG-XXX."""
+    import yaml
+
+    hub_dir = tmp_path / "demo-spec-hub"
+    repo_dir = tmp_path / "demo-repo"
+    cap_dir = hub_dir / "capabilities" / "billing"
+    cap_dir.mkdir(parents=True)
+    (repo_dir / "src" / "billing").mkdir(parents=True)
+    (repo_dir / "tests").mkdir(parents=True)
+
+    (hub_dir / "manifest.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": "1.0",
+                "project": "demo",
+                "repositories": [
+                    {
+                        "name": "demo-repo",
+                        "repo": "org/demo-repo",
+                        "role": "lib",
+                        "language": "python",
+                        "depends_on": [],
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (cap_dir / "billing.md").write_text(
+        "---\n"
+        "type: capability\n"
+        "capability_id: billing\n"
+        "product: demo\n"
+        "status: active\n"
+        "phase: 1\n"
+        "depends_on_capabilities: []\n"
+        "code_owners:\n"
+        "  - repo: org/demo-repo\n"
+        "    path: src/billing/calc.py\n"
+        "    symbols:\n"
+        "      - compute_total\n"
+        "contracts:\n"
+        '  - symbol: "demo-repo:src/billing/calc.py::compute_total"\n'
+        '    signature: "(amount: int) -> int"\n'
+        "requirements:\n"
+        '  - "[[REQ-BLG-01]]"\n'
+        "---\n\n# Billing\n",
+        encoding="utf-8",
+    )
+    (cap_dir / "REQ-BLG-01.md").write_text(
+        "---\n"
+        "type: requirement\n"
+        "req_id: REQ-BLG-01\n"
+        'capability: "[[billing]]"\n'
+        "phase: 1\n"
+        "status: active\n"
+        "---\n\n# REQ-BLG-01: Cálculo de total\n\nRetorna o valor total.\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "src" / "billing" / "calc.py").write_text(
+        "def compute_total(amount: int) -> int:\n    return amount\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "tests" / "test_calc.py").write_text(
+        "import pytest\n\n"
+        '@pytest.mark.spec("REQ-BLG-01")\n'
+        '@pytest.mark.bug("ISSUE-101")\n'
+        "def test_compute_total_regression() -> None:\n"
+        '    """Business Rule: compute_total retorna amount intacto."""\n'
+        "    assert len('ok') == 2\n",
+        encoding="utf-8",
+    )
+    return hub_dir, repo_dir
+
+
+@pytest.mark.spec("REQ-BL-01")
+@pytest.mark.bug("ISSUE-101")
+def test_bug_type_a_adds_regression_scenario_without_gate2(tmp_path: Path) -> None:
+    """Business Rule: Bug Tipo A sem alteração contratual dispensa Gate 2 e consolida cenário de regressão."""
+    from harness_state.bug import (
+        classify_bug_against_capability,
+        create_bug_proposal,
+        finish_bug_proposal,
+    )
+    from harness_state.capabilities import load_all_capability_nodes
+    from harness_state.models import BugClassification, EscapeStage, ExecutionWave
+
+    hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
+    caps = [cap for cap, _ in load_all_capability_nodes(hub_dir)]
+
+    primary_cap, req_ids, classification = classify_bug_against_capability(
+        symptom="Valor incorreto em compute_total",
+        stack_or_log="Traceback src/billing/calc.py::compute_total",
+        capabilities=caps,
+    )
+    assert primary_cap == "billing"
+    assert "REQ-BLG-01" in req_ids
+    assert classification == BugClassification.TYPE_A_VIOLATION
+
+    bug_path = create_bug_proposal(
+        title="Regressão em compute_total",
+        primary_capability=primary_cap,
+        classification=classification,
+        spec_hub_dir=hub_dir,
+        req_ids=req_ids,
+        execution_waves=[
+            ExecutionWave(
+                wave=1,
+                capability="billing",
+                repo="org/demo-repo",
+                requirements=["REQ-BLG-01"],
+                depends_on=[],
+                status="PENDING",
+            )
+        ],
+    )
+    assert bug_path.parent == hub_dir / "changes" / "active"
+    assert "gate2_required: false" in bug_path.read_text(encoding="utf-8")
+
+    result = finish_bug_proposal(
+        bug_path=bug_path,
+        spec_hub_dir=hub_dir,
+        repo_dir=repo_dir,
+        escape_stage=EscapeStage.TEST_GAP,
+        ishikawa_axis="Medição/Testes",
+        root_cause_category="missing_regression_test",
+        proposed_prevention="Adicionar teste de regressão para valores negativos.",
+        regression_scenario="Dado amount negativo, Quando compute_total executa, Então deve preservar sinal.",
+        issue_id=101,
+    )
+    assert Path(result["archived_path"]).is_file()
+    req_text = (hub_dir / "capabilities" / "billing" / "REQ-BLG-01.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Cenários de Regressão" in req_text
+    assert "amount negativo" in req_text
+    assert (hub_dir / "catalog.yaml").is_file()
+    assert (hub_dir / "Dashboard.base").is_file()
+
+
+@pytest.mark.spec("REQ-BL-01")
+@pytest.mark.bug("ISSUE-102")
+def test_bug_type_a_blocked_if_public_contract_changes(tmp_path: Path) -> None:
+    """Business Rule: Bug Tipo A deve ser bloqueado e exigir promoção para type_b_spec_gap se contrato público mudar."""
+    from harness_state.bug import (
+        BugGateBlockedError,
+        create_bug_proposal,
+        finish_bug_proposal,
+        validate_bug_proposal_gate,
+    )
+    from harness_state.capabilities import load_all_capability_nodes
+    from harness_state.models import BugClassification, EscapeStage, ExecutionWave
+
+    hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
+    # Altera assinatura pública violando o contrato catalogado
+    (repo_dir / "src" / "billing" / "calc.py").write_text(
+        "def compute_total(amount: int, tax: int) -> int:\n    return amount + tax\n",
+        encoding="utf-8",
+    )
+    caps = [cap for cap, _ in load_all_capability_nodes(hub_dir)]
+    bug_path = create_bug_proposal(
+        title="Ajuste indevido de contrato",
+        primary_capability="billing",
+        classification=BugClassification.TYPE_A_VIOLATION,
+        spec_hub_dir=hub_dir,
+        req_ids=["REQ-BLG-01"],
+        execution_waves=[
+            ExecutionWave(
+                wave=1,
+                capability="billing",
+                repo="org/demo-repo",
+                requirements=["REQ-BLG-01"],
+                depends_on=[],
+                status="PENDING",
+            )
+        ],
+    )
+
+    allowed, reason = validate_bug_proposal_gate(bug_path, repo_dir, caps)
+    assert allowed is False
+    assert "type_b_spec_gap" in reason
+    assert "Gate 2" in reason
+
+    with pytest.raises(BugGateBlockedError, match="type_b_spec_gap"):
+        finish_bug_proposal(
+            bug_path=bug_path,
+            spec_hub_dir=hub_dir,
+            repo_dir=repo_dir,
+            escape_stage=EscapeStage.SPEC_GAP,
+            ishikawa_axis="Método",
+            root_cause_category="contract_drift",
+            proposed_prevention="Promover para Tipo B.",
+        )
+
+
+@pytest.mark.spec("REQ-BL-01")
+@pytest.mark.bug("ISSUE-103")
+def test_bug_type_b_requires_gate2_before_fixing(tmp_path: Path) -> None:
+    """Business Rule: Bug Tipo B (lacuna de spec) deve exigir aprovação humana no Gate 2 antes de prosseguir."""
+    from harness_state.bug import (
+        classify_bug_against_capability,
+        create_bug_proposal,
+        validate_bug_proposal_gate,
+    )
+    from harness_state.capabilities import load_all_capability_nodes
+    from harness_state.models import BugClassification, ExecutionWave
+
+    hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
+    caps = [cap for cap, _ in load_all_capability_nodes(hub_dir)]
+    primary_cap, req_ids, classification = classify_bug_against_capability(
+        symptom="Lacuna de especificação na assinatura de compute_total",
+        stack_or_log="src/billing/calc.py::compute_total",
+        capabilities=caps,
+    )
+    assert classification == BugClassification.TYPE_B_SPEC_GAP
+
+    bug_path = create_bug_proposal(
+        title="Evoluir contrato de compute_total",
+        primary_capability=primary_cap,
+        classification=classification,
+        spec_hub_dir=hub_dir,
+        req_ids=req_ids,
+        execution_waves=[
+            ExecutionWave(
+                wave=1,
+                capability="billing",
+                repo="org/demo-repo",
+                requirements=["REQ-BLG-01"],
+                depends_on=[],
+                status="PENDING",
+            )
+        ],
+    )
+    raw = bug_path.read_text(encoding="utf-8")
+    assert "status: DRAFT" in raw
+    assert "gate2_required: true" in raw
+
+    allowed_draft, reason = validate_bug_proposal_gate(bug_path, repo_dir, caps)
+    assert allowed_draft is False
+    assert "Gate 2" in reason
+
+    bug_path.write_text(raw.replace("status: DRAFT", "status: APPROVED", 1), encoding="utf-8")
+    allowed_approved, _ = validate_bug_proposal_gate(bug_path, repo_dir, caps)
+    assert allowed_approved is True
+
+
+@pytest.mark.spec("REQ-BL-01")
+@pytest.mark.bug("ISSUE-104")
+def test_bug_finish_emits_escape_stage_and_consolidates(tmp_path: Path) -> None:
+    """Business Rule: finish_bug_proposal deve persistir escape_stage/RCA no arquivo arquivado e emitir telemetria."""
+    from harness_state.bug import create_bug_proposal, finish_bug_proposal
+    from harness_state.models import BugClassification, EscapeStage, ExecutionWave
+    from harness_state.spec.lifecycle import load_change_proposal
+
+    hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
+    emitted_events: list[dict[str, object]] = []
+    bug_path = create_bug_proposal(
+        title="Escape por sensor ausente",
+        primary_capability="billing",
+        classification=BugClassification.TYPE_A_VIOLATION,
+        spec_hub_dir=hub_dir,
+        req_ids=["REQ-BLG-01"],
+        execution_waves=[
+            ExecutionWave(
+                wave=1,
+                capability="billing",
+                repo="org/demo-repo",
+                requirements=["REQ-BLG-01"],
+                depends_on=[],
+                status="PENDING",
+            )
+        ],
+    )
+
+    result = finish_bug_proposal(
+        bug_path=bug_path,
+        spec_hub_dir=hub_dir,
+        repo_dir=repo_dir,
+        escape_stage=EscapeStage.SENSOR_GAP,
+        ishikawa_axis="Método",
+        root_cause_category="missing_ast_rule",
+        proposed_prevention="Adicionar regra determinística no ast_sensor.py.",
+        issue_id=104,
+        telemetry_sink=emitted_events.append,
+    )
+
+    archived_path = Path(result["archived_path"])
+    assert archived_path.parent == hub_dir / "changes" / "archive"
+    archived = load_change_proposal(archived_path)
+    assert archived.status == "CONSOLIDATED"
+    assert archived.escape_stage == EscapeStage.SENSOR_GAP
+    assert archived.ishikawa_axis == "Método"
+    assert archived.root_cause_category == "missing_ast_rule"
+    assert archived.proposed_prevention == "Adicionar regra determinística no ast_sensor.py."
+
+    assert len(emitted_events) == 1
+    assert emitted_events[0]["escape_stage"] == "sensor_gap"
+    assert emitted_events[0]["primary_capability"] == "billing"
+    assert emitted_events[0]["issue_id"] == 104
+

@@ -1847,6 +1847,70 @@ def mcp_list_tools_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
         console.print(f"- [cyan]{tool['name']}[/cyan]: {tool['description']}")
 
 
+@main.group(name="learn")
+def learn_group() -> None:
+    """Loop de melhoria contínua orientado por sensores e RCAs de bugs."""
+
+
+@learn_group.command(name="synthesize")
+@click.option(
+    "--days",
+    type=int,
+    default=7,
+    show_default=True,
+    help="Janela temporal em dias para leitura de bugs arquivados",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--sensor-events-file",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Arquivo JSON opcional contendo eventos agregados de sensores",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite saída estruturada em JSON",
+)
+def learn_synthesize_cmd(
+    days: int,
+    spec_hub_dir: Path | None,
+    sensor_events_file: Path | None,
+    json_output: bool,
+) -> None:
+    """Sintetiza propostas priorizadas (1=sensor -> 4=role_brief) para PRs HITL."""
+    from harness_state.learner import (
+        format_learning_proposals_markdown,
+        load_archived_bug_events,
+        synthesize_learning_proposals,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    sensor_events: list[dict[str, Any]] = []
+    if sensor_events_file is not None and sensor_events_file.is_file():
+        loaded = json.loads(sensor_events_file.read_text(encoding="utf-8"))
+        if isinstance(loaded, list):
+            sensor_events = loaded
+    bug_events = load_archived_bug_events(target_hub, days=days)
+    proposals = synthesize_learning_proposals(sensor_events, bug_events)
+    if json_output:
+        click.echo(
+            json.dumps(
+                [proposal.model_dump(mode="json") for proposal in proposals],
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return
+    console.print(format_learning_proposals_markdown(proposals))
+
+
 @main.command(name="map-all")
 @click.option(
     "--spec-hub-dir",
