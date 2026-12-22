@@ -121,6 +121,12 @@ jobs:
             --es-url "$ES_URL" \
             --target-guide "$TARGET_GUIDE" \
             --days "$DAYS"
+          if [ -d "spec-hub" ]; then
+            uv run harness learn synthesize \
+              --days "$DAYS" \
+              --spec-hub-dir spec-hub \
+              --json-output > learned_proposals.json
+          fi
 
       - name: Verificar se há novas regras aprendidas
         id: diff-check
