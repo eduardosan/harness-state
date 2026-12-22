@@ -72,7 +72,7 @@ jobs:
         id: app-token
         # Business Rule: Token da app é opcional quando executado em forks ou sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
         continue-on-error: true
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -82,7 +82,7 @@ jobs:
         id: flywheel-app-token
         # Business Rule: Token da app para a org do Flywheel é opcional quando já estamos na mesma org ou rodando em fork; usa app-token como fallback.
         continue-on-error: true
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
