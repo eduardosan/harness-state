@@ -377,6 +377,22 @@ jobs:
             harness install --path . --no-superpowers || true
           fi
 
+          LOCKED_REQ_ARGS=""
+          if [ -f ".harness/spec-lock.json" ]; then
+            LOCKED_REQ_ARGS="$(python3 -c '
+          import json
+          from pathlib import Path
+          data = json.loads(Path(".harness/spec-lock.json").read_text(encoding="utf-8"))
+          print(" ".join(f"--req {r}" for r in data.get("requirements", []) if r))
+          ')"
+            python3 -c '
+          import json
+          from pathlib import Path
+          data = json.loads(Path(".harness/spec-lock.json").read_text(encoding="utf-8"))
+          print(f"Spec lock ativo: {data.get(\"change_id\")} wave={data.get(\"wave\")} cap={data.get(\"capability\")}")
+          '
+          fi
+
           if [[ "$IS_BUG" == "true" ]]; then
             echo "Iniciando execução do ciclo de Bugfix via CLI oficial: harness bug run..."
             # Business Rule: Captura o exit code do agente para reportar o status real (PR draft/falha) no passo subsequente.

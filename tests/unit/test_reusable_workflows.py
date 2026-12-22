@@ -582,5 +582,40 @@ def test_reusable_capabilities_sync_builds_catalog_and_obsidian_base() -> None:
     assert validator.violations == []
 
 
+@pytest.mark.spec("REQ-BL-02")
+def test_reusable_flywheel_learner_invokes_harness_learn_synthesize() -> None:
+    """Business Rule: reusable-flywheel-learner.yml deve acionar `harness learn synthesize` e cumprir CICDValidator."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-learner.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+
+    assert "harness learn synthesize" in raw
+    assert "BOT_APP_ID" in raw
+    assert "learned_proposals.json" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == []
+
+
+@pytest.mark.spec("REQ-AR-02")
+def test_reusable_agentic_harness_consumes_spec_lockfile() -> None:
+    """Business Rule: reusable-agentic-harness.yml deve ler `.harness/spec-lock.json` e cumprir CICDValidator."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-agentic-harness.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+
+    assert ".harness/spec-lock.json" in raw
+    assert "LOCKED_REQ_ARGS" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == []
+
+
 
 
