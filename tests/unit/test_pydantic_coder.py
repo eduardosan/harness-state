@@ -120,3 +120,42 @@ async def test_pydantic_coder_executes_role_pipeline(tmp_path: Path) -> None:
     assert "SPEC-PY-12" in recorder_async.calls[1][1]
     assert "Permission: read_only" in recorder_async.calls[1][1]
     assert "idiom_reviewer" in output_async
+
+
+@pytest.mark.spec("REQ-AR-04")
+@pytest.mark.asyncio
+async def test_pydantic_coder_attaches_mcp_server_for_in_process_tools(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: PydanticCoderRunner expõe tools MCP no brief e usa run_sensors."""
+    from harness_state.mcp_server import create_mcp_server
+
+    hub_dir = tmp_path / "demo-spec-hub"
+    (hub_dir / "capabilities").mkdir(parents=True)
+    spoke_dir = tmp_path / "demo-spoke"
+    (spoke_dir / "src").mkdir(parents=True)
+    (spoke_dir / "src" / "ok.py").write_text("def ok() -> int:\n    return 1\n")
+    spec_path = tmp_path / "CHG-003.md"
+    spec_path.write_text("# CHG-003", encoding="utf-8")
+    task = SubTask(id="t1", repo="demo-spoke", wave=1, branch="agent/t1")
+
+    server = create_mcp_server(hub_dir, tmp_path)
+    recorder = RecordingRoleExecutor()
+    runner = PydanticCoderRunner(role_executor=recorder)
+    runner.attach_mcp_server(server)
+
+    code, _ = await runner.run_task(task=task, spec_path=spec_path, spoke_dir=spoke_dir)
+    assert code == 0
+    assert any("MCP Tools Disponíveis (harness-mcp)" in b for _, b in recorder.calls)
+    assert any("run_sensors" in b and "validate_diff" in b for _, b in recorder.calls)
+
+    # Sem role_executor injetado: VERIFIER executa run_sensors via MCP in-process
+    direct_runner = PydanticCoderRunner()
+    direct_runner.attach_mcp_server(server)
+    steps = direct_runner.execute_role_pipeline(
+        task=task,
+        spec_path=spec_path,
+        spoke_dir=spoke_dir,
+    )
+    verifier_step = next(step for step in steps if step.role.value == "verifier")
+    assert verifier_step.output == "[VERIFIER:MCP passed=True]"

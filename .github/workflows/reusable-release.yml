@@ -115,7 +115,7 @@ jobs:
           fi
 
   pre-release-eval:
-    name: "Autoavaliação Rápida ANTES do corte (DeepEval + Fast Judge)"
+    name: "Autoavaliação Rápida ANTES do corte (Pydantic AI + Fast Judge)"
     needs: release-candidate
     if: needs.release-candidate.outputs.exists == 'false' && inputs.judge_override_reason == ''
     uses: ./.github/workflows/reusable-tag-evaluation.yml

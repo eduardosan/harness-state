@@ -343,7 +343,7 @@ def test_flywheel_operational_reusable_workflows_are_12factor_and_cicd_strict() 
         "reusable-cross-repo-gate.yml": "harness_state.judge",
         "reusable-bug-post-merge.yml": "harness bug finish",
         "reusable-agentic-harness.yml": "harness_state.prepare",
-        "reusable-flywheel-learner.yml": "flywheel.learner",
+        "reusable-flywheel-learner.yml": "harness learn synthesize",
         "reusable-spec-ci.yml": "eval_paths",
         "reusable-tag-evaluation.yml": "harness_state.judge",
     }
@@ -456,8 +456,9 @@ def test_reusable_spec_dispatch_uses_github_app_for_flywheel_and_no_ephemeral_re
     assert "redis_host" in inputs
     assert "redis_port" in inputs
     assert "flywheel_owner" in inputs
+    assert "harness_state_ref" in inputs
     assert "redis:alpine" not in raw
-    assert 'FLYWHEEL_CLONE_TOKEN="${FLYWHEEL_APP_TOKEN:-$GH_TOKEN}"' in raw
+    assert 'uv run --no-project --with "$PKG_SPEC"' in raw
     assert "DISPATCH_TOKEN" not in raw
     assert "harness spec fanout" in raw
     assert 'cp manifest.yaml "$FANOUT_WS/manifest.yaml"' in raw
@@ -739,4 +740,116 @@ def test_reusable_flywheel_release_supports_auditable_judge_override() -> None:
         validator = CICDValidator(repo_root)
         validator.validate_file(wf_path)
         assert validator.violations == [], f"{wf_path.name}: {validator.violations}"
+
+
+@pytest.mark.spec("REQ-AR-04")
+def test_reusable_agentic_harness_provisions_mcp_and_enforces_locked_reqs() -> None:
+    """Business Rule: reusable-agentic-harness provisiona MCP e aplica LOCKED_REQ_ARGS."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-agentic-harness.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+
+    assert "repository: ${{ inputs.spec_hub_repo }}" in raw
+    assert "path: spec-hub" in raw
+    assert "harness mcp config" in raw
+    assert "PydanticCoderRunner" in raw
+    assert "attach_mcp_server" in raw
+    assert "check-traceability $LOCKED_REQ_ARGS" in raw
+    assert "verify-contracts --repo-dir . --spec-hub-dir ../spec-hub" in raw
+    assert "check-drift --repo-dir . --spec-hub-dir ../spec-hub" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == [], validator.violations
+
+
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_operational_workflows_are_multi_flywheel_and_deepeval_free() -> None:
+    """Business Rule: Workflows reutilizáveis são agnósticos de flywheel e sem DeepEval."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+
+    learner_raw = (workflows_dir / "reusable-flywheel-learner.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "python -m flywheel.learner" not in learner_raw
+    assert "harness learn synthesize" in learner_raw
+    assert "repository: ${{ inputs.spec_hub_repo }}" in learner_raw
+
+    gate_raw = (workflows_dir / "reusable-cross-repo-gate.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "repository: ${{ inputs.spec_repo }}" in gate_raw
+    assert "--spec-hub-dir spec-hub" in gate_raw
+
+    bug_raw = (workflows_dir / "reusable-bug-post-merge.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "record_wave_completion" in bug_raw
+    assert "bug_change_path" in bug_raw
+
+    dispatch_raw = (workflows_dir / "reusable-spec-dispatch.yml").read_text(
+        encoding="utf-8"
+    )
+    assert 'default: "eduardosan/agentic-flywheel"' not in dispatch_raw
+    assert "FLYWHEEL_CLONE_TOKEN" not in dispatch_raw
+
+    for wf_path in sorted(workflows_dir.glob("*.yml")):
+        text = wf_path.read_text(encoding="utf-8")
+        assert "DEEPEVAL_TELEMETRY_OPT_OUT" not in text, wf_path.name
+        assert "(DeepEval" not in text, wf_path.name
+
+    checked_reusables = (
+        "reusable-agentic-harness.yml",
+        "reusable-cross-repo-gate.yml",
+        "reusable-flywheel-learner.yml",
+        "reusable-bug-post-merge.yml",
+        "reusable-spec-dispatch.yml",
+        "reusable-spec-ci.yml",
+        "reusable-release.yml",
+        "reusable-flywheel-release.yml",
+        "reusable-tag-evaluation.yml",
+    )
+    for wf_name in checked_reusables:
+        wf_path = workflows_dir / wf_name
+        validator = CICDValidator(repo_root)
+        validator.validate_file(wf_path)
+        assert validator.violations == [], f"{wf_name}: {validator.violations}"
+
+
+@pytest.mark.spec("REQ-QG-04")
+def test_catalog_flywheel_and_common_templates_are_12factor_and_in_sync() -> None:
+    """Business Rule: Templates do catálogo são 12-Factor e release inclui override."""
+    from harness_state.flywheel import render_flywheel_workflows
+    from harness_state.installer import get_catalog_root
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    rendered = render_flywheel_workflows("main")
+    release_tpl = rendered["release.yml"]
+    assert "judge_override_reason" in release_tpl
+    assert "vars.SLACKBOT_REPO" in release_tpl
+    assert "BOT_APP_ID" in release_tpl
+    assert "BOT_PRIVATE_KEY" in release_tpl
+
+    common_tag_gate = (
+        get_catalog_root() / "pipeline" / "common" / "tag-gate.yml"
+    ).read_text(encoding="utf-8")
+    assert "secrets: inherit" not in common_tag_gate
+    assert "OLLAMA_API_KEY" in common_tag_gate
+    assert "OPENAI_API_KEY" in common_tag_gate
+
+    checked_templates = [
+        *sorted((get_catalog_root() / "pipeline" / "flywheel").glob("*.yml")),
+        *sorted((get_catalog_root() / "pipeline" / "hub").glob("*.yml")),
+        get_catalog_root() / "pipeline" / "common" / "tag-gate.yml",
+    ]
+    for tpl_path in checked_templates:
+        validator = CICDValidator(repo_root)
+        validator.validate_file(tpl_path)
+        assert validator.violations == [], f"{tpl_path}: {validator.violations}"
 

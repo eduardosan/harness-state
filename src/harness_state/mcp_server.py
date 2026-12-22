@@ -13,12 +13,15 @@ from harness_state.capabilities import (
     load_all_requirements,
 )
 from harness_state.contracts import verify_contracts_against_ast
+from harness_state.models import RequirementSpec
 from harness_state.runtimes.roles import (
     ROLE_PERMISSIONS,
     AgentRole,
     RoleBriefBuilder,
     load_language_pack,
 )
+from harness_state.sensors.ast_sensor import check_file as check_ast_file
+from harness_state.sensors.cicd_sensor import CICDValidator
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift,
     check_traceability,
@@ -57,17 +60,191 @@ def make_jsonrpc_error(request_id: Any, code: int, message: str) -> dict[str, An
     }
 
 
+def resolve_git_exclude_path(target_dir: Path) -> Path | None:
+    """Localiza `info/exclude` do repositório Git (diretório ou worktree)."""
+    current = target_dir.resolve()
+    for candidate in (current, *current.parents):
+        dot_git = candidate / ".git"
+        if dot_git.is_dir():
+            return dot_git / "info" / "exclude"
+        if dot_git.is_file():
+            raw = dot_git.read_text(encoding="utf-8").strip()
+            if raw.startswith("gitdir:"):
+                gitdir_raw = raw.split(":", 1)[1].strip()
+                gitdir_path = Path(gitdir_raw)
+                if not gitdir_path.is_absolute():
+                    gitdir_path = (candidate / gitdir_path).resolve()
+                return gitdir_path / "info" / "exclude"
+    return None
+
+
+def ensure_git_info_exclude(target_dir: Path, entry: str) -> None:
+    """Registra `entry` em `.git/info/exclude` de forma idempotente."""
+    exclude_path = resolve_git_exclude_path(target_dir)
+    if exclude_path is None:
+        return
+    exclude_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_lines = (
+        exclude_path.read_text(encoding="utf-8").splitlines()
+        if exclude_path.is_file()
+        else []
+    )
+    if entry in existing_lines:
+        return
+    existing_lines.append(entry)
+    exclude_path.write_text("\n".join(existing_lines) + "\n", encoding="utf-8")
+
+
+def collect_sensor_python_targets(
+    repo_dir: Path,
+    files: list[str],
+) -> list[Path]:
+    """Resolve arquivos Python alvo para execução do sensor AST via MCP."""
+    if files:
+        targets: list[Path] = []
+        for raw_file in files:
+            path = Path(raw_file)
+            resolved = path if path.is_absolute() else repo_dir / path
+            if resolved.is_file() and resolved.suffix == ".py":
+                targets.append(resolved)
+        return sorted(targets)
+
+    discovered: list[Path] = []
+    for folder in ("src", "tests"):
+        base = repo_dir / folder
+        if base.is_dir():
+            discovered.extend(sorted(base.rglob("*.py")))
+    return discovered
+
+
+def build_mcp_client_config(
+    spec_hub_dir: Path,
+    workspace_root: Path,
+    client_format: str = "opencode",
+    project_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Gera a configuração JSON canônica do servidor `harness-mcp`.
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        workspace_root: Raiz do workspace contendo os repositórios irmãos.
+        client_format: Formato do cliente MCP (`opencode` ou `mcp-json`).
+        project_dir: Diretório opcional de projeto `uv` para invocar `harness`.
+
+    Returns:
+        Dicionário pronto para serialização JSON no cliente alvo.
+
+    Raises:
+        ValueError: Quando `client_format` não é suportado.
+    """
+    fmt = client_format.strip().lower()
+    base_cmd = (
+        ["uv", "run", "--project", str(project_dir), "--frozen", "harness"]
+        if project_dir is not None
+        else ["harness"]
+    )
+    command = [
+        *base_cmd,
+        "mcp",
+        "serve",
+        "--spec-hub-dir",
+        str(spec_hub_dir),
+        "--workspace-root",
+        str(workspace_root),
+    ]
+    if fmt == "opencode":
+        return {
+            "mcp": {
+                "harness-mcp": {
+                    "type": "local",
+                    "command": command,
+                    "enabled": True,
+                }
+            }
+        }
+    if fmt == "mcp-json":
+        return {
+            "mcpServers": {
+                "harness-mcp": {
+                    "command": command[0],
+                    "args": command[1:],
+                }
+            }
+        }
+    raise ValueError(f"Formato MCP não suportado: {client_format}")
+
+
+def write_mcp_client_config(
+    target_dir: Path,
+    spec_hub_dir: Path,
+    workspace_root: Path,
+    client_format: str = "opencode",
+    project_dir: Path | None = None,
+    exclude_from_git: bool = True,
+) -> Path:
+    """Grava a configuração MCP no diretório alvo preservando chaves existentes.
+
+    Args:
+        target_dir: Diretório onde o arquivo de configuração será gravado.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        workspace_root: Raiz do workspace contendo os repositórios irmãos.
+        client_format: Formato do cliente MCP (`opencode` ou `mcp-json`).
+        project_dir: Diretório opcional de projeto `uv` para invocar `harness`.
+        exclude_from_git: Quando True, protege o arquivo em `.git/info/exclude`.
+
+    Returns:
+        Caminho do arquivo de configuração gerado.
+    """
+    fmt = client_format.strip().lower()
+    payload = build_mcp_client_config(
+        spec_hub_dir=spec_hub_dir,
+        workspace_root=workspace_root,
+        client_format=fmt,
+        project_dir=project_dir,
+    )
+    filename = "opencode.json" if fmt == "opencode" else ".mcp.json"
+    config_path = target_dir / filename
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    merged: dict[str, Any] = {}
+    if config_path.is_file():
+        loaded = json.loads(config_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            merged = loaded
+
+    section_key = "mcp" if fmt == "opencode" else "mcpServers"
+    existing_section = merged.get(section_key)
+    if not isinstance(existing_section, dict):
+        existing_section = {}
+    existing_section.update(payload[section_key])
+    merged[section_key] = existing_section
+
+    config_path.write_text(
+        json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    if exclude_from_git:
+        ensure_git_info_exclude(target_dir, filename)
+    return config_path
+
+
 class HarnessMCPServer:
     """Control Plane local expondo operações determinísticas via MCP stdio/JSON-RPC 2.0."""
 
-    def __init__(self, spec_hub_dir: Path, workspace_root: Path) -> None:
-        """Inicializa o servidor MCP com o spec-hub e workspace alvo."""
+    def __init__(
+        self,
+        spec_hub_dir: Path,
+        workspace_root: Path,
+        validator_runner: Any | None = None,
+    ) -> None:
+        """Inicializa o servidor MCP com o spec-hub, workspace e validador opcional."""
         self.spec_hub_dir = spec_hub_dir
         self.workspace_root = workspace_root
+        self.validator_runner = validator_runner
         self.tools = self._register_tools()
 
     def _register_tools(self) -> dict[str, MCPToolDefinition]:
-        """Registra as 9 tools canônicas com paridade ao motor Python da CLI."""
+        """Registra as 11 tools canônicas com paridade ao motor Python da CLI."""
         definitions = [
             MCPToolDefinition(
                 name="cap_tree",
@@ -179,6 +356,33 @@ class HarnessMCPServer:
                     },
                 },
                 handler=self._tool_advance_gate,
+            ),
+            MCPToolDefinition(
+                name="run_sensors",
+                description="Executa sensores determinísticos AST e CI/CD com feedback estruturado.",
+                input_schema={
+                    "type": "object",
+                    "required": ["repo_dir"],
+                    "properties": {
+                        "repo_dir": {"type": "string"},
+                        "files": {"type": "array", "items": {"type": "string"}},
+                    },
+                },
+                handler=self._tool_run_sensors,
+            ),
+            MCPToolDefinition(
+                name="validate_diff",
+                description="Avalia diff contra requisitos via PydanticValidatorRunner (VERIFIER).",
+                input_schema={
+                    "type": "object",
+                    "required": ["repo_dir"],
+                    "properties": {
+                        "repo_dir": {"type": "string"},
+                        "req_ids": {"type": "array", "items": {"type": "string"}},
+                        "diff": {"type": "string"},
+                    },
+                },
+                handler=self._tool_validate_diff,
             ),
         ]
         return {tool.name: tool for tool in definitions}
@@ -333,6 +537,93 @@ class HarnessMCPServer:
             "consolidated": outcome.consolidated,
             "should_close_origin_issue": outcome.should_close_origin_issue,
             "unblocked_waves": outcome.unblocked_waves,
+        }
+
+    def _tool_run_sensors(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Executa sensores determinísticos AST e CI/CD no repositório informado."""
+        repo_dir = Path(str(args["repo_dir"]))
+        raw_files = [str(item) for item in args.get("files", [])]
+        py_targets = collect_sensor_python_targets(repo_dir, raw_files)
+        ast_violations = [
+            {
+                "file": str(target),
+                "line": violation.line,
+                "code": violation.rule,
+                "message": violation.message,
+            }
+            for target in py_targets
+            for violation in check_ast_file(target)
+        ]
+
+        cicd_violations: list[dict[str, Any]] = []
+        workflows_dir = repo_dir / ".github" / "workflows"
+        checked_workflows: list[str] = []
+        if workflows_dir.is_dir():
+            for wf_path in sorted(workflows_dir.glob("*.yml")):
+                validator = CICDValidator(repo_dir)
+                validator.validate_file(wf_path)
+                checked_workflows.append(str(wf_path))
+                for violation in validator.violations:
+                    cicd_violations.append(
+                        {
+                            "file": str(violation.file_path),
+                            "line": violation.line_number,
+                            "code": violation.code,
+                            "message": violation.message,
+                        }
+                    )
+
+        return {
+            "passed": not ast_violations and not cicd_violations,
+            "ast_violations": ast_violations,
+            "cicd_violations": cicd_violations,
+            "checked_files": [str(path) for path in py_targets] + checked_workflows,
+        }
+
+    def _tool_validate_diff(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Avalia o diff atual via `PydanticValidatorRunner` (`AgentRole.VERIFIER`)."""
+        from harness_state.judge import get_git_diff
+        from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
+
+        repo_dir = Path(str(args["repo_dir"]))
+        req_ids = [str(item) for item in args.get("req_ids", [])]
+        diff_text = str(args.get("diff") or "") or get_git_diff(repo_dir)
+        runner = self.validator_runner or PydanticValidatorRunner()
+
+        all_reqs = load_all_requirements(self.spec_hub_dir)
+        selected = (
+            [(req, path) for req, path in all_reqs if req.req_id in req_ids]
+            if req_ids
+            else all_reqs
+        )
+        if not selected:
+            synthetic = RequirementSpec(
+                req_id="DIFF-CHECK",
+                capability="workspace",
+                phase=1,
+                status="active",
+            )
+            verdict = runner.evaluate_requirement(synthetic, diff_text, "")
+            return {
+                "approved": bool(verdict.approved),
+                "score": int(verdict.score),
+                "evaluations": [verdict.model_dump()],
+            }
+
+        evaluations: list[dict[str, Any]] = []
+        for req, req_path in selected:
+            req_md = req_path.read_text(encoding="utf-8") if req_path.is_file() else ""
+            verdict = runner.evaluate_requirement(req, diff_text, req_md)
+            evaluations.append(verdict.model_dump())
+
+        approved = all(bool(item.get("approved")) for item in evaluations)
+        avg_score = round(
+            sum(int(item.get("score", 0)) for item in evaluations) / len(evaluations)
+        )
+        return {
+            "approved": approved,
+            "score": avg_score,
+            "evaluations": evaluations,
         }
 
     def list_tools(self) -> list[dict[str, Any]]:

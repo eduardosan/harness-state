@@ -45,12 +45,12 @@ concurrency:
 # Ordem canônica das chamadas de LLM na produção do release:
 #   1. guidelines-eval  -> workflow chamado spec-ci.yml, cujo PRIMEIRO job é
 #      fluent-python-eval (harness de Python Fluente que depende do LLM,
-#      DeepEval das fases 1-4), seguido de prompts-eval (diretrizes);
+#      Pydantic AI das fases 1-4), seguido de prompts-eval (diretrizes);
 #   2. evaluate-tag-release -> LLM-as-a-Judge canônico do diff da release,
 #      que só roda com a etapa 1 verde (needs).
 jobs:
   guidelines-eval:
-    name: "Autoavaliação Paralela de Diretrizes (DeepEval)"
+    name: "Autoavaliação Paralela de Diretrizes (Pydantic AI)"
     uses: ./.github/workflows/reusable-spec-ci.yml
     secrets: inherit
 
@@ -114,8 +114,6 @@ jobs:
           OPENAI_BASE_URL: ${{ vars.LLM_INTERNAL_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
           LLM_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
-          DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
-          DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE: "3600"
         run: |
           uv run python -m harness_state.judge \
             --fast \

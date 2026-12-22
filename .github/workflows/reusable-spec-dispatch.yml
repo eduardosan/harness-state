@@ -21,17 +21,22 @@ on:
         type: boolean
         default: false
       flywheel_repo:
-        description: "Repositório do Flywheel Execution Engine responsável pelo fan-out"
+        description: "Repositório opcional do Flywheel (legado; fan-out executa harness-state diretamente)"
         required: false
         type: string
-        default: "eduardosan/agentic-flywheel"
+        default: ""
       flywheel_owner:
-        description: "Owner/org do repositório Flywheel para geração do token da GitHub App"
+        description: "Owner/org opcional do repositório Flywheel para geração do token da GitHub App"
         required: false
         type: string
-        default: "eduardosan"
+        default: ""
       flywheel_ref:
-        description: "Branch ou tag do repositório Flywheel"
+        description: "Branch ou tag opcional do repositório Flywheel"
+        required: false
+        type: string
+        default: "main"
+      harness_state_ref:
+        description: "Ref/tag/branch do harness-state usado para executar fan-out e spec-lock"
         required: false
         type: string
         default: "main"
@@ -80,6 +85,7 @@ jobs:
 
       - name: Gerar Token de Instalação da GitHub App (org do Flywheel)
         id: flywheel-app-token
+        if: inputs.flywheel_owner != ''
         # Business Rule: Token da app para a org do Flywheel é opcional quando já estamos na mesma org ou rodando em fork; usa app-token como fallback.
         continue-on-error: true
         uses: actions/create-github-app-token@v3
@@ -156,6 +162,7 @@ jobs:
           FALLBACK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLYWHEEL_REPO: ${{ inputs.flywheel_repo }}
           FLYWHEEL_REF: ${{ inputs.flywheel_ref }}
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
           SPEC_FILE: ${{ steps.params.outputs.spec_file }}
           PR_NUM: ${{ steps.params.outputs.pr_number }}
           DRY_RUN: ${{ steps.params.outputs.dry_run }}
@@ -182,11 +189,7 @@ jobs:
             exit 0
           fi
 
-          FLYWHEEL_CLONE_TOKEN="${FLYWHEEL_APP_TOKEN:-$GH_TOKEN}"
-          FLYWHEEL_DIR="${RUNNER_TEMP}/flywheel_src"
-          rm -rf "$FLYWHEEL_DIR"
-          git clone --depth 1 --branch "$FLYWHEEL_REF" "https://x-access-token:${FLYWHEEL_CLONE_TOKEN}@github.com/${FLYWHEEL_REPO}.git" "$FLYWHEEL_DIR"
-          uv sync --frozen --project "$FLYWHEEL_DIR"
+          PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}"
 
           echo "Verificando autenticação no GitHub CLI:"
           # Business Rule: Verificação não-bloqueante de autenticação para fins de telemetria e diagnóstico.
@@ -195,11 +198,11 @@ jobs:
           FANOUT_WS="${RUNNER_TEMP}/fanout_workspace"
           rm -rf "$FANOUT_WS"
           mkdir -p "$FANOUT_WS"
-          # O Flywheel só respeita --workspace-root quando contém manifest.yaml ou um spec-hub.
+          # O motor só respeita --workspace-root quando contém manifest.yaml ou um spec-hub.
           cp manifest.yaml "$FANOUT_WS/manifest.yaml"
 
           if [[ "$SPEC_FILE" == changes/active/* ]]; then
-            LOCK_WAVES="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+            LOCK_WAVES="$(uv run --no-project --with "$PKG_SPEC" python -c '
           import json, sys
           from pathlib import Path
           from harness_state.spec.lifecycle import load_change_proposal
@@ -210,7 +213,7 @@ jobs:
           print(json.dumps([w.model_dump() for w in active]))
           ' "$SPEC_FILE")"
 
-            CHANGE_ID="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+            CHANGE_ID="$(uv run --no-project --with "$PKG_SPEC" python -c '
           import sys
           from pathlib import Path
           from harness_state.spec.lifecycle import load_change_proposal
@@ -227,7 +230,7 @@ jobs:
               spoke_dir="${FANOUT_WS}/${repo_name}"
               echo "Clonando spoke ${repo_slug} para emitir .harness/spec-lock.json (onda ${wave_num})..."
               git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${repo_slug}.git" "$spoke_dir"
-              uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+              uv run --no-project --with "$PKG_SPEC" python -c '
           import os, sys
           from pathlib import Path
           from harness_state.spec.lifecycle import generate_spec_lockfile, load_change_proposal, write_spec_lockfile
@@ -255,7 +258,7 @@ jobs:
               fi
               PUSHED_LOCK_COUNT=$((PUSHED_LOCK_COUNT + 1))
               echo "✓ Lockfile .harness/spec-lock.json publicado em ${repo_slug} (${LOCK_BRANCH})"
-            done < <(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+            done < <(uv run --no-project --with "$PKG_SPEC" python -c '
           import json, sys
           for w in json.loads(sys.argv[1]):
               print(f"{w[\"wave\"]}\t{w[\"repo\"]}")
@@ -267,7 +270,7 @@ jobs:
             exit 0
           fi
 
-          TARGET_REPOS="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          TARGET_REPOS="$(uv run --no-project --with "$PKG_SPEC" python -c '
           import sys, yaml
           from pathlib import Path
           from harness_state.spec.lifecycle import extract_yaml_frontmatter
@@ -280,7 +283,7 @@ jobs:
           print("\n".join(repos))
           ' "$SPEC_FILE")"
 
-          SPEC_ID="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c '
+          SPEC_ID="$(uv run --no-project --with "$PKG_SPEC" python -c '
           import sys
           from pathlib import Path
           from harness_state.spec.lifecycle import extract_yaml_frontmatter
@@ -303,7 +306,7 @@ jobs:
             git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${repo_slug}.git" "${FANOUT_WS}/${repo_name}"
           done <<< "$TARGET_REPOS"
 
-          uv run --project "$FLYWHEEL_DIR" --frozen harness spec fanout \
+          uv run --no-project --with "$PKG_SPEC" harness spec fanout \
             "$SPEC_FILE" \
             -m manifest.yaml \
             --workspace-root "$FANOUT_WS"
@@ -315,7 +318,7 @@ jobs:
             repo_name="${repo_slug##*/}"
             spoke_dir="${FANOUT_WS}/${repo_name}"
             if [ -n "$(git -C "$spoke_dir" status --porcelain specs/)" ]; then
-              SPOKE_BRANCH="$(uv run --project "$FLYWHEEL_DIR" --frozen python -c "import sys; from pathlib import Path; from harness_state.spec.lifecycle import extract_yaml_frontmatter; cand = Path(sys.argv[1]) / 'specs' / f'{sys.argv[2]}.md'; fm = extract_yaml_frontmatter(cand.read_text(encoding='utf-8'))[0] if cand.is_file() else {}; print(str(fm.get('branch') or '').strip())" "$spoke_dir" "${SPEC_ID:-SPEC}")"
+              SPOKE_BRANCH="$(uv run --no-project --with "$PKG_SPEC" python -c "import sys; from pathlib import Path; from harness_state.spec.lifecycle import extract_yaml_frontmatter; cand = Path(sys.argv[1]) / 'specs' / f'{sys.argv[2]}.md'; fm = extract_yaml_frontmatter(cand.read_text(encoding='utf-8'))[0] if cand.is_file() else {}; print(str(fm.get('branch') or '').strip())" "$spoke_dir" "${SPEC_ID:-SPEC}")"
               TARGET_BRANCH="${SPOKE_BRANCH:-$BRANCH_NAME}"
               git -C "$spoke_dir" config user.name "agentic-flywheel-bot[bot]"
               git -C "$spoke_dir" config user.email "agentic-flywheel-bot[bot]@users.noreply.github.com"

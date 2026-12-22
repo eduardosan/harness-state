@@ -96,6 +96,8 @@ def build_task_prompt(issue: Issue, max_issue_chars: int = 4000) -> str:
         "  - NUNCA submeta alteracoes diretamente na branch main ou master.\n"
         "  - NUNCA crie ou altere qualquer git tag.\n"
         "  - Siga rigorosamente TDD: teste antes de implementar correcao.\n"
+        "  - Use o servidor MCP harness-mcp (get_role_brief, get_language_rules, "
+        "run_sensors, verify_code, check_drift) quando disponivel.\n"
     )
 
     prompt = (

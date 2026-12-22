@@ -1,6 +1,6 @@
-name: Reusable Spec Guidelines DeepEval Validation
+name: Reusable Spec Guidelines Pydantic AI Validation
 
-# Validação das diretrizes normativas via DeepEval em execução única (respeitando
+# Validação das diretrizes normativas via Pydantic AI em execução única (respeitando
 # a diretriz de controle de recursos do servidor Ollama: 1 operação por vez)
 # com aceleração via cache inteligente baseado no hash das especificações e diretrizes.
 
@@ -13,7 +13,7 @@ on:
         type: string
         default: "evals-guidelines"
       eval_paths:
-        description: "Caminhos de testes DeepEval separados por espaço"
+        description: "Caminhos de testes Pydantic AI separados por espaço"
         required: false
         type: string
         default: "tests/evals/test_fluent_python_phase1.py tests/evals/test_fluent_python_phase2.py tests/evals/test_fluent_python_phase3.py tests/evals/test_fluent_python_phase4.py tests/evals/test_system_prompts.py"
@@ -41,7 +41,7 @@ permissions:
 
 jobs:
   guidelines-eval:
-    name: "Avaliação de Diretrizes e Python Fluente (DeepEval + Cache)"
+    name: "Avaliação de Diretrizes e Python Fluente (Pydantic AI + Cache)"
     runs-on: ${{ inputs.runs_on || 'self-hosted' }}
     steps:
       - uses: actions/checkout@v7
@@ -70,10 +70,9 @@ jobs:
           path: .harness/eval_cache_passed
           key: ${{ inputs.cache-prefix || 'evals-guidelines' }}-${{ steps.guideline-hash.outputs.hash }}
 
-      - name: Executar Avaliação de Diretrizes (DeepEval)
+      - name: Executar Avaliação de Diretrizes (Pydantic AI)
         if: steps.eval-cache.outputs.cache-hit != 'true'
         env:
-          DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
           OPENAI_BASE_URL: ${{ inputs.llm_internal_base_url || vars.LLM_INTERNAL_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
           LLM_JUDGE_MODEL: ${{ vars.LLM_JUDGE_MODEL }}

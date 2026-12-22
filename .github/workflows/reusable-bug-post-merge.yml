@@ -23,6 +23,16 @@ on:
         required: false
         default: ""
         type: string
+      bug_change_path:
+        description: "Caminho relativo do BUG-XXX no Spec Hub para avançar onda (opcional)"
+        required: false
+        default: ""
+        type: string
+      wave_number:
+        description: "Número da onda concluída do BUG-XXX (opcional)"
+        required: false
+        default: ""
+        type: string
       spec_hub_org:
         description: "Owner/organização para emissão do token da GitHub App"
         required: false
@@ -170,3 +180,31 @@ jobs:
             ${PR_NUM:+--pr "$PR_NUM"} \
             ${SPOKE:+--spoke "$SPOKE"} \
             ${REPO:+--repo "$REPO"}
+
+      - name: Checkout do Spec Hub para avançar onda do Bug
+        if: inputs.spec_hub_repo != '' && inputs.bug_change_path != '' && inputs.wave_number != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.spec_hub_repo }}
+          token: ${{ steps.app-token.outputs.token }}
+          path: spec-hub
+          clean: true
+
+      - name: Avançar Onda do Bug no Spec Hub (advance_gate)
+        if: inputs.spec_hub_repo != '' && inputs.bug_change_path != '' && inputs.wave_number != ''
+        env:
+          BUG_CHANGE_PATH: ${{ inputs.bug_change_path }}
+          WAVE_NUMBER: ${{ inputs.wave_number }}
+        run: |
+          set -eo pipefail
+          uv run python -c '
+          import os
+          from pathlib import Path
+          from harness_state.spec.lifecycle import record_wave_completion
+
+          hub = Path("spec-hub")
+          target = hub / os.environ["BUG_CHANGE_PATH"]
+          wave = int(os.environ["WAVE_NUMBER"])
+          outcome = record_wave_completion(target, wave, hub)
+          print(f"Gate avançado: {outcome.change_id} wave={outcome.wave} status={outcome.wave_status} event={outcome.lifecycle_event}")
+          '
