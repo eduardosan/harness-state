@@ -667,3 +667,44 @@ def test_create_pull_request_workflows_avoid_duplicate_auth_header() -> None:
 
     assert expected_workflows.issubset(found_workflows)
 
+
+def test_release_workflows_support_auditable_hitl_judge_override_on_dispatch_only() -> (
+    None
+):
+    """Business Rule: Override HITL do LLM Judge existe apenas via workflow_dispatch e preserva tests/pyright."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+
+    release_path = workflows_dir / "release.yml"
+    reusable_path = workflows_dir / "reusable-release.yml"
+    release_raw = release_path.read_text(encoding="utf-8")
+    reusable_raw = reusable_path.read_text(encoding="utf-8")
+
+    release_data = yaml.safe_load(release_raw)
+    reusable_data = yaml.safe_load(reusable_raw)
+    release_on = release_data.get("on") or release_data.get(True)
+    reusable_on = reusable_data.get("on") or reusable_data.get(True)
+
+    assert "judge_override_reason" in release_on["workflow_dispatch"]["inputs"]
+    assert (
+        "github.event_name == 'workflow_dispatch' && inputs.judge_override_reason || ''"
+        in release_raw
+    )
+    assert "judge_override_reason" in reusable_on["workflow_call"]["inputs"]
+    assert "judge_override_reason" in reusable_on["workflow_dispatch"]["inputs"]
+
+    jobs = reusable_data["jobs"]
+    assert "if" not in jobs["tests"]
+    assert "inputs.judge_override_reason == ''" in str(jobs["pre-release-eval"]["if"])
+    tag_if = str(jobs["tag-and-release"]["if"])
+    assert "needs.release-candidate.result == 'success'" in tag_if
+    assert "inputs.judge_override_reason != ''" in tag_if
+    assert "Override HITL do LLM Judge aprovado por @${ACTOR}" in reusable_raw
+
+    for wf_path in (release_path, reusable_path):
+        validator = CICDValidator(repo_root)
+        validator.validate_file(wf_path)
+        assert validator.violations == [], f"{wf_path.name}: {validator.violations}"
+

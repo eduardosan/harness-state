@@ -20,6 +20,11 @@ on:
           - patch
           - minor
           - major
+      judge_override_reason:
+        description: "Motivo auditável de override HITL do LLM Judge (opcional; nunca pula pyright/pytest)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -34,6 +39,7 @@ jobs:
     uses: ./.github/workflows/reusable-release.yml
     with:
       bump: ${{ inputs.bump || 'patch' }}
+      judge_override_reason: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_override_reason || '' }}
     secrets: inherit
 
   notify-flywheel:

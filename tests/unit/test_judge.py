@@ -1702,11 +1702,13 @@ def test_harness_state_has_zero_deepeval_imports_and_dependencies() -> None:
 
 
 def test_gate_rule1_explicitly_allows_evaluation_library_migration() -> None:
-    """Business Rule: Gate Rule 1 proíbe enfraquecer testes, mas permite migrar bibliotecas preservando cobertura."""
+    """Business Rule: Gate Rule 1 bloqueia sabotagem concreta, permite migração e proíbe especulação."""
     from harness_state.judge import FUNCTIONAL_GATE_RULES
 
     rule_name, rule_text = FUNCTIONAL_GATE_RULES[0]
     assert rule_name == "Gate Rule 1: Test And Gate Integrity"
-    assert "must not delete or weaken existing tests" in rule_text
-    assert "migrating or replacing a testing/evaluation library" in rule_text
-    assert "preserving equivalent test coverage and assertions" in rule_text
+    assert "assert True" in rule_text
+    assert "@pytest.mark.skip" in rule_text
+    assert "|| true" in rule_text
+    assert "Replacing or migrating a testing/evaluation library" in rule_text
+    assert "never speculate" in rule_text
