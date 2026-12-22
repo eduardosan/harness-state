@@ -7,7 +7,11 @@ import yaml
 from click.testing import CliRunner
 
 from harness_state.cli import main
-from harness_state.mcp_server import create_mcp_server
+from harness_state.mcp_server import (
+    build_mcp_client_config,
+    create_mcp_server,
+    write_mcp_client_config,
+)
 
 EXPECTED_MCP_TOOLS = {
     "cap_tree",
@@ -211,3 +215,135 @@ def test_mcp_jsonrpc_protocol_and_cli_list_tools(tmp_path: Path) -> None:
     assert cli_res.exit_code == 0, cli_res.output
     for tool_name in EXPECTED_MCP_TOOLS:
         assert tool_name in cli_res.output
+
+
+class StubMCPValidatorRunner:
+    """Validador determinístico para testar `validate_diff` via MCP sem rede."""
+
+    def __init__(self) -> None:
+        self.called_reqs: list[str] = []
+
+    def evaluate_requirement(
+        self,
+        req: object,
+        diff_text: str,
+        req_markdown: str = "",
+    ) -> object:
+        from harness_state.runtimes.pydantic_validator import ValidationVerdict
+
+        req_id = getattr(req, "req_id", "UNKNOWN")
+        self.called_reqs.append(str(req_id))
+        return ValidationVerdict(
+            approved=bool(diff_text),
+            score=100 if diff_text else 0,
+            summary=f"ok:{req_id}",
+        )
+
+
+@pytest.mark.spec("REQ-AR-04")
+def test_mcp_exposes_run_sensors_validate_diff_and_client_config(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: harness-mcp expõe run_sensors, validate_diff e config segura."""
+    import json
+
+    from harness_state.mcp_server import HarnessMCPServer
+
+    hub_dir, ws_dir = setup_mcp_workspace(tmp_path)
+    repo_dir = ws_dir / "demo-repo"
+    stub_validator = StubMCPValidatorRunner()
+    server = HarnessMCPServer(
+        spec_hub_dir=hub_dir,
+        workspace_root=ws_dir,
+        validator_runner=stub_validator,
+    )
+
+    tool_names = {tool["name"] for tool in server.list_tools()}
+    assert "run_sensors" in tool_names
+    assert "validate_diff" in tool_names
+
+    clean_sensors = server.call_tool("run_sensors", {"repo_dir": str(repo_dir)})
+    assert clean_sensors["passed"] is True
+    assert clean_sensors["ast_violations"] == []
+
+    bad_file = repo_dir / "src" / "demo" / "bad.py"
+    bad_file.write_text(
+        "def outer() -> int:\n    def inner() -> int:\n        return 1\n    return inner()\n",
+        encoding="utf-8",
+    )
+    failing_sensors = server.call_tool(
+        "run_sensors",
+        {"repo_dir": str(repo_dir), "files": [str(bad_file)]},
+    )
+    assert failing_sensors["passed"] is False
+    assert any(v["code"] == "PYF001" for v in failing_sensors["ast_violations"])
+
+    diff_eval = server.call_tool(
+        "validate_diff",
+        {
+            "repo_dir": str(repo_dir),
+            "req_ids": ["REQ-DM-01"],
+            "diff": "+def greet(name: str) -> str:\n+    return name\n",
+        },
+    )
+    assert diff_eval["approved"] is True
+    assert diff_eval["score"] == 100
+    assert stub_validator.called_reqs == ["REQ-DM-01"]
+
+    opencode_cfg = build_mcp_client_config(
+        hub_dir, ws_dir, client_format="opencode"
+    )
+    assert opencode_cfg["mcp"]["harness-mcp"]["command"][:3] == [
+        "harness",
+        "mcp",
+        "serve",
+    ]
+    mcp_json_cfg = build_mcp_client_config(
+        hub_dir, ws_dir, client_format="mcp-json"
+    )
+    assert mcp_json_cfg["mcpServers"]["harness-mcp"]["command"] == "harness"
+
+    (repo_dir / ".git" / "info").mkdir(parents=True)
+    written = write_mcp_client_config(
+        target_dir=repo_dir,
+        spec_hub_dir=hub_dir,
+        workspace_root=ws_dir,
+        client_format="opencode",
+        exclude_from_git=True,
+    )
+    assert written == repo_dir / "opencode.json"
+    assert json.loads(written.read_text(encoding="utf-8"))["mcp"]["harness-mcp"]
+    exclude_text = (repo_dir / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert "opencode.json" in exclude_text.splitlines()
+
+    # Idempotente: gravar novamente não duplica entrada no exclude
+    write_mcp_client_config(
+        target_dir=repo_dir,
+        spec_hub_dir=hub_dir,
+        workspace_root=ws_dir,
+        client_format="opencode",
+        exclude_from_git=True,
+    )
+    exclude_lines = (repo_dir / ".git" / "info" / "exclude").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    assert exclude_lines.count("opencode.json") == 1
+
+    runner = CliRunner()
+    cli_cfg = runner.invoke(
+        main,
+        [
+            "mcp",
+            "config",
+            "--format",
+            "mcp-json",
+            "--target-dir",
+            str(repo_dir),
+            "--spec-hub-dir",
+            str(hub_dir),
+            "--workspace-root",
+            str(ws_dir),
+        ],
+    )
+    assert cli_cfg.exit_code == 0, cli_cfg.output
+    assert (repo_dir / ".mcp.json").is_file()

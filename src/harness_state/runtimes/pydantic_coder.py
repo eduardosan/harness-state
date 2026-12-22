@@ -132,6 +132,7 @@ class PydanticCoderRunner:
         role_executor: Callable[[AgentRole, str, Path], Any] | None = None,
         brief_builder: RoleBriefBuilder | None = None,
         validator_runner: PydanticValidatorRunner | None = None,
+        mcp_server: Any | None = None,
     ) -> None:
         """Inicializa o runner com configuração opcional e executores plugáveis.
 
@@ -141,12 +142,18 @@ class PydanticCoderRunner:
             role_executor: Executor opcional chamado por papel (`role, brief, spoke_dir`).
             brief_builder: Construtor de briefs isolados por papel.
             validator_runner: Agente Pydantic AI unificado para `AgentRole.VERIFIER`.
+            mcp_server: Instância opcional de `HarnessMCPServer` in-process.
         """
         self.config = config or resolve_pydantic_coder_settings()
         self.agent_executor = agent_executor
         self.role_executor = role_executor
         self.brief_builder = brief_builder or RoleBriefBuilder()
         self.validator_runner = validator_runner
+        self.mcp_server = mcp_server
+
+    def attach_mcp_server(self, mcp_server: Any) -> None:
+        """Conecta uma instância de `HarnessMCPServer` in-process ao runner."""
+        self.mcp_server = mcp_server
 
     def _invoke_role(
         self,
@@ -158,6 +165,15 @@ class PydanticCoderRunner:
     ) -> RoleStepResult:
         """Executa um único papel com seu brief isolado."""
         brief = self.brief_builder.build(role, change, target_files, diff=diff)
+        if self.mcp_server is not None:
+            tool_names = [
+                str(tool["name"]) for tool in self.mcp_server.list_tools()
+            ]
+            brief = (
+                f"{brief}\n\n"
+                "## MCP Tools Disponíveis (harness-mcp)\n"
+                f"- {', '.join(tool_names)}"
+            )
         permission = ROLE_PERMISSIONS[role]
         if self.role_executor is not None:
             output = str(self.role_executor(role, brief, spoke_dir))
@@ -167,6 +183,15 @@ class PydanticCoderRunner:
             )
             status = "APPROVED" if verdict.approved else "REJECTED"
             output = f"[VERIFIER:{status} {verdict.score}/100] {verdict.summary}"
+        elif (
+            role == AgentRole.VERIFIER
+            and self.mcp_server is not None
+            and spoke_dir.is_dir()
+        ):
+            sensor_result = self.mcp_server.call_tool(
+                "run_sensors", {"repo_dir": str(spoke_dir)}
+            )
+            output = f"[VERIFIER:MCP passed={sensor_result['passed']}]"
         elif not self.is_pydantic_ai_available():
             output = (
                 f"[PydanticCoderRunner] Papel {role.value} simulado "

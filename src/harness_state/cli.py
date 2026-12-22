@@ -1847,6 +1847,90 @@ def mcp_list_tools_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
         console.print(f"- [cyan]{tool['name']}[/cyan]: {tool['description']}")
 
 
+@mcp_group.command(name="config")
+@click.option(
+    "--format",
+    "client_format",
+    type=click.Choice(["opencode", "mcp-json"]),
+    default="opencode",
+    show_default=True,
+    help="Formato do arquivo de configuração MCP do cliente",
+)
+@click.option(
+    "--target-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Diretório onde o arquivo de configuração será gravado",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do workspace contendo os repositórios irmãos",
+)
+@click.option(
+    "--project-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório opcional do projeto uv que provê o comando `harness`",
+)
+@click.option(
+    "--no-git-exclude",
+    is_flag=True,
+    default=False,
+    help="Não registrar o arquivo gerado em .git/info/exclude",
+)
+@click.option(
+    "--stdout",
+    is_flag=True,
+    default=False,
+    help="Imprime o JSON gerado na saída padrão sem gravar em disco",
+)
+def mcp_config_cmd(
+    client_format: str,
+    target_dir: Path,
+    spec_hub_dir: Path | None,
+    workspace_root: Path,
+    project_dir: Path | None,
+    no_git_exclude: bool,
+    stdout: bool,
+) -> None:
+    """Gera a configuração JSON canônica do servidor `harness-mcp`."""
+    from harness_state.mcp_server import (
+        build_mcp_client_config,
+        write_mcp_client_config,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    if stdout:
+        payload = build_mcp_client_config(
+            spec_hub_dir=target_hub,
+            workspace_root=workspace_root,
+            client_format=client_format,
+            project_dir=project_dir,
+        )
+        click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+
+    config_path = write_mcp_client_config(
+        target_dir=target_dir,
+        spec_hub_dir=target_hub,
+        workspace_root=workspace_root,
+        client_format=client_format,
+        project_dir=project_dir,
+        exclude_from_git=not no_git_exclude,
+    )
+    console.print(f"[green]✓[/green] Config MCP gravada em {config_path}")
+
+
 @main.group(name="learn")
 def learn_group() -> None:
     """Loop de melhoria contínua orientado por sensores e RCAs de bugs."""

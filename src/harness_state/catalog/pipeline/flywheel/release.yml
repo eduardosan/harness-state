@@ -18,6 +18,11 @@ on:
           - patch
           - minor
           - major
+      judge_override_reason:
+        description: "Motivo auditável de override HITL do LLM Judge (opcional; vazio mantém o Judge obrigatório)"
+        required: false
+        default: ""
+        type: string
   pull_request_review:
     types: [submitted]
 
@@ -36,6 +41,10 @@ jobs:
       bump: ${{ inputs.bump || '' }}
       runs_on_gate: self-hosted
       fast: true
+      slackbot_repo: ${{ vars.SLACKBOT_REPO }}
+      judge_override_reason: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_override_reason || '' }}
     secrets:
       OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      BOT_APP_ID: ${{ secrets.BOT_APP_ID }}
+      BOT_PRIVATE_KEY: ${{ secrets.BOT_PRIVATE_KEY }}

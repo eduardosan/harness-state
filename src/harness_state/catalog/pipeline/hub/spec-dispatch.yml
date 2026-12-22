@@ -38,6 +38,7 @@ jobs:
       spec_path: ${{ inputs.spec_path || '' }}
       hub_pr_number: ${{ inputs.hub_pr_number || '' }}
       dry_run: ${{ inputs.dry_run || false }}
+      harness_state_ref: '__HARNESS_REF__'
       flywheel_repo: '__FLYWHEEL_REPO__'
       redis_host: ${{ vars.HARNESS_REDIS_HOST || '' }}
       redis_port: ${{ vars.HARNESS_REDIS_PORT || '' }}

@@ -270,17 +270,21 @@ jobs:
       - name: Validar dependências do ambiente (Runner)
         run: |
           set -eo pipefail
-          for cmd in gh just uv aider flock; do
+          for cmd in gh just uv flock; do
             if ! command -v "$cmd" >/dev/null 2>&1; then
               echo "ERRO: O comando '$cmd' não está instalado ou não está no PATH do Runner."
               exit 1
             fi
           done
-          echo "Todas as dependências estão instaladas:"
+          echo "Todas as dependências obrigatórias estão instaladas:"
           gh --version | head -n 1
           just --version
           uv --version
-          aider --version
+          if command -v aider >/dev/null 2>&1; then
+            aider --version
+          else
+            echo "AVISO: aider ausente; fallback in-process via pydantic-coder disponível."
+          fi
 
       - name: Checkout do Flywheel Hub (para CLI e Cross-Repo Gate)
         uses: actions/checkout@v7
@@ -330,6 +334,26 @@ jobs:
           repository: ${{ needs.prepare.outputs.target_repo }}
           token: ${{ steps.app-token.outputs.token }}
           path: target-repo
+          clean: true
+
+      - name: Gerar Token da GitHub App para o Spec Hub
+        id: spec-hub-app-token
+        if: inputs.spec_hub_repo != ''
+        # Business Rule: Token dedicado ao Spec Hub é opcional quando o mesmo owner já cobre acesso via flywheel-app-token ou app-token.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ inputs.spec_hub_org || github.repository_owner }}
+
+      - name: Checkout do Spec Hub (somente leitura para harness-mcp)
+        if: inputs.spec_hub_repo != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.spec_hub_repo }}
+          token: ${{ steps.spec-hub-app-token.outputs.token || steps.flywheel-app-token.outputs.token || steps.app-token.outputs.token }}
+          path: spec-hub
           clean: true
 
       - name: Baixar Wheels Privados do Workflow de Origem (Vendor Artifacts)
@@ -393,6 +417,16 @@ jobs:
           '
           fi
 
+          if [ -d "../spec-hub" ]; then
+            echo "Provisionando configuração efêmera do servidor harness-mcp..."
+            uv run --project ../flywheel-hub --frozen harness mcp config \
+              --format opencode \
+              --target-dir . \
+              --spec-hub-dir ../spec-hub \
+              --workspace-root .. \
+              --project-dir ../flywheel-hub
+          fi
+
           if [[ "$IS_BUG" == "true" ]]; then
             echo "Iniciando execução do ciclo de Bugfix via CLI oficial: harness bug run..."
             # Business Rule: Captura o exit code do agente para reportar o status real (PR draft/falha) no passo subsequente.
@@ -401,19 +435,40 @@ jobs:
             EXIT_CODE=$?
             set -e
           else
-            echo "Iniciando execução do agente OpenCode Headless sob lock atômico..."
-            # Business Rule: Captura exit code do agente primário para acionar fallback determinístico (aider) e abrir PR draft quando just verify reprovar (exit 10).
+            echo "Iniciando execução do agente OpenCode Headless (com harness-mcp) sob lock atômico..."
+            # Business Rule: Captura exit code do agente primário para acionar fallback pydantic-coder (in-process) / aider e abrir PR draft quando verificação reprovar (exit 10).
             set +e
             AGENT_EXIT=1
             if command -v opencode >/dev/null 2>&1; then
               flock -w 60 /var/lock/llm.lock opencode run --model "${LLM_MODEL}" --auto "$(cat ../runner_task/prompt.md)"
               AGENT_EXIT=$?
             else
-              echo "OpenCode não encontrado no runner; indo direto para o fallback."
+              echo "OpenCode não encontrado no runner; acionando fallback pydantic-coder."
             fi
 
             if [[ $AGENT_EXIT -ne 0 ]]; then
-              echo "Recursos indisponíveis ou falha no OpenCode (exit code $AGENT_EXIT); executando fallback via aider + openai/agentic-qwen:7b..."
+              echo "Falha ou indisponibilidade no OpenCode (exit code $AGENT_EXIT); executando fallback in-process via PydanticCoderRunner + harness-mcp..."
+              flock -w 60 /var/lock/llm.lock uv run --project ../flywheel-hub --frozen python -c '
+          import asyncio
+          from pathlib import Path
+          from harness_state.mcp_server import create_mcp_server
+          from harness_state.models import SubTask
+          from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
+
+          runner = PydanticCoderRunner()
+          spec_hub = Path("../spec-hub")
+          if spec_hub.is_dir():
+              runner.attach_mcp_server(create_mcp_server(spec_hub, Path("..")))
+          task = SubTask(id="ci-fallback", repo=Path(".").resolve().name, wave=1, branch="HEAD")
+          code, output = asyncio.run(runner.run_task(task=task, spec_path=Path("../runner_task/prompt.md"), spoke_dir=Path(".")))
+          print(output)
+          raise SystemExit(code)
+          '
+              AGENT_EXIT=$?
+            fi
+
+            if [[ $AGENT_EXIT -ne 0 ]] && command -v aider >/dev/null 2>&1; then
+              echo "Fallback pydantic-coder falhou (exit code $AGENT_EXIT); executando último recurso via aider..."
               flock -w 60 /var/lock/llm.lock aider \
                 --model "openai/agentic-qwen:7b" \
                 --yes-always --no-show-model-warnings --no-check-update --no-analytics \
@@ -425,8 +480,22 @@ jobs:
               echo "Falha crítica durante a execução do agente (exit code $AGENT_EXIT)."
               EXIT_CODE=1
             elif just verify; then
-              echo "Verificação canônica concluída com sucesso!"
-              EXIT_CODE=0
+              if [ -n "$LOCKED_REQ_ARGS" ] && [ -d "../spec-hub" ]; then
+                echo "Executando Quality Gates para requisitos travados: ${LOCKED_REQ_ARGS}"
+                # shellcheck disable=SC2086
+                if uv run --project ../flywheel-hub --frozen harness cap check-traceability $LOCKED_REQ_ARGS --repo-dir . && \
+                   uv run --project ../flywheel-hub --frozen harness cap verify-contracts --repo-dir . --spec-hub-dir ../spec-hub && \
+                   uv run --project ../flywheel-hub --frozen harness cap check-drift --repo-dir . --spec-hub-dir ../spec-hub; then
+                  echo "Verificação canônica e spec-lock concluídos com sucesso!"
+                  EXIT_CODE=0
+                else
+                  echo "Quality Gates do spec-lock reprovaram o diff."
+                  EXIT_CODE=10
+                fi
+              else
+                echo "Verificação canônica concluída com sucesso!"
+                EXIT_CODE=0
+              fi
             else
               echo "Sensores determinísticos reprovaram o diff após as alterações do agente."
               EXIT_CODE=10
@@ -558,4 +627,4 @@ jobs:
         run: |
           set -eo pipefail
           echo "Sanitizando workspace do runner persistente..."
-          rm -rf target-repo flywheel-hub runner_task task_artifacts issue.json
+          rm -rf target-repo flywheel-hub spec-hub runner_task task_artifacts issue.json

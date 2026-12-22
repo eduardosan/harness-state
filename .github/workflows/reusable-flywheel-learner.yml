@@ -109,6 +109,26 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Gerar Token de Instalação da GitHub App
+        id: app-token
+        # Business Rule: Token da app é opcional quando executado sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ inputs.spec_hub_org || github.repository_owner }}
+
+      - name: Checkout do Spec Hub (somente leitura)
+        if: inputs.spec_hub_repo != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.spec_hub_repo }}
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          path: spec-hub
+          persist-credentials: false
+          clean: true
+
       - name: Sincronizar Dependências com uv
         run: uv sync
 
@@ -118,16 +138,24 @@ jobs:
           DAYS: ${{ inputs.days }}
         run: |
           set -eo pipefail
-          echo "Consultando telemetria e sintetizando regras arquiteturais..."
-          uv run python -m flywheel.learner \
-            --es-url "$ES_URL" \
-            --target-guide "$TARGET_GUIDE" \
-            --days "$DAYS"
+          echo "Sintetizando propostas de aprendizado contínuo via harness-state..."
           if [ -d "spec-hub" ]; then
             uv run harness learn synthesize \
               --days "$DAYS" \
               --spec-hub-dir spec-hub \
               --json-output > learned_proposals.json
+            mkdir -p "$(dirname "$TARGET_GUIDE")"
+            uv run harness learn synthesize \
+              --days "$DAYS" \
+              --spec-hub-dir spec-hub > "${TARGET_GUIDE}.candidate"
+            if [ -s "${TARGET_GUIDE}.candidate" ]; then
+              mv "${TARGET_GUIDE}.candidate" "$TARGET_GUIDE"
+            else
+              rm -f "${TARGET_GUIDE}.candidate"
+            fi
+          else
+            echo "Spec Hub não configurado neste run; registrando lista vazia de propostas."
+            echo "[]" > learned_proposals.json
           fi
 
       - name: Verificar se há novas regras aprendidas
@@ -142,17 +170,6 @@ jobs:
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Gerar Token de Instalação da GitHub App
-        id: app-token
-        if: steps.diff-check.outputs.has_changes == 'true'
-        # Business Rule: Token da app é opcional quando executado sem segredos de app configurados; usa GITHUB_TOKEN como fallback.
-        continue-on-error: true
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ secrets.BOT_APP_ID }}
-          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-
       - name: Criar Pull Request com Novas Regras Aprendidas
         if: steps.diff-check.outputs.has_changes == 'true'
         uses: peter-evans/create-pull-request@v8
@@ -165,6 +182,6 @@ jobs:
           body: |
             ## Síntese de Aprendizado Contínuo (Flywheel Telemetry)
 
-            Este Pull Request foi sintetizado automaticamente pelo motor `flywheel.learner` com base nos eventos e falhas capturados pelo Elasticsearch.
+            Este Pull Request foi sintetizado automaticamente pelo motor `harness learn synthesize` com base nos eventos e RCAs arquivados no Spec Hub.
 
             As regras incrementam `${{ inputs.target_guide }}` para prevenir regressões recorrentes nos agentes autônomos.
