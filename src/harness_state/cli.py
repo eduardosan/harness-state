@@ -1795,6 +1795,58 @@ def cap_check_drift_cmd(
     raise click.ClickException(f"AST Drift Sensor detectou {total} violação(ões).")
 
 
+@main.group(name="mcp")
+def mcp_group() -> None:
+    """Servidor local MCP (`harness-mcp`) com paridade estrita à CLI."""
+
+
+@mcp_group.command(name="serve")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do workspace contendo os repositórios irmãos",
+)
+def mcp_serve_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
+    """Inicia o servidor JSON-RPC 2.0 `harness-mcp` sobre stdio."""
+    from harness_state.mcp_server import create_mcp_server
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    server = create_mcp_server(target_hub, workspace_root)
+    server.serve_stdio()
+
+
+@mcp_group.command(name="list-tools")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do workspace contendo os repositórios irmãos",
+)
+def mcp_list_tools_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
+    """Lista as tools registradas no servidor local `harness-mcp`."""
+    from harness_state.mcp_server import create_mcp_server
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    server = create_mcp_server(target_hub, workspace_root)
+    for tool in server.list_tools():
+        console.print(f"- [cyan]{tool['name']}[/cyan]: {tool['description']}")
+
+
 @main.command(name="map-all")
 @click.option(
     "--spec-hub-dir",

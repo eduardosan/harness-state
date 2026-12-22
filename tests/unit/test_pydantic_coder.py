@@ -60,3 +60,63 @@ def test_pydantic_coder_prompts_construcao() -> None:
     rca_prompt = runner.build_rca_prompt(diagnostic_context="AssertionError: Expected 200 got 500")
     assert "Root Cause Analysis (RCA)" in rca_prompt
     assert "AssertionError: Expected 200 got 500" in rca_prompt
+
+
+class RecordingRoleExecutor:
+    """Stub determinístico que registra sequência de papéis executados."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, role: object, brief: str, spoke_dir: Path) -> str:
+        role_value = getattr(role, "value", str(role))
+        self.calls.append((role_value, brief))
+        return f"ok:{role_value}"
+
+
+@pytest.mark.spec("REQ-AR-02")
+@pytest.mark.asyncio
+async def test_pydantic_coder_executes_role_pipeline(tmp_path: Path) -> None:
+    """Business Rule: PydanticCoderRunner deve executar papéis isolados com RCA sob feedback e Idiom Reviewer condicional."""
+    task = SubTask(id="task-1", repo="repo", wave=1, branch="agent/task-1")
+    spec_path = tmp_path / "CHG-001.md"
+    spec_path.write_text("# CHG-001", encoding="utf-8")
+
+    # Sem sinais A-E no diff e com feedback -> RCA -> CODER -> VERIFIER (sem IDIOM_REVIEWER)
+    recorder_plain = RecordingRoleExecutor()
+    runner_plain = PydanticCoderRunner(role_executor=recorder_plain)
+    code_plain, _ = await runner_plain.run_task(
+        task=task,
+        spec_path=spec_path,
+        spoke_dir=tmp_path,
+        feedback="Falha no teste unitário",
+        diff="+def add(a: int, b: int) -> int:\n+    return a + b\n",
+    )
+    assert code_plain == 0
+    assert [name for name, _ in recorder_plain.calls] == [
+        "rca_investigator",
+        "coder",
+        "verifier",
+    ]
+    assert "rca_guidelines.md" in recorder_plain.calls[0][1]
+    assert "rca_guidelines.md" not in recorder_plain.calls[1][1]
+
+    # Com sinal async (PY-12) -> CODER -> IDIOM_REVIEWER (read-only) -> VERIFIER
+    recorder_async = RecordingRoleExecutor()
+    runner_async = PydanticCoderRunner(role_executor=recorder_async)
+    code_async, output_async = await runner_async.run_task(
+        task=task,
+        spec_path=spec_path,
+        spoke_dir=tmp_path,
+        feedback="",
+        diff="+async def load() -> str:\n+    return 'ok'\n",
+    )
+    assert code_async == 0
+    assert [name for name, _ in recorder_async.calls] == [
+        "coder",
+        "idiom_reviewer",
+        "verifier",
+    ]
+    assert "SPEC-PY-12" in recorder_async.calls[1][1]
+    assert "Permission: read_only" in recorder_async.calls[1][1]
+    assert "idiom_reviewer" in output_async

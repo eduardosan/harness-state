@@ -1,0 +1,23 @@
+language: python
+core_rules:
+  - skills/python/fluent-python/SKILL.md
+  - skills/python/python-style/SKILL.md
+deep_specs_dir: skills/python/fluent-python/references
+router_module: harness_state.spec_router
+ast_sensors:
+  - PYF000
+  - PYF001
+  - PYF002
+  - PYF003
+  - PYF004
+  - PYF005
+  - PYF006
+  - PYF007
+  - complexipy
+idiom_reviewer_groups:
+  - A
+  - B
+  - C
+  - D
+  - E
+max_idiom_review_rounds: 2
