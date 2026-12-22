@@ -3,6 +3,7 @@
 import tempfile
 from pathlib import Path
 
+import pytest
 import yaml
 
 from harness_state.capabilities import (
@@ -11,12 +12,18 @@ from harness_state.capabilities import (
     CapabilityModel,
     DomainInspector,
     ProductModel,
+    build_catalog,
+    generate_obsidian_base,
     load_all_products,
     load_business_capability,
+    load_capability_markdown,
     load_manifest,
     load_product,
+    load_requirement_markdown,
+    resolve_code_owner,
     save_business_capability,
 )
+from harness_state.models import CapabilityNode, CodeOwnerRef
 
 
 def test_load_manifest_valid() -> None:
@@ -521,3 +528,242 @@ def test_map_all_repositories_with_products() -> None:
         assert p_info["client_segment"] == "Automotive Dealerships"
         assert "customer-support-vehicles" in p_info["repositories"]
         assert "customer-relationship-management" in p_info["capabilities"]
+
+
+@pytest.mark.spec("REQ-CR-01")
+def test_load_capability_markdown_frontmatter() -> None:
+    """Business Rule: load_capability_markdown deve converter frontmatter e wikilinks em CapabilityNode."""
+    content = (
+        "---\n"
+        "type: capability\n"
+        "capability_id: spec-lifecycle\n"
+        "product: harness\n"
+        "status: planned\n"
+        'version: "0.2.0"\n'
+        "phase: 2\n"
+        "drift: false\n"
+        "capability_hotspot: false\n"
+        "depends_on_capabilities:\n"
+        '  - "[[capability-registry|Registry]]"\n'
+        "code_owners:\n"
+        "  - repo: eduardosan/harness-state\n"
+        "    path: src/harness_state/spec/discovery.py\n"
+        "    symbols:\n"
+        "      - SpecDiscoveryEngine\n"
+        "contracts:\n"
+        '  - symbol: "harness-state:src/harness_state/spec/discovery.py::SpecDiscoveryEngine"\n'
+        '    signature: "(specs_dir: Path) -> None"\n'
+        "requirements:\n"
+        '  - "[[REQ-LC-01]]"\n'
+        "---\n\n"
+        "# Spec Lifecycle\n"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cap_file = Path(tmpdir) / "spec-lifecycle.md"
+        cap_file.write_text(content, encoding="utf-8")
+
+        node = load_capability_markdown(cap_file)
+        assert node.capability_id == "spec-lifecycle"
+        assert node.product == "harness"
+        assert node.phase == 2
+        assert node.depends_on_capabilities == ["capability-registry"]
+        assert len(node.code_owners) == 1
+        assert node.code_owners[0].repo == "eduardosan/harness-state"
+        assert node.code_owners[0].symbols == ["SpecDiscoveryEngine"]
+        assert len(node.contracts) == 1
+        assert node.requirements == ["REQ-LC-01"]
+
+
+@pytest.mark.spec("REQ-CR-01")
+def test_load_requirement_markdown_frontmatter() -> None:
+    """Business Rule: load_requirement_markdown deve normalizar wikilinks em RequirementSpec."""
+    content = (
+        "---\n"
+        "type: requirement\n"
+        "req_id: REQ-CR-01\n"
+        'capability: "[[capability-registry]]"\n'
+        "phase: 1\n"
+        "status: planned\n"
+        "contracts:\n"
+        '  - "harness-state:src/harness_state/capabilities.py::load_capability_markdown"\n'
+        "test_refs:\n"
+        '  - "harness-state:tests/unit/test_capabilities.py::test_load_capability_markdown_frontmatter"\n'
+        'last_change: "[[CHG-001-target-architecture-v2]]"\n'
+        "---\n\n"
+        "# REQ-CR-01\n"
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        req_file = Path(tmpdir) / "REQ-CR-01.md"
+        req_file.write_text(content, encoding="utf-8")
+
+        req = load_requirement_markdown(req_file)
+        assert req.req_id == "REQ-CR-01"
+        assert req.capability == "capability-registry"
+        assert req.last_change == "CHG-001-target-architecture-v2"
+        assert len(req.test_refs) == 1
+
+
+@pytest.mark.spec("REQ-CR-01")
+def test_audit_capability_supports_repo_keyed_context_map() -> None:
+    """Business Rule: audit_capability deve inspecionar repositórios quando context_map usa nomes de repo como chaves."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ws_root = Path(tmpdir)
+        repo_dir = ws_root / "repo-core"
+        repo_dir.mkdir()
+        (repo_dir / "service.py").write_text(
+            'class SpecRegistry:\n    """Registry principal."""\n\n    def lookup(self) -> str:\n        return "ok"\n',
+            encoding="utf-8",
+        )
+        cap = BusinessCapability(
+            capability_id="capability-registry",
+            name="Capability Registry",
+            ubiquitous_language={"SpecRegistry": "Registro central de specs."},
+            context_map={"repo-core": "Motor principal de registro"},
+        )
+        inspector = DomainInspector()
+        report = inspector.audit_capability(cap, ws_root)
+        assert "SpecRegistry" in report["terms_covered"]
+        assert len(report["classes"]) == 1
+        assert report["classes"][0]["name"] == "SpecRegistry"
+
+        out_path = ws_root / "capability.yaml"
+        synced = inspector.sync_capability(cap, ws_root, out_path)
+        assert synced.runtime_contracts.get("classes") == [
+            {"name": "SpecRegistry", "methods": ["lookup"]}
+        ]
+
+
+@pytest.mark.spec("REQ-CR-01")
+def test_update_spec_status_matches_spec_id_and_id() -> None:
+    """Business Rule: update_spec_status deve atualizar entradas identificadas por spec_id ou por id legado."""
+    cap_data = {
+        "version": "1.0",
+        "capability_id": "agent-workflow-platform",
+        "name": "Plataforma",
+        "specs": [
+            {"spec_id": "SPEC-012", "title": "Tag Gate", "status": "APPROVED"},
+            {"id": "SPEC-002", "title": "Legado", "status": "IN_PROGRESS"},
+        ],
+    }
+    with tempfile.TemporaryDirectory() as tmpdir:
+        hub_dir = Path(tmpdir)
+        cap_dir = hub_dir / "capabilities" / "agent-workflow-platform"
+        cap_dir.mkdir(parents=True)
+        cap_file = cap_dir / "capability.yaml"
+        cap_file.write_text(yaml.safe_dump(cap_data, sort_keys=False), encoding="utf-8")
+
+        inspector = DomainInspector()
+        assert inspector.update_spec_status(hub_dir, "SPEC-012", "MERGED") is True
+        assert inspector.update_spec_status(hub_dir, "SPEC-002", "MERGED") is True
+        assert inspector.update_spec_status(hub_dir, "SPEC-999", "MERGED") is False
+
+        reloaded = load_business_capability(cap_file)
+        assert reloaded.specs[0]["status"] == "MERGED"
+        assert reloaded.specs[1]["status"] == "MERGED"
+
+
+@pytest.mark.spec("REQ-CR-02")
+def test_resolve_code_owner_by_repo_path_and_symbol() -> None:
+    """Business Rule: resolve_code_owner deve resolver capabilities por nome curto/slug, arquivo, diretório e símbolo."""
+    caps = [
+        CapabilityNode(
+            capability_id="capability-registry",
+            code_owners=[
+                CodeOwnerRef(
+                    repo="eduardosan/harness-state",
+                    path="src/harness_state/capabilities.py",
+                    symbols=["DomainInspector", "build_catalog"],
+                )
+            ],
+        ),
+        CapabilityNode(
+            capability_id="agent-runtime",
+            code_owners=[
+                CodeOwnerRef(
+                    repo="eduardosan/harness-state",
+                    path="src/harness_state/catalog/languages/",
+                    symbols=[],
+                )
+            ],
+        ),
+    ]
+    exact = resolve_code_owner(
+        caps, "harness-state", "src/harness_state/capabilities.py", "build_catalog"
+    )
+    assert [c.capability_id for c in exact] == ["capability-registry"]
+
+    mismatch_symbol = resolve_code_owner(
+        caps, "eduardosan/harness-state", "src/harness_state/capabilities.py", "Other"
+    )
+    assert mismatch_symbol == []
+
+    dir_match = resolve_code_owner(
+        caps, "harness-state", "src/harness_state/catalog/languages/python/rules.md"
+    )
+    assert [c.capability_id for c in dir_match] == ["agent-runtime"]
+
+
+@pytest.mark.spec("REQ-CR-02")
+def test_build_catalog_emits_capability_and_repo_dags() -> None:
+    """Business Rule: build_catalog deve gerar catalog.yaml com capability_dag, repo_dag e contagens determinísticas."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        hub_dir = Path(tmpdir)
+        manifest = {
+            "version": "1.0",
+            "project": "harness",
+            "repositories": [
+                {"name": "repo-core", "repo": "org/repo-core", "role": "lib", "language": "python", "depends_on": []},
+                {"name": "repo-app", "repo": "org/repo-app", "role": "app", "language": "python", "depends_on": ["repo-core"]},
+            ],
+        }
+        (hub_dir / "manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+        cap_a = hub_dir / "capabilities" / "cap-a"
+        cap_a.mkdir(parents=True)
+        (cap_a / "cap-a.md").write_text(
+            "---\ntype: capability\ncapability_id: cap-a\nphase: 1\nstatus: active\ndepends_on_capabilities: []\nrequirements:\n  - \"[[REQ-A-01]]\"\n---\n# Cap A\n",
+            encoding="utf-8",
+        )
+        (cap_a / "REQ-A-01.md").write_text(
+            "---\ntype: requirement\nreq_id: REQ-A-01\ncapability: \"[[cap-a]]\"\nphase: 1\nstatus: verified\ntest_refs:\n  - \"repo-core:tests/test_a.py::test_ok\"\n---\n# REQ-A-01\n",
+            encoding="utf-8",
+        )
+
+        cap_b = hub_dir / "capabilities" / "cap-b"
+        cap_b.mkdir(parents=True)
+        (cap_b / "cap-b.md").write_text(
+            "---\ntype: capability\ncapability_id: cap-b\nphase: 2\nstatus: planned\ndepends_on_capabilities:\n  - \"[[cap-a]]\"\nrequirements: []\n---\n# Cap B\n",
+            encoding="utf-8",
+        )
+
+        catalog = build_catalog(hub_dir, write_file=True)
+        catalog_path = hub_dir / "catalog.yaml"
+        assert catalog_path.is_file()
+        assert catalog["capability_dag"] == {"cap-a": [], "cap-b": ["cap-a"]}
+        assert catalog["repo_dag"] == {"repo-core": [], "repo-app": ["repo-core"]}
+        cap_a_entry = next(c for c in catalog["capabilities"] if c["capability_id"] == "cap-a")
+        assert cap_a_entry["requirements_count"] == 1
+        assert cap_a_entry["test_refs_count"] == 1
+
+
+@pytest.mark.spec("REQ-CR-02")
+def test_generate_obsidian_base_valid_yaml() -> None:
+    """Business Rule: generate_obsidian_base deve gerar Dashboard.base YAML válido com prefixo note. e fórmulas definidas."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        hub_dir = Path(tmpdir)
+        out_path = generate_obsidian_base(hub_dir)
+        assert out_path == hub_dir / "Dashboard.base"
+        assert out_path.is_file()
+
+        data = yaml.safe_load(out_path.read_text(encoding="utf-8"))
+        assert isinstance(data, dict)
+        formulas = data.get("formulas", {})
+        assert "health_badge" in formulas
+        assert "hotspot_badge" in formulas
+        assert "coverage_badge" in formulas
+        for prop_key in data.get("properties", {}):
+            assert prop_key.startswith(("note.", "formula."))
+        view_names = [v["name"] for v in data.get("views", [])]
+        assert "Business Capabilities" in view_names
+        assert "Requirements (REQ-IDs)" in view_names
+        assert "Active Changes & Bugs" in view_names

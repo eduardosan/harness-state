@@ -41,3 +41,9 @@ dev = [
 
 [tool.isort]
 profile = "black"
+
+[tool.pytest.ini_options]
+markers = [
+    "spec(req_id): vincula o teste a um REQ-ID de Living Capability Spec",
+    "bug(issue_id): vincula o teste de regressão a uma Issue de bug",
+]

@@ -1279,6 +1279,187 @@ def verify_cmd(project_path: Path) -> None:
     console.print("[bold green]✓ Conformidade estática aprovada.[/bold green]")
 
 
+def resolve_spec_hub_directory(spec_hub_dir: Path | None) -> Path:
+    """Resolve o diretório raiz do `<project>-spec-hub` (explícito ou auto-descoberto).
+
+    Args:
+        spec_hub_dir: Caminho explícito informado via CLI ou None.
+
+    Returns:
+        Caminho validado do diretório `spec-hub`.
+
+    Raises:
+        click.ClickException: Quando nenhum spec-hub válido é localizado.
+    """
+    if spec_hub_dir is not None:
+        if spec_hub_dir.is_dir():
+            return spec_hub_dir
+        raise click.ClickException(f"spec-hub não encontrado: {spec_hub_dir}")
+
+    candidates = [
+        Path("../harness-spec-hub"),
+        Path("../paralax-spec-hub"),
+        Path("../../harness-spec-hub"),
+        Path("../../paralax-spec-hub"),
+        Path("."),
+    ]
+    for cand in candidates:
+        if (cand / "manifest.yaml").is_file() and (cand / "capabilities").is_dir():
+            return cand
+    raise click.ClickException(
+        "spec-hub não encontrado. Especifique via --spec-hub-dir."
+    )
+
+
+def render_capability_tree(spec_hub_dir: Path) -> None:
+    """Exibe a árvore `Produto → Capability → REQ-ID → Status/Drift`.
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+    """
+    from harness_state.capabilities import (
+        load_all_capability_nodes,
+        load_all_requirements,
+    )
+
+    cap_nodes = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
+    req_specs = [req for req, _ in load_all_requirements(spec_hub_dir)]
+    reqs_by_cap: dict[str, list[Any]] = {}
+    for req in req_specs:
+        reqs_by_cap.setdefault(req.capability, []).append(req)
+
+    if not cap_nodes:
+        console.print("[yellow]Nenhuma Living Capability Spec (.md) encontrada.[/yellow]")
+        return
+
+    table = Table(title=f"Living Capabilities ({spec_hub_dir.name})")
+    table.add_column("Fase", justify="right", no_wrap=True)
+    table.add_column("Capability", style="cyan", no_wrap=True)
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Drift / Hotspot")
+    table.add_column("Depende de")
+    table.add_column("Requisitos (REQ-IDs)")
+
+    for cap in sorted(cap_nodes, key=lambda c: (c.phase, c.capability_id)):
+        deps_str = ", ".join(cap.depends_on_capabilities) or "—"
+        flags = "⚠️ drift" if cap.drift else "✓ ok"
+        if cap.capability_hotspot:
+            flags = f"{flags} | 🔥 hotspot"
+        cap_reqs = reqs_by_cap.get(cap.capability_id, [])
+        reqs_str = ", ".join(f"{r.req_id} ({r.status})" for r in cap_reqs) or "—"
+        table.add_row(
+            str(cap.phase),
+            cap.capability_id,
+            cap.status,
+            flags,
+            deps_str,
+            reqs_str,
+        )
+
+    console.print(table)
+
+
+def render_capability_detail(spec_hub_dir: Path, capability_id: str) -> None:
+    """Exibe os detalhes completos de uma Living Capability Spec.
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        capability_id: Identificador da capability alvo.
+
+    Raises:
+        click.ClickException: Quando a capability não é encontrada.
+    """
+    from harness_state.capabilities import (
+        load_all_capability_nodes,
+        load_all_requirements,
+    )
+
+    cap_nodes = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
+    target = next((c for c in cap_nodes if c.capability_id == capability_id), None)
+    if target is None:
+        raise click.ClickException(f"Capability '{capability_id}' não encontrada.")
+
+    req_specs = [
+        req
+        for req, _ in load_all_requirements(spec_hub_dir)
+        if req.capability == capability_id
+    ]
+    console.print(f"[bold cyan]{target.capability_id}[/bold cyan] (v{target.version}, fase {target.phase}, status: {target.status})")
+    console.print(f"  Depende de: {', '.join(target.depends_on_capabilities) or '—'}")
+    console.print("  Code owners:")
+    for owner in target.code_owners:
+        syms = f" [{', '.join(owner.symbols)}]" if owner.symbols else ""
+        console.print(f"    - {owner.repo}:{owner.path}{syms}")
+    console.print("  Contratos:")
+    for contract in target.contracts:
+        console.print(f"    - {contract.symbol}{contract.signature}")
+    console.print("  Requisitos:")
+    for req in req_specs:
+        console.print(
+            f"    - {req.req_id} ({req.status}, {len(req.test_refs)} tests)"
+        )
+
+
+@main.group(name="cap")
+def cap_group() -> None:
+    """Navegação e build do catálogo de Living Capability Specs."""
+
+
+@cap_group.command(name="tree")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+def cap_tree_cmd(spec_hub_dir: Path | None) -> None:
+    """Exibe a árvore de capabilities, dependências e REQ-IDs."""
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    render_capability_tree(target_hub)
+
+
+@cap_group.command(name="show")
+@click.argument("capability_id")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+def cap_show_cmd(capability_id: str, spec_hub_dir: Path | None) -> None:
+    """Exibe detalhes de uma capability (code_owners, contratos e REQ-IDs)."""
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    render_capability_detail(target_hub, capability_id)
+
+
+@cap_group.command(name="build-catalog")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--with-dashboard",
+    is_flag=True,
+    default=False,
+    help="Também regenera o Dashboard.base do Obsidian",
+)
+def cap_build_catalog_cmd(spec_hub_dir: Path | None, with_dashboard: bool) -> None:
+    """Gera deterministicamente catalog.yaml (e opcionalmente Dashboard.base)."""
+    from harness_state.capabilities import build_catalog, generate_obsidian_base
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    catalog = build_catalog(target_hub, write_file=True)
+    console.print(
+        f"[bold green]✓[/bold green] catalog.yaml gerado com "
+        f"{len(catalog['capabilities'])} capabilities."
+    )
+    if with_dashboard:
+        base_path = generate_obsidian_base(target_hub)
+        console.print(f"[bold green]✓[/bold green] {base_path.name} gerado.")
+
+
 @main.command(name="map-all")
 @click.option(
     "--spec-hub-dir",
@@ -1296,23 +1477,7 @@ def map_all_cmd(spec_hub_dir: Path | None, workspace_root: Path | None) -> None:
     """Mapeia e sincroniza o grafo de produtos, capacidades e contratos de todo o ecossistema."""
     from harness_state.capabilities import DomainInspector, print_map_all_report
 
-    target_hub = spec_hub_dir
-    if target_hub is None:
-        candidates = [
-            Path("../harness-spec-hub"),
-            Path("../paralax-spec-hub"),
-            Path("../../harness-spec-hub"),
-            Path("../../paralax-spec-hub"),
-            Path("."),
-        ]
-        for cand in candidates:
-            if (cand / "manifest.yaml").is_file() and (cand / "capabilities").is_dir():
-                target_hub = cand
-                break
-    if target_hub is None or not target_hub.exists():
-        console.print("[bold red]Erro:[/bold red] Diretório do spec-hub não encontrado. Especifique via --spec-hub-dir.")
-        raise click.ClickException("spec-hub não encontrado")
-
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
     inspector = DomainInspector()
     report = inspector.map_all_repositories(target_hub, workspace_root)
     print_map_all_report(report)

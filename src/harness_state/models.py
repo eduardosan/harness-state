@@ -326,3 +326,130 @@ class SpecRun(BaseModel):
             self.tasks[task.id] = task
         if self.status in (TaskState.READY, TaskState.APPROVED):
             self.status = TaskState.IN_PROGRESS
+
+
+class BugClassification(StrEnum):
+    """Classificação formal de um bug frente à Living Capability Spec."""
+
+    TYPE_A_VIOLATION = "type_a_violation"
+    TYPE_B_SPEC_GAP = "type_b_spec_gap"
+
+
+class EscapeStage(StrEnum):
+    """Barreira de prevenção que falhou na análise de causa raiz (RCA)."""
+
+    SPEC_GAP = "spec_gap"
+    TEST_GAP = "test_gap"
+    SENSOR_GAP = "sensor_gap"
+    LANGUAGE_PACK_GAP = "language_pack_gap"
+    ROLE_PROMPT_GAP = "role_prompt_gap"
+    INFRA_ENV_GAP = "infra_env_gap"
+
+
+class CodeOwnerRef(BaseModel):
+    """Mapeamento de ownership entre capability e código-fonte."""
+
+    repo: str
+    path: str
+    symbols: list[str] = Field(default_factory=list)
+
+
+class ContractSpec(BaseModel):
+    """Contrato público verificável deterministicamente via AST."""
+
+    symbol: str
+    signature: str
+
+
+class CapabilityNode(BaseModel):
+    """Living Capability Spec carregada de `capabilities/<id>/<id>.md`."""
+
+    capability_id: str
+    product: str = ""
+    status: str = "active"
+    version: str = "0.1.0"
+    phase: int = 1
+    drift: bool = False
+    capability_hotspot: bool = False
+    depends_on_capabilities: list[str] = Field(default_factory=list)
+    code_owners: list[CodeOwnerRef] = Field(default_factory=list)
+    contracts: list[ContractSpec] = Field(default_factory=list)
+    requirements: list[str] = Field(default_factory=list)
+
+
+class RequirementSpec(BaseModel):
+    """Requisito estável carregado de `capabilities/<id>/REQ-*.md`."""
+
+    req_id: str
+    capability: str
+    phase: int = 1
+    status: str = "planned"
+    contracts: list[str] = Field(default_factory=list)
+    test_refs: list[str] = Field(default_factory=list)
+    last_change: str = ""
+
+
+class AffectedCapability(BaseModel):
+    """Capability impactada por um Change Proposal."""
+
+    capability: str
+    role: str = "downstream-consumer"
+    requirements: list[str] = Field(default_factory=list)
+
+
+class ExecutionWave(BaseModel):
+    """Onda topológica composta sobre um par `(capability, repo)`."""
+
+    wave: int
+    capability: str
+    repo: str
+    requirements: list[str] = Field(default_factory=list)
+    depends_on: list[int] = Field(default_factory=list)
+    release_gate: bool = False
+    required_release: str | None = None
+    status: str = "PENDING"
+
+
+class ChangeProposal(BaseModel):
+    """Delta unificado de feature ou bug em `changes/active/<CHG|BUG-ID>.md`."""
+
+    change_id: str
+    change_type: str = "feature"
+    status: str = "DRAFT"
+    primary_capability: str
+    affected_capabilities: list[AffectedCapability] = Field(default_factory=list)
+    execution_waves: list[ExecutionWave] = Field(default_factory=list)
+    bug_classification: BugClassification | None = None
+    escape_stage: EscapeStage | None = None
+    ishikawa_axis: str = ""
+    root_cause_category: str = ""
+    proposed_prevention: str = ""
+    prompts: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class TraceabilityReport(BaseModel):
+    """Resultado do Traceability Gate (`@pytest.mark.spec`)."""
+
+    passed: bool
+    covered_reqs: dict[str, list[str]] = Field(default_factory=dict)
+    missing_reqs: list[str] = Field(default_factory=list)
+
+
+class DriftReport(BaseModel):
+    """Resultado do AST Drift Sensor."""
+
+    has_drift: bool
+    contract_drifts: list[str] = Field(default_factory=list)
+    unowned_symbols: list[str] = Field(default_factory=list)
+
+
+class LearningProposal(BaseModel):
+    """Proposta de prevenção gerada pelo motor de aprendizado contínuo."""
+
+    priority: int
+    escape_stage: EscapeStage
+    target_repo: str
+    target_path: str
+    summary: str
+    evidence_count: int = 1
