@@ -24,9 +24,28 @@ from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
 from harness_state.agents import AgentRunner
+from harness_state.capabilities import load_all_capability_nodes, strip_wikilink
 from harness_state.config import get_active_config
+from harness_state.models import (
+    BugClassification,
+    CapabilityNode,
+    EscapeStage,
+    ExecutionWave,
+)
+from harness_state.sensors.drift_sensor import (
+    check_spec_code_drift,
+    check_traceability,
+)
 from harness_state.sensors.prompt_sensor import discover_prompts_in_repository
-from harness_state.spec.lifecycle import locate_repo_dir
+from harness_state.spec.lifecycle import (
+    COMPLETED_WAVE_STATES,
+    consolidate_change_proposal,
+    create_change_proposal,
+    extract_yaml_frontmatter,
+    load_change_proposal,
+    locate_repo_dir,
+    render_markdown_with_frontmatter,
+)
 from harness_state.workspace import find_manifest_path
 
 
@@ -1481,6 +1500,89 @@ def build_fallback_bug_plan(
     return enrich_bug_plan_topology(plan)
 
 
+def request_bug_plan_json(
+    system_instruction: str,
+    user_content: str,
+    task_label: str,
+    agent: Any,
+    continue_session: bool,
+    base_url: str,
+    api_key: str,
+    model_name: str,
+    stream: bool,
+) -> dict[str, Any] | None:
+    """Solicita JSON estruturado ao agente CLI (se informado) ou ao LLM HTTP."""
+    plan_data = None
+    if agent is not None:
+        agent_prompt = (
+            f"{system_instruction}\n\n"
+            f"{user_content}\n\n"
+            "Responda estritamente com o bloco JSON contendo as chaves solicitadas."
+        )
+        exit_code, agent_output = AgentRunner().run_prompt(
+            agent=agent,
+            working_dir=Path("."),
+            prompt_text=agent_prompt,
+            task_label=task_label,
+            continue_session=continue_session,
+        )
+        if exit_code == 0 and agent_output:
+            plan_data = extract_json_payload_from_text(agent_output)
+
+    if plan_data:
+        return plan_data
+
+    return call_llm_json_completion(
+        system_instruction=system_instruction,
+        user_content=user_content,
+        base_url=base_url,
+        api_key=api_key,
+        model_name=model_name,
+        stream=stream,
+    )
+
+
+def build_bug_plan_from_dict(
+    plan_data: dict[str, Any],
+    prompt: str,
+    repos_context: list[Any],
+    cloud_log: str | None,
+) -> BugPlan:
+    """Constrói um `BugPlan` a partir do JSON retornado na eliciação."""
+    raw_spoke = plan_data.get("affected_spoke") or ""
+    resolved_spoke = resolve_most_probable_spoke(raw_spoke, repos_context)
+    if resolved_spoke == "unknown":
+        resolved_spoke = infer_spoke_from_prompt_heuristic(prompt, repos_context)
+
+    return BugPlan(
+        title=plan_data.get("title") or f"[Bug] {prompt}",
+        summary=plan_data.get("summary") or prompt,
+        observed_behavior=(
+            plan_data.get("observed_behavior") or "Comportamento divergente observado."
+        ),
+        expected_behavior=(
+            plan_data.get("expected_behavior") or "Comportamento esperado pelo negócio."
+        ),
+        affected_spoke=resolved_spoke,
+        affected_capability=plan_data.get("affected_capability") or "core",
+        runtime_contract=plan_data.get("runtime_contract") or "Service.execute",
+        reproduction_steps=plan_data.get("reproduction_steps") or [],
+        test_file_path=(
+            plan_data.get("test_file_path") or "tests/unit/test_bug_repro.py"
+        ),
+        test_function_name=(
+            plan_data.get("test_function_name") or "test_reproduce_reported_bug"
+        ),
+        business_rule=(
+            plan_data.get("business_rule")
+            or "O sistema deve cumprir as garantias do contrato de negócio."
+        ),
+        selected_cloud_log=cloud_log,
+        intake_prompt=prompt,
+        prompts=plan_data.get("prompts") or [],
+    )
+
+
 def elicit_bug_plan_with_llm(
     prompt: str,
     manifest_repos: list[Any] | None = None,
@@ -1558,68 +1660,21 @@ def elicit_bug_plan_with_llm(
             f"\nEvidência coletada no Cloud Logging:\n```json\n{cloud_log}\n```\n"
         )
 
-    plan_data = None
-    if agent is not None:
-        agent_prompt = (
-            f"{system_instruction}\n\n"
-            f"{user_content}\n\n"
-            "Responda estritamente com o bloco JSON contendo as chaves solicitadas."
-        )
-        exit_code, agent_output = AgentRunner().run_prompt(
-            agent=agent,
-            working_dir=Path("."),
-            prompt_text=agent_prompt,
-            task_label="eliciação técnica do defeito",
-            continue_session=resolved_continue,
-        )
-        if exit_code == 0 and agent_output:
-            plan_data = extract_json_payload_from_text(agent_output)
-
-    if not plan_data:
-        plan_data = call_llm_json_completion(
-            system_instruction=system_instruction,
-            user_content=user_content,
-            base_url=base_url,
-            api_key=api_key,
-            model_name=model_name,
-            stream=stream,
-        )
-
+    plan_data = request_bug_plan_json(
+        system_instruction=system_instruction,
+        user_content=user_content,
+        task_label="eliciação técnica do defeito",
+        agent=agent,
+        continue_session=resolved_continue,
+        base_url=base_url,
+        api_key=api_key,
+        model_name=model_name,
+        stream=stream,
+    )
     if not plan_data:
         return build_fallback_bug_plan(prompt, repos_context, cloud_log)
 
-    raw_spoke = plan_data.get("affected_spoke") or ""
-    resolved_spoke = resolve_most_probable_spoke(raw_spoke, repos_context)
-    if resolved_spoke == "unknown":
-        resolved_spoke = infer_spoke_from_prompt_heuristic(prompt, repos_context)
-
-    plan = BugPlan(
-        title=plan_data.get("title") or f"[Bug] {prompt}",
-        summary=plan_data.get("summary") or prompt,
-        observed_behavior=(
-            plan_data.get("observed_behavior") or "Comportamento divergente observado."
-        ),
-        expected_behavior=(
-            plan_data.get("expected_behavior") or "Comportamento esperado pelo negócio."
-        ),
-        affected_spoke=resolved_spoke,
-        affected_capability=plan_data.get("affected_capability") or "core",
-        runtime_contract=plan_data.get("runtime_contract") or "Service.execute",
-        reproduction_steps=plan_data.get("reproduction_steps") or [],
-        test_file_path=(
-            plan_data.get("test_file_path") or "tests/unit/test_bug_repro.py"
-        ),
-        test_function_name=(
-            plan_data.get("test_function_name") or "test_reproduce_reported_bug"
-        ),
-        business_rule=(
-            plan_data.get("business_rule")
-            or "O sistema deve cumprir as garantias do contrato de negócio."
-        ),
-        selected_cloud_log=cloud_log,
-        intake_prompt=prompt,
-        prompts=plan_data.get("prompts") or [],
-    )
+    plan = build_bug_plan_from_dict(plan_data, prompt, repos_context, cloud_log)
     return enrich_bug_plan_topology(plan)
 
 
@@ -2101,33 +2156,17 @@ def refine_bug_plan_with_llm(
             f"\n\nEvidência coletada no Cloud Logging:\n```json\n{cloud_log}\n```\n"
         )
 
-    plan_data = None
-    if agent is not None:
-        agent_prompt = (
-            f"{system_instruction}\n\n"
-            f"{user_content}\n\n"
-            "Responda estritamente com o bloco JSON contendo as chaves solicitadas."
-        )
-        runner = AgentRunner()
-        exit_code, agent_output = runner.run_prompt(
-            agent=agent,
-            working_dir=Path("."),
-            prompt_text=agent_prompt,
-            task_label="refinamento técnico do defeito",
-            continue_session=resolved_continue,
-        )
-        if exit_code == 0 and agent_output:
-            plan_data = extract_json_payload_from_text(agent_output)
-
-    if not plan_data:
-        plan_data = call_llm_json_completion(
-            system_instruction=system_instruction,
-            user_content=user_content,
-            base_url=base_url,
-            api_key=api_key,
-            model_name=model_name,
-            stream=stream,
-        )
+    plan_data = request_bug_plan_json(
+        system_instruction=system_instruction,
+        user_content=user_content,
+        task_label="refinamento técnico do defeito",
+        agent=agent,
+        continue_session=resolved_continue,
+        base_url=base_url,
+        api_key=api_key,
+        model_name=model_name,
+        stream=stream,
+    )
 
     selected_log = cloud_log or current_plan.selected_cloud_log
 
@@ -2150,6 +2189,24 @@ def refine_bug_plan_with_llm(
             prompts=list(current_plan.prompts),
         )
 
+    refined_plan = build_refined_bug_plan_from_dict(
+        plan_data=plan_data,
+        current_plan=current_plan,
+        refinement_instruction=refinement_instruction,
+        repos_context=repos_context,
+        selected_log=selected_log,
+    )
+    return enrich_bug_plan_topology(refined_plan, workspace_root=Path("."))
+
+
+def build_refined_bug_plan_from_dict(
+    plan_data: dict[str, Any],
+    current_plan: BugPlan,
+    refinement_instruction: str,
+    repos_context: list[Any],
+    selected_log: str | None,
+) -> BugPlan:
+    """Constrói um `BugPlan` refinado mesclando campos ausentes do plano atual."""
     raw_spoke = plan_data.get("affected_spoke") or current_plan.affected_spoke
     resolved_spoke = resolve_most_probable_spoke(raw_spoke, repos_context)
     if resolved_spoke == "unknown":
@@ -2158,8 +2215,7 @@ def refine_bug_plan_with_llm(
     refined_prompts: list[str] = [
         str(item) for item in (plan_data.get("prompts") or list(current_plan.prompts))
     ]
-
-    refined_plan = BugPlan(
+    return BugPlan(
         title=plan_data.get("title") or current_plan.title,
         summary=plan_data.get("summary") or current_plan.summary,
         observed_behavior=(
@@ -2190,7 +2246,6 @@ def refine_bug_plan_with_llm(
         issue_id=current_plan.issue_id,
         prompts=refined_prompts,
     )
-    return enrich_bug_plan_topology(refined_plan, workspace_root=Path("."))
 
 
 def resolve_github_repo_for_spoke(
@@ -2637,6 +2692,53 @@ def ensure_pr_links_issue(
     return edit_proc.returncode == 0
 
 
+def build_bug_pr_body(plan: BugPlan) -> str:
+    """Monta o corpo Markdown padronizado para PR de correção de bug."""
+    body_lines = [
+        "## 🛠️ Correção Automatizada de Bugfix (TDD Fail-First)\n",
+        f"- **Defeito:** {plan.title}",
+        f"- **Spoke Alvo:** `{plan.affected_spoke}`",
+        f"- **Capacidade DDD:** `{plan.affected_capability}`",
+        f"- **Teste TDD:** `{plan.test_file_path}` (`{plan.test_function_name}`)",
+        f"- **Regra de Negócio:** `{plan.business_rule}`\n",
+        "### 🧪 Ciclo de Validação",
+        "- **Fase Red:** Teste de reprodução comprovado e documentado.",
+        "- **Fase Green:** Teste unitário e sensores aprovados com sucesso.\n",
+    ]
+    if plan.issue_id:
+        body_lines.append(f"Fixes #{plan.issue_id}\n")
+    return "\n".join(body_lines)
+
+
+def commit_pending_bug_changes(repo_dir: Path, plan: BugPlan) -> None:
+    """Adiciona e comita alterações pendentes do fix no repositório spoke."""
+    status_proc = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if not status_proc.stdout.strip():
+        return
+    subprocess.run(
+        ["git", "add", "-A"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    issue_suffix = f" (fixes #{plan.issue_id})" if plan.issue_id else ""
+    commit_msg = f"fix({plan.affected_spoke}): {plan.title}{issue_suffix}"
+    subprocess.run(
+        ["git", "commit", "-m", commit_msg],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def publish_bug_pr(
     repo_dir: Path,
     plan: BugPlan,
@@ -2671,32 +2773,7 @@ def publish_bug_pr(
             check=False,
         )
 
-    status_proc = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if status_proc.stdout.strip():
-        subprocess.run(
-            ["git", "add", "-A"],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        commit_msg = (
-            f"fix({plan.affected_spoke}): {plan.title}"
-            f"{f' (fixes #{plan.issue_id})' if plan.issue_id else ''}"
-        )
-        subprocess.run(
-            ["git", "commit", "-m", commit_msg],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    commit_pending_bug_changes(repo_dir, plan)
 
     push_proc = subprocess.run(
         ["git", "push", "-u", "origin", current_branch],
@@ -2736,30 +2813,8 @@ def publish_bug_pr(
             pass
 
     pr_title = f"fix({plan.affected_spoke}): {plan.title}"
-    body_lines = [
-        "## 🛠️ Correção Automatizada de Bugfix (TDD Fail-First)\n",
-        f"- **Defeito:** {plan.title}",
-        f"- **Spoke Alvo:** `{plan.affected_spoke}`",
-        f"- **Capacidade DDD:** `{plan.affected_capability}`",
-        f"- **Teste TDD:** `{plan.test_file_path}` (`{plan.test_function_name}`)",
-        f"- **Regra de Negócio:** `{plan.business_rule}`\n",
-        "### 🧪 Ciclo de Validação",
-        "- **Fase Red:** Teste de reprodução comprovado e documentado.",
-        "- **Fase Green:** Teste unitário e sensores aprovados com sucesso.\n",
-    ]
-    if plan.issue_id:
-        body_lines.append(f"Fixes #{plan.issue_id}\n")
-
     create_proc = subprocess.run(
-        [
-            "gh",
-            "pr",
-            "create",
-            "--title",
-            pr_title,
-            "--body",
-            "\n".join(body_lines),
-        ],
+        ["gh", "pr", "create", "--title", pr_title, "--body", build_bug_pr_body(plan)],
         cwd=repo_dir,
         capture_output=True,
         text=True,
@@ -2833,3 +2888,331 @@ def merge_bug_pr_and_close_issue(
         True,
         f"Pull Request #{pr_number} mesclado e Issue #{plan.issue_id} encerrada.",
     )
+
+
+REQ_ID_PATTERN = re.compile(r"\bREQ-[A-Z0-9]+-[A-Z0-9]+\b")
+SPEC_GAP_KEYWORDS = (
+    "spec gap",
+    "lacuna",
+    "contrato",
+    "contract change",
+    "novo requisito",
+    "assinatura",
+    "breaking",
+    "não especificado",
+    "nao especificado",
+    "type_b",
+)
+
+
+class BugGateBlockedError(ValueError):
+    """Exceção disparada quando um bug viola o bloqueio anti-drift ou Gate 2."""
+
+
+def score_capability_for_bug(cap: CapabilityNode, combined_lower: str) -> int:
+    """Pontua aderência de uma capability ao sintoma/stack trace de um bug."""
+    score = 0
+    if cap.capability_id.lower() in combined_lower:
+        score += 2
+    for owner in cap.code_owners:
+        norm_path = owner.path.replace("\\", "/").lstrip("./").lower()
+        if norm_path and norm_path in combined_lower:
+            score += 5
+        for symbol in owner.symbols:
+            if symbol and symbol.lower() in combined_lower:
+                score += 4
+    for contract in cap.contracts:
+        symbol_tail = contract.symbol.split("::")[-1].lower()
+        if symbol_tail and symbol_tail in combined_lower:
+            score += 3
+    return score
+
+
+def extract_explicit_req_ids(text: str) -> list[str]:
+    """Extrai identificadores `REQ-*-*` mencionados explicitamente no texto."""
+    return list(dict.fromkeys(REQ_ID_PATTERN.findall(text.upper())))
+
+
+def indicates_spec_gap(text_lower: str) -> bool:
+    """Identifica sinais textuais de lacuna de especificação ou mudança contratual."""
+    return any(keyword in text_lower for keyword in SPEC_GAP_KEYWORDS)
+
+
+def classify_bug_against_capability(
+    symptom: str,
+    stack_or_log: str,
+    capabilities: list[CapabilityNode],
+) -> tuple[str, list[str], BugClassification]:
+    """Classifica um defeito contra as Living Capabilities e `REQ-IDs` vigentes.
+
+    Args:
+        symptom: Descrição do sintoma relatado.
+        stack_or_log: Stack trace, caminho de arquivo ou trecho de log.
+        capabilities: Lista de `CapabilityNode` carregadas do spec-hub.
+
+    Returns:
+        Tupla `(primary_capability, req_ids, BugClassification)`.
+    """
+    combined = f"{symptom}\n{stack_or_log}"
+    combined_lower = combined.lower()
+    explicit_reqs = extract_explicit_req_ids(combined)
+
+    best_cap: CapabilityNode | None = None
+    best_score = 0
+    for cap in capabilities:
+        cap_score = score_capability_for_bug(cap, combined_lower)
+        if cap_score > best_score:
+            best_score = cap_score
+            best_cap = cap
+
+    if best_cap is None:
+        return "", explicit_reqs, BugClassification.TYPE_B_SPEC_GAP
+
+    merged_reqs = list(
+        dict.fromkeys(
+            [
+                *[strip_wikilink(req) for req in best_cap.requirements if req.strip()],
+                *explicit_reqs,
+            ]
+        )
+    )
+    if not merged_reqs or indicates_spec_gap(combined_lower):
+        return best_cap.capability_id, merged_reqs, BugClassification.TYPE_B_SPEC_GAP
+
+    return best_cap.capability_id, merged_reqs, BugClassification.TYPE_A_VIOLATION
+
+
+def create_bug_proposal(
+    title: str,
+    primary_capability: str,
+    classification: BugClassification,
+    spec_hub_dir: Path,
+    req_ids: list[str] | None = None,
+    symptom: str = "",
+    execution_waves: list[ExecutionWave] | None = None,
+) -> Path:
+    """Cria um Change Proposal unificado de defeito em `changes/active/BUG-XXX-*.md`.
+
+    Args:
+        title: Título curto do defeito.
+        primary_capability: Capability principal impactada.
+        classification: `TYPE_A_VIOLATION` ou `TYPE_B_SPEC_GAP`.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        req_ids: Requisitos afetados pela regressão ou lacuna.
+        symptom: Descrição do sintoma.
+        execution_waves: Ondas compostas explícitas (ou auto-calculadas se None).
+
+    Returns:
+        Path do arquivo `BUG-XXX-*.md` criado.
+    """
+    is_type_b = classification == BugClassification.TYPE_B_SPEC_GAP
+    delta_action = "MODIFY_REQ" if is_type_b else "ADD_REGRESSION_SCENARIO"
+    bug_path = create_change_proposal(
+        title=title,
+        primary_capability=primary_capability,
+        spec_hub_dir=spec_hub_dir,
+        change_type="bug",
+        execution_waves=execution_waves,
+        intent=symptom or title,
+        delta_action=delta_action,
+        target_req_ids=req_ids or [],
+    )
+    frontmatter, body = extract_yaml_frontmatter(bug_path.read_text(encoding="utf-8"))
+    frontmatter["bug_classification"] = classification.value
+    frontmatter["gate2_required"] = is_type_b
+    frontmatter["status"] = "DRAFT" if is_type_b else "IN_PROGRESS"
+    bug_path.write_text(
+        render_markdown_with_frontmatter(frontmatter, body),
+        encoding="utf-8",
+    )
+    return bug_path
+
+
+def validate_bug_proposal_gate(
+    bug_path: Path,
+    repo_dir: Path,
+    capabilities: list[CapabilityNode],
+) -> tuple[bool, str]:
+    """Valida trava de Gate 2 (Tipo B) e bloqueio anti-drift (Tipo A → Tipo B)."""
+    proposal = load_change_proposal(bug_path)
+    if proposal.bug_classification == BugClassification.TYPE_B_SPEC_GAP:
+        if proposal.status.upper() not in {"APPROVED", "IN_PROGRESS", "CONSOLIDATED"}:
+            return (
+                False,
+                (
+                    f"Bug {proposal.change_id} (type_b_spec_gap) requer aprovação humana "
+                    "no Gate 2 antes de iniciar ou concluir o fix."
+                ),
+            )
+        return True, "OK"
+
+    if proposal.bug_classification == BugClassification.TYPE_A_VIOLATION:
+        drift = check_spec_code_drift(repo_dir, capabilities, active_change=None)
+        if drift.contract_drifts:
+            details = "; ".join(drift.contract_drifts)
+            return (
+                False,
+                (
+                    f"Bloqueio anti-drift para {proposal.change_id}: contrato público "
+                    f"alterado durante fix Tipo A ({details}). Promova para "
+                    "type_b_spec_gap com aprovação no Gate 2."
+                ),
+            )
+    return True, "OK"
+
+
+def append_regression_scenario_to_req(
+    req_file: Path,
+    change_id: str,
+    scenario_text: str,
+) -> bool:
+    """Acrescenta um cenário de regressão ao `REQ-*.md` sem apagar histórico."""
+    if not scenario_text.strip() or not req_file.is_file():
+        return False
+    frontmatter, body = extract_yaml_frontmatter(req_file.read_text(encoding="utf-8"))
+    if not frontmatter:
+        return False
+    entry = f"- **{change_id}:** {scenario_text.strip()}"
+    if entry in body:
+        return False
+    if "## Cenários de Regressão" in body:
+        updated_body = f"{body.rstrip()}\n{entry}\n"
+    else:
+        updated_body = f"{body.rstrip()}\n\n## Cenários de Regressão\n\n{entry}\n"
+    req_file.write_text(
+        render_markdown_with_frontmatter(frontmatter, updated_body),
+        encoding="utf-8",
+    )
+    return True
+
+
+def collect_bug_req_ids(bug_path: Path) -> list[str]:
+    """Coleta lista deduplicada de `REQ-IDs` vinculados ao Change Proposal do bug."""
+    proposal = load_change_proposal(bug_path)
+    req_ids: list[str] = []
+    for affected in proposal.affected_capabilities:
+        for req in affected.requirements:
+            cleaned = strip_wikilink(req)
+            if cleaned and cleaned not in req_ids:
+                req_ids.append(cleaned)
+    return req_ids
+
+
+def persist_bug_rca_and_freeze_waves(
+    bug_path: Path,
+    escape_stage: EscapeStage,
+    ishikawa_axis: str,
+    root_cause_category: str,
+    proposed_prevention: str,
+) -> None:
+    """Grava metadados RCA no frontmatter do bug e congela ondas pendentes."""
+    frontmatter, body = extract_yaml_frontmatter(bug_path.read_text(encoding="utf-8"))
+    frontmatter["escape_stage"] = escape_stage.value
+    frontmatter["ishikawa_axis"] = ishikawa_axis
+    frontmatter["root_cause_category"] = root_cause_category
+    frontmatter["proposed_prevention"] = proposed_prevention
+    waves_raw = frontmatter.get("execution_waves", [])
+    if isinstance(waves_raw, list):
+        for wave in waves_raw:
+            if (
+                isinstance(wave, dict)
+                and str(wave.get("status", "")).upper() not in COMPLETED_WAVE_STATES
+            ):
+                wave["status"] = "FROZEN"
+        frontmatter["execution_waves"] = waves_raw
+    bug_path.write_text(
+        render_markdown_with_frontmatter(frontmatter, body),
+        encoding="utf-8",
+    )
+
+
+def finish_bug_proposal(
+    bug_path: Path,
+    spec_hub_dir: Path,
+    repo_dir: Path,
+    escape_stage: EscapeStage,
+    ishikawa_axis: str,
+    root_cause_category: str,
+    proposed_prevention: str,
+    regression_scenario: str = "",
+    issue_id: int | None = None,
+    telemetry_sink: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Finaliza um `BUG-XXX.md` com anti-drift, RCA `escape_stage`, consolidação e telemetria.
+
+    Args:
+        bug_path: Caminho do arquivo `changes/active/BUG-XXX-*.md`.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        repo_dir: Raiz do repositório onde o fix foi implementado.
+        escape_stage: Barreira que falhou na análise RCA.
+        ishikawa_axis: Eixo principal do Diagrama de Ishikawa.
+        root_cause_category: Categoria resumida da causa raiz.
+        proposed_prevention: Ação preventiva recomendada para o learner.
+        regression_scenario: Cenário Gherkin de regressão (Tipo A).
+        issue_id: Número opcional da Issue vinculada.
+        telemetry_sink: Callback opcional para receber o evento estruturado.
+
+    Returns:
+        Dicionário com `archived_path`, `updated_paths` e `telemetry_event`.
+
+    Raises:
+        BugGateBlockedError: Se anti-drift, Gate 2 ou rastreabilidade falharem.
+    """
+    capabilities = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
+    allowed, reason = validate_bug_proposal_gate(bug_path, repo_dir, capabilities)
+    if not allowed:
+        raise BugGateBlockedError(reason)
+
+    req_ids = collect_bug_req_ids(bug_path)
+    if req_ids:
+        trace_report = check_traceability(req_ids, repo_dir)
+        if not trace_report.passed:
+            raise BugGateBlockedError(
+                "Traceability Gate reprovado ao finalizar bug: "
+                f"faltam testes @pytest.mark.spec para {', '.join(trace_report.missing_reqs)}."
+            )
+
+    proposal = load_change_proposal(bug_path)
+    if (
+        proposal.bug_classification == BugClassification.TYPE_A_VIOLATION
+        and regression_scenario.strip()
+    ):
+        cap_dir = spec_hub_dir / "capabilities" / proposal.primary_capability
+        for req_id in req_ids:
+            append_regression_scenario_to_req(
+                cap_dir / f"{req_id}.md",
+                proposal.change_id,
+                regression_scenario,
+            )
+
+    persist_bug_rca_and_freeze_waves(
+        bug_path=bug_path,
+        escape_stage=escape_stage,
+        ishikawa_axis=ishikawa_axis,
+        root_cause_category=root_cause_category,
+        proposed_prevention=proposed_prevention,
+    )
+
+    updated_paths = consolidate_change_proposal(bug_path, spec_hub_dir)
+    archived_path = spec_hub_dir / "changes" / "archive" / bug_path.name
+    telemetry_event: dict[str, Any] = {
+        "event_type": "bug_finished",
+        "change_id": proposal.change_id,
+        "issue_id": issue_id,
+        "primary_capability": proposal.primary_capability,
+        "bug_classification": (
+            proposal.bug_classification.value if proposal.bug_classification else ""
+        ),
+        "escape_stage": escape_stage.value,
+        "ishikawa_axis": ishikawa_axis,
+        "root_cause_category": root_cause_category,
+        "proposed_prevention": proposed_prevention,
+    }
+    if telemetry_sink is not None:
+        telemetry_sink(telemetry_event)
+
+    return {
+        "archived_path": str(archived_path),
+        "updated_paths": [str(path) for path in updated_paths],
+        "telemetry_event": telemetry_event,
+    }
