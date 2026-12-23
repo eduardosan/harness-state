@@ -455,7 +455,7 @@ jobs:
           from harness_state.models import SubTask
           from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
 
-          runner = PydanticCoderRunner()
+          runner = PydanticCoderRunner(live_execution=True)
           spec_hub = Path("../spec-hub")
           if spec_hub.is_dir():
               runner.attach_mcp_server(create_mcp_server(spec_hub, Path("..")))
@@ -485,7 +485,7 @@ jobs:
                 # shellcheck disable=SC2086
                 if uv run --project ../flywheel-hub --frozen harness cap check-traceability $LOCKED_REQ_ARGS --repo-dir . && \
                    uv run --project ../flywheel-hub --frozen harness cap verify-contracts --repo-dir . --spec-hub-dir ../spec-hub && \
-                   uv run --project ../flywheel-hub --frozen harness cap check-drift --repo-dir . --spec-hub-dir ../spec-hub; then
+                   uv run --project ../flywheel-hub --frozen harness cap check-drift --repo-dir . --spec-hub-dir ../spec-hub --diff-only; then
                   echo "Verificação canônica e spec-lock concluídos com sucesso!"
                   EXIT_CODE=0
                 else

@@ -159,3 +159,86 @@ async def test_pydantic_coder_attaches_mcp_server_for_in_process_tools(
     )
     verifier_step = next(step for step in steps if step.role.value == "verifier")
     assert verifier_step.output == "[VERIFIER:MCP passed=True]"
+
+
+class RecordingFunctionModelResponder:
+    """Stub determinístico para FunctionModel sem funções aninhadas."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self, messages: list[object], _info: object) -> object:
+        from pydantic_ai.messages import ModelResponse, TextPart
+
+        last_msg = messages[-1]
+        parts = getattr(last_msg, "parts", [])
+        self.calls.append(str(getattr(parts[0], "content", "")) if parts else "")
+        return ModelResponse(parts=[TextPart(content="real-agent-ok")])
+
+
+class MustFindingRoleExecutor:
+    """Stub que sempre retorna finding `must` no papel `idiom_reviewer`."""
+
+    def __init__(self) -> None:
+        self.recorded_roles: list[str] = []
+
+    def __call__(self, role: object, _brief: str, _spoke_dir: Path) -> str:
+        role_val = getattr(role, "value", str(role))
+        self.recorded_roles.append(role_val)
+        if role_val == "idiom_reviewer":
+            return '{"severity": "must", "message": "Use Protocol"}'
+        return f"done:{role_val}"
+
+
+@pytest.mark.spec("REQ-AR-02")
+def test_pydantic_coder_runs_real_pydantic_ai_model_override(tmp_path: Path) -> None:
+    """Business Rule: Com model_override/live_execution, PydanticCoderRunner executa pydantic_ai.Agent real sem stub."""
+    from pydantic_ai.models.function import FunctionModel
+
+    responder = RecordingFunctionModelResponder()
+    spec_path = tmp_path / "CHG-005.md"
+    spec_path.write_text("# CHG-005", encoding="utf-8")
+    task = SubTask(id="t1", repo="demo-spoke", wave=1, branch="agent/t1")
+    runner = PydanticCoderRunner(
+        model_override=FunctionModel(responder),  # type: ignore[arg-type]
+        live_execution=True,
+        include_test_engineer=True,
+    )
+
+    steps = runner.execute_role_pipeline(
+        task=task,
+        spec_path=spec_path,
+        spoke_dir=tmp_path,
+        diff="",
+    )
+    roles = [step.role.value for step in steps]
+    assert roles == ["test_engineer", "coder", "verifier"]
+    assert all(step.output == "real-agent-ok" for step in steps)
+    assert len(responder.calls) == 3
+
+
+@pytest.mark.spec("REQ-AR-02")
+def test_idiom_reviewer_loop_caps_at_max_two_rounds(tmp_path: Path) -> None:
+    """Business Rule: Findings `must` do IDIOM_REVIEWER reexecutam CODER no máximo 2 voltas."""
+    spec_path = tmp_path / "CHG-005.md"
+    spec_path.write_text("# CHG-005", encoding="utf-8")
+    task = SubTask(id="t1", repo="demo-spoke", wave=1, branch="agent/t1")
+    executor = MustFindingRoleExecutor()
+    idiomatic_diff = (
+        "diff --git a/src/service.py b/src/service.py\n"
+        "+++ b/src/service.py\n"
+        "+class Repo(Protocol):\n"
+        "+    pass\n"
+    )
+    runner = PydanticCoderRunner(role_executor=executor)
+    steps = runner.execute_role_pipeline(
+        task=task,
+        spec_path=spec_path,
+        spoke_dir=tmp_path,
+        diff=idiomatic_diff,
+    )
+    roles = [step.role.value for step in steps]
+    assert roles.count("idiom_reviewer") == 2
+    assert roles.count("coder") == 2
+    assert roles[-1] == "verifier"
+

@@ -1749,6 +1749,47 @@ def cap_verify_contracts_cmd(
     )
 
 
+def run_drift_check_cli(
+    repo_dir: Path,
+    spec_hub_dir: Path | None,
+    change_path: Path | None,
+    diff_only: bool,
+    staged: bool,
+    base_ref: str | None,
+) -> None:
+    """Executa checagem AST Drift (completa ou escopada ao diff/staged)."""
+    from harness_state.capabilities import load_all_capability_nodes
+    from harness_state.sensors.drift_sensor import (
+        check_spec_code_drift_for_files,
+        get_git_changed_python_files,
+    )
+    from harness_state.spec.lifecycle import load_change_proposal
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
+    active_change = (
+        load_change_proposal(change_path) if change_path is not None else None
+    )
+    changed_files: list[str] | None = None
+    if diff_only or staged:
+        changed_files = get_git_changed_python_files(
+            repo_dir, base_ref=base_ref, staged_only=staged
+        )
+    report = check_spec_code_drift_for_files(
+        repo_dir,
+        capabilities,
+        changed_files=changed_files,
+        active_change=active_change,
+    )
+    if not report.has_drift:
+        console.print("[bold green]✓[/bold green] Nenhum drift detectado.")
+        return
+    for item in (*report.contract_drifts, *report.unowned_symbols):
+        console.print(f"[bold red]✗[/bold red] {item}")
+    total = len(report.contract_drifts) + len(report.unowned_symbols)
+    raise click.ClickException(f"AST Drift Sensor detectou {total} violação(ões).")
+
+
 @cap_group.command(name="check-drift")
 @click.option(
     "--repo-dir",
@@ -1770,29 +1811,213 @@ def cap_verify_contracts_cmd(
     default=None,
     help="Change Proposal ativo autorizando evolução de contratos",
 )
+@click.option(
+    "--diff-only",
+    is_flag=True,
+    default=False,
+    help="Audita apenas arquivos Python alterados em src/ (modo boy scout)",
+)
+@click.option(
+    "--staged",
+    is_flag=True,
+    default=False,
+    help="Audita apenas arquivos Python staged em src/ (ideal para pre-commit)",
+)
+@click.option(
+    "--base-ref",
+    default=None,
+    help="Referência Git base opcional para --diff-only",
+)
 def cap_check_drift_cmd(
     repo_dir: Path,
     spec_hub_dir: Path | None,
     change_path: Path | None,
+    diff_only: bool,
+    staged: bool,
+    base_ref: str | None,
 ) -> None:
     """Detecta drift de contratos (`CONTRACT_DRIFT`) e código sem dono (`UNOWNED_CODE`)."""
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.sensors.drift_sensor import check_spec_code_drift
-    from harness_state.spec.lifecycle import load_change_proposal
+    run_drift_check_cli(
+        repo_dir=repo_dir,
+        spec_hub_dir=spec_hub_dir,
+        change_path=change_path,
+        diff_only=diff_only,
+        staged=staged,
+        base_ref=base_ref,
+    )
+
+
+@main.group(name="sync")
+def sync_group() -> None:
+    """Sincronização bidirecional Code ↔ Spec (drift e emendas AST)."""
+
+
+@sync_group.command(name="check-drift")
+@click.option(
+    "--repo-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Diretório raiz do repositório alvo",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--change",
+    "change_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Change Proposal ativo autorizando evolução de contratos",
+)
+@click.option(
+    "--diff-only",
+    is_flag=True,
+    default=False,
+    help="Audita apenas arquivos Python alterados em src/ (modo boy scout)",
+)
+@click.option(
+    "--staged",
+    is_flag=True,
+    default=False,
+    help="Audita apenas arquivos Python staged em src/",
+)
+@click.option(
+    "--base-ref",
+    default=None,
+    help="Referência Git base opcional para --diff-only",
+)
+def sync_check_drift_cmd(
+    repo_dir: Path,
+    spec_hub_dir: Path | None,
+    change_path: Path | None,
+    diff_only: bool,
+    staged: bool,
+    base_ref: str | None,
+) -> None:
+    """Detecta drift entre código real e Living Capability Specs."""
+    run_drift_check_cli(
+        repo_dir=repo_dir,
+        spec_hub_dir=spec_hub_dir,
+        change_path=change_path,
+        diff_only=diff_only,
+        staged=staged,
+        base_ref=base_ref,
+    )
+
+
+@sync_group.command(name="code-to-spec")
+@click.option(
+    "--repo-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Diretório raiz do repositório spoke",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--capability",
+    default=None,
+    help="Capability principal opcional para a emenda",
+)
+@click.option(
+    "--change",
+    "change_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Change Proposal existente para anexar a emenda AST",
+)
+@click.option(
+    "--diff-only",
+    is_flag=True,
+    default=False,
+    help="Inspeciona apenas arquivos Python alterados em src/",
+)
+@click.option(
+    "--staged",
+    is_flag=True,
+    default=False,
+    help="Inspeciona apenas arquivos Python staged em src/",
+)
+@click.option(
+    "--base-ref",
+    default=None,
+    help="Referência Git base opcional para --diff-only",
+)
+@click.option(
+    "--summary",
+    default="",
+    help="Resumo descritivo da emenda",
+)
+@click.option(
+    "--req",
+    "req_ids",
+    multiple=True,
+    help="REQ-ID vinculado à emenda (pode repetir)",
+)
+@click.option(
+    "--create-branch",
+    is_flag=True,
+    default=False,
+    help="Cria/usa branch change/<id> no spec-hub antes de gravar",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite resultado estruturado em JSON",
+)
+def sync_code_to_spec_cmd(
+    repo_dir: Path,
+    spec_hub_dir: Path | None,
+    capability: str | None,
+    change_path: Path | None,
+    diff_only: bool,
+    staged: bool,
+    base_ref: str | None,
+    summary: str,
+    req_ids: tuple[str, ...],
+    create_branch: bool,
+    json_output: bool,
+) -> None:
+    """Extrai assinaturas reais da AST e gera/anexa emenda no spec-hub."""
+    from harness_state.sensors.drift_sensor import get_git_changed_python_files
+    from harness_state.spec.code_to_spec import sync_code_to_spec
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
-    capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
-    active_change = (
-        load_change_proposal(change_path) if change_path is not None else None
+    changed_files: list[str] | None = None
+    if diff_only or staged:
+        changed_files = get_git_changed_python_files(
+            repo_dir, base_ref=base_ref, staged_only=staged
+        )
+    result = sync_code_to_spec(
+        repo_dir=repo_dir,
+        spec_hub_dir=target_hub,
+        capability_id=capability,
+        summary=summary,
+        change_path=change_path,
+        changed_files=changed_files,
+        req_ids=list(req_ids),
+        create_branch=create_branch,
     )
-    report = check_spec_code_drift(repo_dir, capabilities, active_change=active_change)
-    if not report.has_drift:
-        console.print("[bold green]✓[/bold green] Nenhum drift detectado.")
+    if json_output:
+        click.echo(json.dumps(result, indent=2, ensure_ascii=False))
         return
-    for item in (*report.contract_drifts, *report.unowned_symbols):
-        console.print(f"[bold red]✗[/bold red] {item}")
-    total = len(report.contract_drifts) + len(report.unowned_symbols)
-    raise click.ClickException(f"AST Drift Sensor detectou {total} violação(ões).")
+    console.print(
+        f"[bold green]✓[/bold green] Emenda Code → Spec gravada em "
+        f"[cyan]{result['change_path']}[/cyan] "
+        f"({len(result['amendments'])} item(ns) AST)."
+    )
+    if result.get("branch"):
+        console.print(f"  Branch no spec-hub: [cyan]{result['branch']}[/cyan]")
 
 
 @main.group(name="mcp")
@@ -1957,6 +2182,24 @@ def learn_group() -> None:
     help="Arquivo JSON opcional contendo eventos agregados de sensores",
 )
 @click.option(
+    "--from-es",
+    is_flag=True,
+    default=False,
+    help="Consulta eventos de sensores diretamente no Elasticsearch configurado",
+)
+@click.option(
+    "--apply-hotspots",
+    is_flag=True,
+    default=False,
+    help="Aplica capability_hotspot: true no spec-hub e regenera catalog.yaml/Dashboard.base",
+)
+@click.option(
+    "--out-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Grava relatórios roteados por repositório alvo no diretório informado",
+)
+@click.option(
     "--json-output",
     is_flag=True,
     default=False,
@@ -1966,13 +2209,19 @@ def learn_synthesize_cmd(
     days: int,
     spec_hub_dir: Path | None,
     sensor_events_file: Path | None,
+    from_es: bool,
+    apply_hotspots: bool,
+    out_dir: Path | None,
     json_output: bool,
 ) -> None:
     """Sintetiza propostas priorizadas (1=sensor -> 4=role_brief) para PRs HITL."""
     from harness_state.learner import (
+        apply_hotspot_proposals,
+        fetch_es_sensor_events,
         format_learning_proposals_markdown,
         load_archived_bug_events,
         synthesize_learning_proposals,
+        write_routed_learning_reports,
     )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
@@ -1981,8 +2230,14 @@ def learn_synthesize_cmd(
         loaded = json.loads(sensor_events_file.read_text(encoding="utf-8"))
         if isinstance(loaded, list):
             sensor_events = loaded
+    elif from_es:
+        sensor_events = fetch_es_sensor_events(days=days)
     bug_events = load_archived_bug_events(target_hub, days=days)
     proposals = synthesize_learning_proposals(sensor_events, bug_events)
+    if apply_hotspots and proposals:
+        apply_hotspot_proposals(target_hub, proposals)
+    if out_dir is not None:
+        write_routed_learning_reports(proposals, out_dir)
     if json_output:
         click.echo(
             json.dumps(

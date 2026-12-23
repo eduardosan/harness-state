@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Self
 
 import pytest
 from click.testing import CliRunner
@@ -155,3 +156,81 @@ def test_cli_learn_synthesize_reads_archived_bugs(tmp_path: Path) -> None:
     assert isinstance(payload, list)
     assert payload[0]["priority"] == 1
     assert any("capability_hotspot: true" in item["summary"] for item in payload)
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_learner_es_fetch_hotspots_and_routed_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Business Rule: learner deve converter agregações ES, aplicar hotspot e gravar relatórios por repositório alvo."""
+    import urllib.request
+
+    from harness_state.learner import (
+        apply_hotspot_proposals,
+        fetch_es_sensor_events,
+        write_routed_learning_reports,
+    )
+
+    cap_dir = tmp_path / "capabilities" / "quality-gates"
+    cap_dir.mkdir(parents=True)
+    cap_file = cap_dir / "quality-gates.md"
+    cap_file.write_text(
+        "---\ntype: capability\ncapability_id: quality-gates\ncapability_hotspot: false\n---\n\n# QG\n",
+        encoding="utf-8",
+    )
+
+    es_payload = {
+        "aggregations": {
+            "by_violation": {
+                "buckets": [
+                    {
+                        "key": "PYF006",
+                        "doc_count": 3,
+                        "by_tool": {"buckets": [{"key": "ast_sensor"}]},
+                        "by_repo": {"buckets": [{"key": "harness-state"}]},
+                    }
+                ]
+            }
+        }
+    }
+
+    class DummyHTTPResp:
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(es_payload).encode("utf-8")
+
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout=10: DummyHTTPResp()
+    )
+
+    sensor_events = fetch_es_sensor_events(es_url="http://example.invalid:9200", days=7)
+    assert sensor_events == [
+        {
+            "violation_type": "PYF006",
+            "tool": "ast_sensor",
+            "count": 3,
+            "target_repo": "harness-state",
+        }
+    ]
+
+    bug_events = [
+        {"primary_capability": "quality-gates", "escape_stage": "test_gap"},
+        {"primary_capability": "quality-gates", "escape_stage": "test_gap"},
+    ]
+    proposals = synthesize_learning_proposals(sensor_events, bug_events)
+    updated = apply_hotspot_proposals(tmp_path, proposals)
+    assert cap_file in updated
+    assert "capability_hotspot: true" in cap_file.read_text(encoding="utf-8")
+    assert (tmp_path / "catalog.yaml").is_file()
+    assert (tmp_path / "Dashboard.base").is_file()
+
+    reports = write_routed_learning_reports(proposals, tmp_path / "reports")
+    assert "harness-state" in reports
+    assert "harness-spec-hub" in reports
+    assert reports["harness-state"].is_file()
+

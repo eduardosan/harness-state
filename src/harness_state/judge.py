@@ -1809,6 +1809,120 @@ def evaluate_requirement_diff(
     )
 
 
+def collect_change_proposal_req_ids(change_path: Path) -> list[str]:
+    """Coleta REQ-IDs únicos declarados em um `ChangeProposal`."""
+    from harness_state.capabilities import strip_wikilink
+    from harness_state.spec.lifecycle import load_change_proposal
+
+    proposal = load_change_proposal(change_path)
+    req_ids: list[str] = []
+    for affected in proposal.affected_capabilities:
+        for req_id in affected.requirements:
+            cleaned = strip_wikilink(req_id)
+            if cleaned and cleaned not in req_ids:
+                req_ids.append(cleaned)
+    return req_ids
+
+
+def aggregate_requirement_evaluations(
+    effective_spec_id: str,
+    evaluations: list[JudgeEvaluation],
+) -> JudgeEvaluation:
+    """Agrega avaliações individuais por REQ-ID em um único `JudgeEvaluation`."""
+    if not evaluations:
+        return JudgeEvaluation(
+            spec_id=effective_spec_id,
+            compliance_score=None,
+            status="APPROVED",
+            summary="skipped: nenhum REQ-ID elegível encontrado no Change Proposal.",
+            violations=[],
+            recommendations=[],
+        )
+    all_approved = all(item.status == "APPROVED" for item in evaluations)
+    scored = [item.compliance_score for item in evaluations if item.compliance_score is not None]
+    avg_score: int | None = round(sum(scored) / len(scored)) if scored else None
+    violations: list[str] = []
+    recommendations: list[str] = []
+    summaries: list[str] = []
+    for item in evaluations:
+        summaries.append(f"{item.spec_id}: {item.status} ({item.summary})")
+        violations.extend(item.violations)
+        recommendations.extend(item.recommendations)
+    return JudgeEvaluation(
+        spec_id=effective_spec_id,
+        compliance_score=avg_score,
+        status="APPROVED" if all_approved else "REJECTED",
+        summary="; ".join(summaries),
+        violations=violations,
+        recommendations=recommendations,
+    )
+
+
+def evaluate_change_proposal_diff(
+    change_path: Path,
+    diffs_content: str,
+    spec_hub_dir: Path,
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "",
+    validator_runner: Any | None = None,
+) -> JudgeEvaluation:
+    """Avalia um `ChangeProposal` executando o Judge focado em 1 `REQ-ID` por chamada.
+
+    Args:
+        change_path: Caminho do arquivo `changes/active|archive/<CHG|BUG>.md`.
+        diffs_content: Diff unificado completo da execução.
+        spec_hub_dir: Raiz do `<project>-spec-hub` contendo `capabilities/*/REQ-*.md`.
+        base_url: Endpoint opcional do modelo LLM Judge.
+        api_key: Chave opcional da API LLM.
+        model: Modelo opcional do juiz.
+        validator_runner: `PydanticValidatorRunner` opcional injetado para testes.
+
+    Returns:
+        `JudgeEvaluation` agregado a partir de cada `REQ-ID` afetado.
+    """
+    from harness_state.capabilities import load_all_requirements
+    from harness_state.spec.lifecycle import load_change_proposal
+
+    proposal = load_change_proposal(change_path)
+    target_req_ids = collect_change_proposal_req_ids(change_path)
+    req_map = {
+        req.req_id: (req, req_path)
+        for req, req_path in load_all_requirements(spec_hub_dir)
+    }
+
+    evaluations: list[JudgeEvaluation] = []
+    for req_id in target_req_ids:
+        entry = req_map.get(req_id)
+        if entry is None:
+            continue
+        req, req_path = entry
+        req_markdown = req_path.read_text(encoding="utf-8") if req_path.is_file() else ""
+        evaluations.append(
+            evaluate_requirement_diff(
+                req=req,
+                diff_text=diffs_content,
+                req_markdown=req_markdown,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                validator_runner=validator_runner,
+            )
+        )
+    return aggregate_requirement_evaluations(proposal.change_id, evaluations)
+
+
+def should_evaluate_change_proposal(
+    spec_content: str,
+    spec_hub_dir: Path | None,
+) -> bool:
+    """Indica se a spec é um Change Proposal com spec-hub válido para avaliação por REQ-ID."""
+    if spec_hub_dir is None or not (spec_hub_dir / "capabilities").is_dir():
+        return False
+    frontmatter, _ = extract_yaml_frontmatter(spec_content)
+    return str(frontmatter.get("type") or "").strip().lower() == "change"
+
+
 def evaluate_spec_diff(
     spec_path: Path,
     diffs_path: Path,
@@ -1817,6 +1931,7 @@ def evaluate_spec_diff(
     model: str = "",
     spec_id: str | None = None,
     fallback_model: str = "",
+    spec_hub_dir: Path | None = None,
 ) -> JudgeEvaluation:
     """Executa a avaliacao em etapas especializadas de spec contra diffs de codigo.
 
@@ -1833,6 +1948,7 @@ def evaluate_spec_diff(
         model: Identificador do modelo primario a ser invocado.
         spec_id: Identificador unico opcional da especificacao.
         fallback_model: Identificador do modelo de fallback opcional.
+        spec_hub_dir: Raiz opcional do spec-hub para avaliação per-`REQ-ID` de Change Proposals.
 
     Returns:
         Resultado estruturado do julgamento em JudgeEvaluation.
@@ -1869,6 +1985,17 @@ def evaluate_spec_diff(
     )
     if gate_skip is not None:
         return gate_skip
+
+    if should_evaluate_change_proposal(spec_content, spec_hub_dir):
+        assert spec_hub_dir is not None
+        return evaluate_change_proposal_diff(
+            change_path=spec_path,
+            diffs_content=diffs_content,
+            spec_hub_dir=spec_hub_dir,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+        )
 
     judge_model = build_judge_model(
         base_url=base_url,
@@ -2270,6 +2397,13 @@ def parse_args(args: list[str]) -> argparse.Namespace:
         help="Arquivo da especificacao markdown original",
     )
     parser.add_argument(
+        "--spec-hub-dir",
+        required=False,
+        default=None,
+        type=Path,
+        help="Diretório raiz do spec-hub para avaliação per-REQ-ID de Change Proposals",
+    )
+    parser.add_argument(
         "--language",
         required=False,
         default=None,
@@ -2402,6 +2536,7 @@ def execute_server_evaluation(args: argparse.Namespace) -> JudgeEvaluation:
             model=args.model,
             spec_id=args.spec_id,
             fallback_model=args.fallback_model,
+            spec_hub_dir=args.spec_hub_dir,
         )
     if args.language and not args.spec:
         return evaluate_language_diff(
@@ -2423,6 +2558,7 @@ def execute_server_evaluation(args: argparse.Namespace) -> JudgeEvaluation:
         model=args.model,
         spec_id=args.spec_id,
         fallback_model=args.fallback_model,
+        spec_hub_dir=args.spec_hub_dir,
     )
     lang_eval = evaluate_language_diff(
         diffs_path=args.diffs,

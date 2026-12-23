@@ -1726,3 +1726,68 @@ def test_gate_rule2_allows_unit_test_mocks_and_requires_concrete_added_try_excep
     assert "patch.object" in rule_text
     assert "NOT error masking" in rule_text
     assert "Never report a try-except" in rule_text
+
+
+class RecordingVerdictExecutor:
+    """Executor determinístico que registra prompts enviados pelo judge por REQ-ID."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def __call__(self, _model: str, prompt: str) -> object:
+        from harness_state.runtimes.pydantic_validator import ValidationVerdict
+
+        self.prompts.append(prompt)
+        return ValidationVerdict(approved=True, score=95, summary="ok")
+
+
+@pytest.mark.spec("REQ-QG-01")
+def test_evaluate_change_proposal_diff_evaluates_per_req_id(tmp_path: Path) -> None:
+    """Business Rule: evaluate_change_proposal_diff deve invocar o validador 1 vez por REQ-ID pertinente sem truncar a spec."""
+    from harness_state.judge import evaluate_change_proposal_diff
+    from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
+
+    hub_dir = tmp_path / "hub"
+    cap_dir = hub_dir / "capabilities" / "billing"
+    cap_dir.mkdir(parents=True)
+    (cap_dir / "REQ-BG-01.md").write_text(
+        "---\ntype: requirement\nreq_id: REQ-BG-01\ncapability: billing\n"
+        "contracts:\n  - 'src/billing.py::compute'\n---\n\n# REQ-BG-01\n",
+        encoding="utf-8",
+    )
+    (cap_dir / "REQ-BG-02.md").write_text(
+        "---\ntype: requirement\nreq_id: REQ-BG-02\ncapability: billing\n"
+        "contracts:\n  - 'src/other.py::other'\n---\n\n# REQ-BG-02\n",
+        encoding="utf-8",
+    )
+    change_path = hub_dir / "changes" / "active" / "CHG-010-billing.md"
+    change_path.parent.mkdir(parents=True)
+    change_path.write_text(
+        "---\ntype: change\nchange_id: CHG-010\nprimary_capability: billing\n"
+        "affected_capabilities:\n  - capability: billing\n    requirements: [REQ-BG-01, REQ-BG-02]\n"
+        "execution_waves: []\n---\n\n# CHG-010\n",
+        encoding="utf-8",
+    )
+
+    recorder = RecordingVerdictExecutor()
+    diff_text = (
+        "diff --git a/src/billing.py b/src/billing.py\n"
+        "--- a/src/billing.py\n"
+        "+++ b/src/billing.py\n"
+        "@@ -1 +1 @@\n"
+        "+def compute(x: int) -> int: return x\n"
+    )
+    runner = PydanticValidatorRunner(verdict_executor=recorder)  # type: ignore[arg-type]
+    evaluation = evaluate_change_proposal_diff(
+        change_path=change_path,
+        diffs_content=diff_text,
+        spec_hub_dir=hub_dir,
+        validator_runner=runner,
+    )
+
+    assert evaluation.status == "APPROVED"
+    assert evaluation.compliance_score == 95
+    assert len(recorder.prompts) == 2
+    assert "REQ-BG-01" in recorder.prompts[0]
+    assert "REQ-BG-02" in recorder.prompts[1]
+

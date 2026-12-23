@@ -326,13 +326,16 @@ class HarnessMCPServer:
                     "properties": {
                         "repo_dir": {"type": "string"},
                         "change_path": {"type": "string"},
+                        "diff_only": {"type": "boolean"},
+                        "staged": {"type": "boolean"},
+                        "base_ref": {"type": "string"},
                     },
                 },
                 handler=self._tool_check_drift,
             ),
             MCPToolDefinition(
                 name="propose_spec_amendment",
-                description="Propõe emenda governada de spec via Change Proposal.",
+                description="Propõe emenda governada de spec via Change Proposal (com extração AST quando repo_dir é informado).",
                 input_schema={
                     "type": "object",
                     "required": ["capability_id", "summary"],
@@ -340,6 +343,10 @@ class HarnessMCPServer:
                         "capability_id": {"type": "string"},
                         "summary": {"type": "string"},
                         "req_ids": {"type": "array", "items": {"type": "string"}},
+                        "repo_dir": {"type": "string"},
+                        "change_path": {"type": "string"},
+                        "diff_only": {"type": "boolean"},
+                        "create_branch": {"type": "boolean"},
                     },
                 },
                 handler=self._tool_propose_spec_amendment,
@@ -492,6 +499,11 @@ class HarnessMCPServer:
 
     def _tool_check_drift(self, args: dict[str, Any]) -> dict[str, Any]:
         """Executa AST Drift Sensor sobre o repositório informado."""
+        from harness_state.sensors.drift_sensor import (
+            check_spec_code_drift_for_files,
+            get_git_changed_python_files,
+        )
+
         repo_dir = Path(str(args["repo_dir"]))
         change_path_raw = args.get("change_path")
         active_change = (
@@ -499,9 +511,25 @@ class HarnessMCPServer:
             if change_path_raw
             else None
         )
+        diff_only = bool(args.get("diff_only", False))
+        staged = bool(args.get("staged", False))
+        base_ref_raw = args.get("base_ref")
+        base_ref = str(base_ref_raw) if base_ref_raw else None
+        changed_files: list[str] | None = None
+        if diff_only or staged:
+            changed_files = get_git_changed_python_files(
+                repo_dir, base_ref=base_ref, staged_only=staged
+            )
         capabilities = [cap for cap, _ in load_all_capability_nodes(self.spec_hub_dir)]
-        return check_spec_code_drift(
-            repo_dir, capabilities, active_change=active_change
+        if changed_files is None:
+            return check_spec_code_drift(
+                repo_dir, capabilities, active_change=active_change
+            ).model_dump()
+        return check_spec_code_drift_for_files(
+            repo_dir,
+            capabilities,
+            changed_files=changed_files,
+            active_change=active_change,
         ).model_dump()
 
     def _tool_propose_spec_amendment(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -509,6 +537,33 @@ class HarnessMCPServer:
         capability_id = str(args["capability_id"])
         summary = str(args["summary"])
         req_ids = [str(r) for r in args.get("req_ids", [])]
+        repo_dir_raw = args.get("repo_dir")
+        if repo_dir_raw:
+            from harness_state.sensors.drift_sensor import get_git_changed_python_files
+            from harness_state.spec.code_to_spec import sync_code_to_spec
+
+            repo_dir = Path(str(repo_dir_raw))
+            change_path_raw = args.get("change_path")
+            existing_change = Path(str(change_path_raw)) if change_path_raw else None
+            changed_files = (
+                get_git_changed_python_files(repo_dir)
+                if bool(args.get("diff_only", False))
+                else None
+            )
+            result = sync_code_to_spec(
+                repo_dir=repo_dir,
+                spec_hub_dir=self.spec_hub_dir,
+                capability_id=capability_id,
+                summary=summary,
+                change_path=existing_change,
+                changed_files=changed_files,
+                req_ids=req_ids,
+                create_branch=bool(args.get("create_branch", False)),
+            )
+            return {
+                **result,
+                "target_req_ids": req_ids,
+            }
         change_path = create_change_proposal(
             title=summary,
             primary_capability=capability_id,
