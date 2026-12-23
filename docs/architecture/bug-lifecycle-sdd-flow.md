@@ -120,19 +120,26 @@ Cada papel carrega **exclusivamente** o contexto necessário para sua responsabi
 | **4. `RCA Investigator`** | `read-only` | Teste `Red` + log curado + código afetado + **`rca_guidelines.md`** *(único papel que carrega RCA)* | Relatório estruturado: esporadicidade, Ishikawa (6 eixos), 5 Porquês, **`escape_stage`**, `ishikawa_axis`, `root_cause_category` e `proposed_prevention`. Proibido mascarar erros. |
 | **5. `Coder`** | Escrita apenas em `src/` | Teste `Red` + relatório RCA + contratos + `core_rules` (`fluent-python/SKILL.md` + `python-style/SKILL.md`) + `SPEC-PY-*` roteadas por `spec_router.py` | Patch mínimo até `Green` com sensores determinísticos 100% verdes (`ruff`, `isort`, `pyright`, `ast_sensor`, `complexipy`). |
 | **6. `Idiom Reviewer`** *(condicional)* | `read-only` | Apenas `git diff` + `SPEC-PY-*` dos grupos `A`–`E` ativados pelo `spec_router.py` | JSON estruturado (`file`, `line`, `rule_id`, `severity: must \| nit`, `idiomatic_fix`). Máx. 2 voltas com o `Coder`. |
-| **7. `Functional & Drift Verifier`** | `read-only` | Relatórios determinísticos (Traceability + `AST ↔ Spec` + `pytest`) + `REQ-ID` afetado | Veredito focado apenas no `REQ-ID` impactado (sem truncar specs inteiras). |
+| **7. `Functional & Drift Verifier`** | `read-only` | Relatórios determinísticos (Traceability + `AST ↔ Spec` + `pytest`) + `REQ-ID` afetado | Veredito focado via **`PydanticValidatorRunner`** (`AgentRole.VERIFIER`, Pydantic AI — zero DeepEval) e `run_sensors` / `validate_diff`. |
 
-**Paridade CLI ↔ Interface Conversacional (`harness-mcp`):**
+**Paridade CLI ↔ Interface Conversacional (`harness-mcp` — 11 Tools):**
+
+Configuração local via `harness mcp config --format opencode|mcp-json` (protegida automaticamente em `.git/info/exclude`).
 
 | Tool MCP (`harness-mcp`) | Comando CLI Equivalente | Ação |
 |---|---|---|
-| `bug_triage(symptom, log_excerpt?)` | `harness bug plan` | Resolve `capability`, `REQ-ID`, spoke, onda e sugestão Tipo A/B. |
-| `bug_propose(classification, ...)` | `harness bug plan --ready` | Cria `changes/active/BUG-XXX.md` em branch dedicada e espelha na Issue. |
-| `get_role_brief(role, change_id)` | *(interno ao runner CLI)* | Retorna o prompt enxuto do papel ativo. |
-| `verify_code(spoke_dir, change_id)` | `harness change verify <id>` | Roda sensores determinísticos + `pytest` + Traceability Gate. |
-| `check_drift(spoke_dir, hub_dir)` | `harness sync check-drift` | Detecta `CONTRACT_DRIFT` e bloqueia promoção silenciosa Tipo A → B. |
-| `bug_finish(change_id, pr_ref)` | `harness bug finish <id> --pr <N>` | Executa consolidação na capability, arquivamento, emissão de `escape_stage`, prompts e fechamento da Issue. |
-| *(executado por cron/CLI)* | `harness learn synthesize --days 7` | Agrega bugs + sensores e gera propostas de prevenção pela Hierarquia de Prevenção. |
+| `cap_tree()` | `harness cap tree` | Lista árvore de capabilities, dependências e DAGs do `spec-hub`. |
+| `cap_get(capability_id)` | `harness cap show <id>` | Resolve `capability`, `code_owners`, contratos e `REQ-ID`s. |
+| `propose_change(capability_id, intent, change_type?)` | `harness cap change <id> "<intent>" --change-type bug` | Cria `changes/active/BUG-XXX.md` em branch dedicada e espelha na Issue. |
+| `get_role_brief(role, change_path, ...)` | *(interno ao runner CLI)* | Retorna o prompt enxuto do papel ativo (`RCA Investigator` isolado). |
+| `get_language_rules(language?, diff?)` | *(interno / debug)* | Retorna `core_rules` e `deep_specs` roteadas pelo `spec_router`. |
+| `verify_code(repo_dir, req_ids?)` | `harness cap check-traceability` / `verify-contracts` | Roda Traceability Gate e Contract-to-AST Gate. |
+| `check_drift(repo_dir, change_path?)` | `harness cap check-drift` | Detecta `CONTRACT_DRIFT` e bloqueia promoção silenciosa Tipo A → B. |
+| `propose_spec_amendment(capability_id, summary, req_ids?)` | `harness cap change` | Propõe emenda governada de spec (promoção Tipo B). |
+| `advance_gate(change_path, wave_number)` | `record_wave_completion()` | Registra `WAVE_MERGED` → `FROZEN` na onda intermediária e consolida na última onda. |
+| `run_sensors(repo_dir, files?)` | `harness verify` | Executa sensores determinísticos AST e CI/CD com feedback estruturado. |
+| `validate_diff(repo_dir, req_ids?, diff?)` | `harness judge` | Avalia diff contra requisitos via `PydanticValidatorRunner` (`AgentRole.VERIFIER`). |
+| *(executado por cron/CLI)* | `harness learn synthesize --days 7` | Agrega bugs arquivados + sensores e gera propostas pela Hierarquia de Prevenção. |
 
 ---
 
@@ -348,8 +355,8 @@ No **Chat/IDE**, o coordenador executa exatamente a mesma sequência via `harnes
 
 1. Issue marcada com `bug:ready` (ou merge de `changes/active/BUG-XXX.md` em bugs Tipo B).
 2. `Cloud Runner` autentica via WIF (`roles/logging.viewer`) quando necessário e adquire lock de concorrência.
-3. Executa `harness bug run <id> --ci` conduzindo todos os papéis (`Test Engineer` → `RCA Investigator` → `Coder` → `AST Drift Sensor` → `Idiom Reviewer` condicional → `Verifier`).
-4. Abre PR e aguarda Gate 3 humano; após merge, dispara `harness bug finish` no spoke correspondente.
+3. `reusable-agentic-harness.yml` provisiona `harness mcp config --format opencode` efêmero sobre checkout read-only do `spec_hub_repo` e conduz a cadeia `opencode (MCP) → pydantic-coder (attach_mcp_server) → aider` cobrindo todos os papéis (`Test Engineer` → `RCA Investigator` → `Coder` → `AST Drift Sensor` → `Idiom Reviewer` condicional → `PydanticValidatorRunner`).
+4. Abre PR e aguarda Gate 3 humano; após merge, `reusable-bug-post-merge.yml` recebe os inputs opcionais `bug_change_path` e `wave_number` e executa `record_wave_completion()` (mesma lógica do `advance_gate`) no checkout do `spec-hub`, preservando `WAVE_MERGED → FROZEN` em ondas intermediárias e consolidando apenas na última onda.
 
 ### 7.3. Sequência Atômica de Fechamento (`BUG → Living Capability Spec → Telemetria`)
 
@@ -402,7 +409,7 @@ flowchart LR
   2. **Prioridade 2 — Evolução de `Language Pack`** (`deep_specs/` + `spec_router.py`): conhecimento injetado apenas sob demanda, mantendo `AGENTS.md` enxuto.
   3. **Prioridade 3 — Sinalização de `capability_hotspot` & Evals:** marca capabilities com reincidência no `Dashboard.base` e adiciona casos em `tests/evals/`.
   4. **Prioridade 4 — Ajuste Cirúrgico de *Role Brief*** (`runtimes/roles.py`): último recurso, respeitando orçamento de tokens (≤ 1.5k–3.5k) e podando instruções obsoletas.
-- **Fronteira Regras × Deploy e HITL:** o `harness-state` contém toda a lógica de agregação e síntese (`learner.py`); o flywheel de deploy agenda a execução (`flywheel-learner.yml`) e **sempre abre Pull Requests auditáveis** (nunca mergeia regras automaticamente).
+- **Fronteira Regras × Deploy e HITL:** o `harness-state` contém toda a lógica de agregação e síntese (`learner.py`); o flywheel de deploy apenas propaga o *thin caller* do `reusable-flywheel-learner.yml` (que invoca diretamente **`harness learn synthesize`** sobre o `spec-hub`, 100% agnóstico de `flywheel.learner`) e **sempre abre Pull Requests auditáveis** (nunca mergeia regras automaticamente).
 
 ---
 
@@ -417,6 +424,6 @@ flowchart LR
 | `bug.py` | Unificar `BugPlan` com `ChangeProposal` (`BUG-XXX.md`); remover dependência frouxa de `linked_spec`; implementar roteamento Tipo A / Tipo B, bloqueio de promoção silenciosa Tipo A → B, persistência de `escape_stage` e consolidação em `harness bug finish`. | Testes cobrindo Tipo A (sem Gate 2, exige cenário), Tipo B (exige Gate 2), bloqueio por alteração de contrato em Tipo A, emissão de `escape_stage` e proteção multi-onda. |
 | `learner.py` | Motor `harness learn synthesize`: agregar violações de sensores + padrões de bugs (`escape_stage`, `ishikawa_axis`, `capability`), detectar `capability_hotspot` e priorizar propostas pela Hierarquia de Prevenção (1 → 4). | Testes cobrindo classificação de prioridade, detecção de hotspot e geração determinística de propostas sem inflar *Role Briefs*. |
 | `runtimes/roles.py` & `runtimes/pydantic_coder.py` | `RoleBriefBuilder` com orçamento enxuto de tokens e isolamento de `rca_guidelines.md` + taxonomia `escape_stage` no `RCA Investigator`; `Language Packs` plugáveis (`spec_router.py` no `Coder` e `Idiom Reviewer` condicional); execução real no `PydanticCoderRunner`. | Testes garantindo que `Coder` não carrega `rca_guidelines.md`, `RCA Investigator` é read-only e `Idiom Reviewer` só dispara com sinais `A`–`E`. |
-| `mcp_server.py` & `cli.py` | Expor Control Plane único via `harness mcp serve` (`cap_tree`, `cap_get`, `bug_triage`, `bug_propose`, `get_role_brief`, `verify_code`, `check_drift`, `bug_finish`) espelhado nos comandos `harness cap`, `harness change`, `harness bug` e `harness learn`. | Testes de contrato garantindo paridade entre chamada CLI e tool MCP. |
+| `mcp_server.py` & `cli.py` | Expor Control Plane único via `harness mcp serve` / `harness mcp config` (**11 tools**: `cap_tree`, `cap_get`, `propose_change`, `get_role_brief`, `get_language_rules`, `verify_code`, `check_drift`, `propose_spec_amendment`, `advance_gate`, `run_sensors`, `validate_diff`) espelhado nos comandos `harness cap`, `harness bug`, `harness mcp`, `harness judge` e `harness learn`. | Testes de contrato garantindo paridade entre chamada CLI e tool MCP. |
 
 **Requisito transversal de qualidade:** todo teste novo deve residir em `tests/`, iniciar sua docstring com `Business Rule:`, declarar `@pytest.mark.spec("REQ-...")` (e `@pytest.mark.bug("ISSUE-...")` quando aplicável) e manter zero valores reais de infraestrutura em arquivos versionados (`tests/unit/test_doc_sanitization.py`).

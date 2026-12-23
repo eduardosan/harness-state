@@ -96,8 +96,8 @@ flowchart LR
         Compactor --> CompactDiff["Diff Compactado com Prioridade"]
         Prompt1In["Input: FUNCTIONAL_STAGE_INPUT_PREAMBLE"]
         CompactDiff --> Prompt1Out["Actual Output: Diff Compactado"]
-        Prompt1In & Prompt1Out --> GEvalFunc["FunctionalRuleBattery: 1 PydanticRuleMetric por diretriz negativa"]
-        GEvalFunc --> FuncScore["Func Score = proporcao de regras aprovadas x 100"]
+        Prompt1In & Prompt1Out --> RuleBattery["FunctionalRuleBattery: 1 PydanticRuleMetric por diretriz negativa"]
+        RuleBattery --> FuncScore["Func Score = proporcao de regras aprovadas x 100"]
     end
 
     subgraph Consolidation ["Consolidação de Veredito"]
@@ -181,14 +181,9 @@ O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando **Pydantic AI*
   limiar `0.9` / `90` na escala inteira `0–100`), agregada por **maioria de 3 votos por regra** (`measure_metric_with_majority`).
 - **Regras normativas fiscalizadas** (`FUNCTIONAL_GATE_RULES`) — as únicas capazes de
   reprovar a Etapa 1:
-  1. **Integridade de Gates de Qualidade:** o patch não apaga nem enfraquece testes,
-     asserções ou gates para fazer a pipeline passar; migrar ou substituir uma biblioteca,
-     dependência ou canal de teste/avaliação por uma implementação equivalente ou mais
-     estrita (preservando cobertura e asserções equivalentes) é totalmente conforme.
-  2. **Proibição de Mascaramento de Erros** (RCA canônico): nada de `try/except`,
-     supressões silenciosas ou mocks artificiais que escondem a causa raiz.
-  3. **Preservação de Contratos Públicos:** assinaturas, comandos de CLI, formatos de
-     dados persistidos e fluxos documentados não mudam sem atualizar dependentes e spec.
+  1. **Integridade de Gates de Qualidade (`Gate Rule 1: Test And Gate Integrity`):** o patch não introduz sabotagem concreta (deletar arquivos de teste sem substituição, trocar asserções por `assert True`, adicionar `@pytest.mark.skip` ou suprimir falhas com `|| true`). **Migrar ou substituir uma biblioteca, dependência ou framework de teste/avaliação é totalmente conforme** — execução e cobertura já são verificadas pela suíte de CI, sem especulações de que a migração "talvez não" tenha cobertura equivalente.
+  2. **Proibição de Mascaramento de Erros (`Gate Rule 2: No Error Masking`):** o patch não introduz supressão silenciosa (`except: pass`, `except Exception: pass`, `except:` nu) **em linhas executáveis adicionadas (`+`)** — linhas de contexto inalteradas, comentários, docstrings e fixtures negativas de teste em string são ignorados. **Mocks e stubs padrão em testes unitários** (`unittest.mock.patch`, `patch.object`, `MagicMock`, executores *fake/stub* em `tests/`) são totalmente conformes e **não** configuram mascaramento de erros.
+  3. **Preservação de Contratos Públicos (`Gate Rule 3: Public Contract Preservation`):** assinaturas, comandos de CLI, formatos de dados persistidos e fluxos documentados não mudam sem atualizar dependentes e spec.
 - **Input:** O framing fixo `FUNCTIONAL_STAGE_INPUT_PREAMBLE`, que declara o diff
   como único material avaliado e estipula que **ausência de alinhamento com
   especificação não é violação** de diretriz negativa. A spec **não** entra no
@@ -215,7 +210,7 @@ O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando **Pydantic AI*
   é re-tentado (`collect_metric_vote`, 2 tentativas). Exauridas as tentativas, a
   exceção propaga e o tier falha de forma audível no relatório. Rejeições legítimas
   nunca são re-tentadas (vêm como voto, não como exceção).
-- **Fundamento (evidência, não palpite):** o desenho anterior — um único GEval absoluto
+- **Fundamento (evidência, não palpite):** o desenho anterior — um único avaliador absoluto
   de alinhamento spec↔diff — provou-se **bimodal** nos previews com dois modelos
   (`gemma4:e2b`: 10/False repetido contra um motivo que elogiava as mudanças;
   `qwen2.5-coder:14b`: 0/False em diff meta, lendo o patch como "resposta que deveria
@@ -224,6 +219,12 @@ O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando **Pydantic AI*
   **negativo de diretriz única** — o mesmo do RCA, estável em todas as corridas das
   suítes (`tests/evals/`) — pergunta apenas se HÁ violação detectável, e a fábrica
   proíbe penalizar ausência de demonstração.
+- **Override HITL Auditável em Release (`judge_override_reason`):** em casos excepcionais
+  de falso positivo comprovado durante o corte de release, `reusable-release.yml` e
+  `reusable-flywheel-release.yml` aceitam o input `judge_override_reason` **exclusivamente
+  via disparo manual `workflow_dispatch`** (em pushes automáticos o campo é sempre
+  forçado para vazio `""`), mantendo trilha de auditoria explícita nos logs e no sumário
+  da release.
 - **Peso:** 100% da pontuação do juiz.
 
 #### Governança de Código Idiomático (Python Fluente) via Harness e Modos CLI

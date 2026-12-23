@@ -2,226 +2,215 @@
 
 > Plataforma de Harness SDD Federada (`eduardosan/harness-state`).
 > A CLI é unificada no binário **`harness`** — os antigos aliases `flywheel` e
-> `harness-state` foram removidos. Os ciclos de **spec** e de **bug** ficam
-> exclusivamente dentro de seus grupos (`harness spec ...` e `harness bug ...`).
+> `harness-state` foram removidos. Todos os comandos abaixo refletem a arquitetura
+> alvo v2 (**`CHG-001` Capability-First + `CHG-002` Pydantic AI Judge + `CHG-003`
+> `harness-mcp` e Multi-Flywheel SSOT `SPEC-015`/`SPEC-016`**).
 
 ---
 
-## 1. Mapa geral
+## 1. Mapa Geral de Comandos
 
-| Grupo / Comando | Papel no fluxo |
+| Grupo / Comando | Papel no Fluxo v2 |
 |---|---|
-| `harness spec` | Ciclo de vida de especificações (SDD) — Gates 2, 3 e 5 |
-| `harness bug` | Ciclo de vida de bugs (Spec-Driven Bugfix) — Gate 0 a encerramento |
-| `harness init` | Inicializa o harness no módulo (skills + pipeline + sensores) |
-| `harness clone` | Clona/atualiza repositórios do `manifest.yaml` |
-| `harness config` | Exibe e valida a configuração local ativa |
-| `harness setup` | Gera/valida `config.yaml` a partir do ambiente (usado em CI) |
-| `harness update` | Atualiza o State Tracker (Redis) — usado pela esteira |
-| `harness verify` | Executa `just verify` + sensores no módulo |
-| `harness audit` | Audita cobertura da Linguagem Ubíqua e integridade de dados sensíveis |
-| `harness map-all` | Mapeia Produtos, Capabilities e Contratos do ecossistema |
-| `harness superpowers install` | Baixa skills do upstream do Superpowers |
-| `harness slack start` | Inicia o Daemon do Slack Bot (Socket Mode) |
+| `harness cap` | Navegação, criação de `Change Proposals`, catálogo e travas `Spec ↔ Code` (`tree`, `show`, `change`, `build-catalog`, `check-traceability`, `verify-contracts`, `check-drift`) |
+| `harness mcp` | Servidor local JSON-RPC 2.0 `harness-mcp` (11 tools) e gerador de configuração de cliente (`serve`, `list-tools`, `config`) |
+| `harness learn` | Loop de melhoria contínua orientado por sensores e RCAs de bugs (`synthesize`) |
+| `harness flywheel` | Lifecycle de Flywheel Execution Engines (`init`, `update`, `status`, `update-all`) — *thin callers* `SPEC-016` |
+| `harness hub` | Lifecycle de Spec Hubs federados (`init`, `update`) — *thin callers* e sensores `SPEC-015` |
+| `harness judge` | Execução do LLM-as-a-Judge canônico (**Pydantic AI**) ou auto-avaliação local (`--local`, `--fast`) |
+| `harness spec` | Ciclo de vida de especificações e ondas no State Tracker (Redis) |
+| `harness bug` | Ciclo de vida de bugs (Spec-Driven Bugfix) — Gate 0 a fechamento |
+| `harness audit` | Auditoria de dados sensíveis (`--mask-sensitive-data`) e conformidade |
+| `harness install` | Instala templates de harness, skills de hub/spoke e Superpowers |
+| `harness verify` | Verificação estática local (`ast_sensor`, `complexity_sensor`, `type_baseline`, `cicd_sensor`, `config_sensor`) |
+| `harness release` | Calcula ou emite a próxima release semântica |
+| `harness map-all` | Mapeia e sincroniza o grafo de produtos, capabilities e contratos |
+| `harness init` / `plan` / `status` / `update` / `resume` / `get-spec` | Primitivas de rastreamento de estado (Redis) usadas pela esteira e compatibilidade de ondas |
 
 ---
 
-## 2. Comandos de infraestrutura (top-level)
+## 2. Como Executar o Novo Fluxo (Passo a Passo)
 
-### `harness init`
+### Passo 1 — Setup Local (Obsidian Git-Backed Vault + `harness-mcp`)
+1. Clone `<project>-spec-hub` e os spokes como diretórios irmãos no workspace.
+2. Abra `<project>-spec-hub` como **Vault dedicado do Obsidian** usando plugin de Git Sync (nunca use iCloud/Obsidian Sync sobre `.git/`).
+3. Gere a configuração local do `harness-mcp` (adicionada automaticamente em `.git/info/exclude`):
+   ```bash
+   # OpenCode:
+   harness mcp config --format opencode --target-dir . --spec-hub-dir ../<project>-spec-hub
+   # Clientes .mcp.json (IDE / agentes compatíveis):
+   harness mcp config --format mcp-json --target-dir . --spec-hub-dir ../<project>-spec-hub
+   # Conferir as 11 ferramentas registradas:
+   harness mcp list-tools --spec-hub-dir ../<project>-spec-hub
+   ```
+
+### Passo 2 — Feature em Ondas Topológicas (`CHG-XXX`)
+1. Navegue pela árvore de capabilities e inspecione contratos/donos:
+   ```bash
+   harness cap tree --spec-hub-dir ../<project>-spec-hub
+   harness cap show <capability-id> --spec-hub-dir ../<project>-spec-hub
+   ```
+2. Crie o Change Proposal (`changes/active/CHG-XXX.md`) com as `execution_waves` topológicas:
+   ```bash
+   harness cap change <capability-id> "Descrição da mudança" \
+     --change-type feature --spec-hub-dir ../<project>-spec-hub
+   ```
+3. Aprove o PR do `CHG-XXX.md` (Gate 2) e execute cada onda via agente conectado ao `harness-mcp` (`get_role_brief` → `Test Engineer` Red → `Coder` Green → `Idiom Reviewer` condicional → `VERIFIER`).
+4. Valide localmente as travas determinísticas antes do PR:
+   ```bash
+   harness cap check-traceability --req REQ-XX-01 --repo-dir .
+   harness cap verify-contracts --repo-dir . --spec-hub-dir ../<project>-spec-hub
+   harness cap check-drift --repo-dir . --spec-hub-dir ../<project>-spec-hub \
+     --change ../<project>-spec-hub/changes/active/CHG-XXX.md
+   harness verify
+   ```
+5. Abra PR HITL no spoke (nunca mergeie em `main` direto). Ao final da última onda (**Gate 5**), consolide `changes/active/` em `capabilities/`, mova para `changes/archive/` e regenere o catálogo/dashboard:
+   ```bash
+   harness cap build-catalog --spec-hub-dir ../<project>-spec-hub --with-dashboard
+   ```
+
+### Passo 3 — Bug Unificado (`BUG-XXX` — Tipo A ou Tipo B)
 ```bash
-harness init                          # na raiz do módulo
-harness init --path ./meu-projeto     # a partir da raiz do workspace
-harness init --all                    # lote: auto-clona e inicializa via manifest.yaml
-harness init --ci --path .            # modo CI: só sensores e pipeline de verificação
-harness init --with-superpowers       # inclui skills do upstream oficial
+# 1. Criar proposta ancorada na capability (ou usar harness bug plan)
+harness cap change <capability-id> "Sintoma observado" \
+  --change-type bug --spec-hub-dir ../<project>-spec-hub
+
+# 2. Investigar logs (opcional) e rodar ciclo TDD Fail-First
+harness bug logs --container <app> --severity ERROR --since 1h
+harness bug plan "Sintoma" --repo <org>/<spoke>
+harness bug run <issue-id>
+
+# 3. No pós-merge de ondas intermediárias/final, o reusable-bug-post-merge.yml
+#    recebe bug_change_path e wave_number e chama record_wave_completion()
+harness bug finish <issue-id> --pr <num>
+
+# 4. Síntese periódica de aprendizado contínuo (Prioridades 1 -> 4)
+harness learn synthesize --days 7 --spec-hub-dir ../<project>-spec-hub
 ```
-| Flag | Uso |
+
+### Passo 4 — Propagação Multi-Flywheel e Multi-Hub (`SPEC-015` / `SPEC-016`)
+Nunca copie ou edite workflows reutilizáveis manualmente nos repositórios consumidores — regenere os *thin callers* a partir do catálogo canônico do `harness-state`:
+```bash
+# Em um Flywheel Execution Engine:
+harness flywheel update . --harness-ref main --no-sync
+# (ou com --sync para rodar `uv sync` após regenerar workflows)
+
+# Em um Spec Hub federado:
+harness hub update . --harness-ref main --no-superpowers
+```
+
+### Passo 5 — Override HITL Auditável do Judge em Release
+Se o `PydanticValidatorRunner` (`AgentRole.VERIFIER`) bloquear um corte de release por falso positivo comprovado, **não desative gates no código**. Dispare `release.yml` manualmente via **`workflow_dispatch`** preenchendo `judge_override_reason` com a justificativa auditável (o parâmetro é ignorado em pushes automáticos e gravado integralmente nos logs e metadados da release).
+
+---
+
+## 3. Grupo `cap` — Living Capability Specs & Travas `Spec ↔ Code`
+
+| Subcomando | Descrição |
 |---|---|
-| `--path` | Raiz do pacote local (default: `.`) |
-| `--all / --manifest / --https` | Inicialização em lote via manifesto |
-| `--language` | Força a linguagem (`python`, `go`, `typescript`, `cicd`); padrão: auto-detecção |
-| `--ci` | Instala apenas sensores e pipeline de verificação |
-| `--force` | Sobrescreve justfile e config.yaml existentes |
-| `--with-superpowers` | Baixa as skills do upstream do Superpowers |
+| `cap tree [--spec-hub-dir PATH]` | Exibe a árvore de capabilities, dependências (`capability_dag`) e `REQ-ID`s. |
+| `cap show CAPABILITY_ID [--spec-hub-dir PATH]` | Exibe detalhes da capability (`code_owners`, contratos e `REQ-ID`s). |
+| `cap change CAPABILITY_ID INTENT [--change-type feature\|bug] [--spec-hub-dir PATH]` | Descobre requisitos existentes e cria um Change Proposal em `changes/active/`. |
+| `cap build-catalog [--spec-hub-dir PATH] [--with-dashboard]` | Gera deterministicamente `catalog.yaml` (e opcionalmente `Dashboard.base` do Obsidian). |
+| `cap check-traceability [--req REQ-ID]... [--repo-dir PATH]` | Valida cobertura `@pytest.mark.spec("REQ-...")` para os `REQ-ID`s informados (ou lista todos os encontrados). |
+| `cap verify-contracts [--repo-dir PATH] [--spec-hub-dir PATH]` | Valida contratos públicos das Living Capabilities contra a AST real. |
+| `cap check-drift [--repo-dir PATH] [--spec-hub-dir PATH] [--change PATH]` | Detecta `CONTRACT_DRIFT` e `UNOWNED_CODE`; aceita `--change` autorizando evolução de contratos. |
 
-O que instala: skills por linguagem + `common` em `.claude/skills/`, diretrizes de
-agentes em `AGENTS.md`/`CLAUDE.md`, `justfile` da linguagem com a receita `verify`
-(mandatory checks), sensores determinísticos em `.harness/sensors/`
-(`format_feedback.sh`, `ast_sensor.py`, `complexity_sensor.py`, `type_baseline.py`,
-`spec_router.py`, `cicd_sensor.py`, `config_sensor.py`), hook `pre-commit` e
-isolamento 12-Factor no `.gitignore`.
+---
 
-### `harness clone`
+## 4. Grupo `mcp` — Servidor Local `harness-mcp` (11 Tools)
+
+| Subcomando | Flags Principais | Descrição |
+|---|---|---|
+| `mcp serve` | `--spec-hub-dir`, `--workspace-root` | Inicia o servidor JSON-RPC 2.0 `harness-mcp` sobre `stdio`. |
+| `mcp list-tools` | `--spec-hub-dir`, `--workspace-root` | Lista as 11 tools registradas no servidor local. |
+| `mcp config` | `--format opencode\|mcp-json`, `--target-dir`, `--spec-hub-dir`, `--workspace-root`, `--project-dir`, `--no-git-exclude`, `--stdout` | Gera e grava o JSON canônico de cliente MCP registrando o arquivo em `.git/info/exclude` (salvo `--no-git-exclude`). |
+
+As **11 ferramentas** expostas pelo `harness-mcp`:
+`cap_tree`, `cap_get`, `propose_change`, `get_role_brief`, `get_language_rules`, `verify_code`, `check_drift`, `propose_spec_amendment`, `advance_gate`, `run_sensors` e `validate_diff` (detalhes em [`docs/architecture/federated-sdd-platform.md`](./architecture/federated-sdd-platform.md)).
+
+---
+
+## 5. Grupo `learn` — Loop de Melhoria Contínua
+
 ```bash
-harness clone [--workspace PATH] [--manifest path/to/manifest.yaml] [--https]
+harness learn synthesize \
+  [--days 7] \
+  [--spec-hub-dir PATH] \
+  [--sensor-events-file PATH] \
+  [--json-output]
 ```
+Sintetiza propostas priorizadas pela Hierarquia de Prevenção (`1=sensor` → `2=language_pack` → `3=hotspot/eval` → `4=role_brief`) para abertura de PRs HITL. Usado diretamente pelo `reusable-flywheel-learner.yml` (sem dependência de `flywheel.learner`).
 
-### `harness config`
-```bash
-harness config [--path PATH] [--config-file path/to/config.yaml]
-```
+---
 
-### `harness setup`
-```bash
-harness setup [--path PATH] [--ci]    # passo padrão em CI: `harness setup --ci`
-```
+## 6. Grupos `flywheel` e `hub` — SSOT Multi-Flywheel (`SPEC-015` / `SPEC-016`)
 
-### `harness update` (State Tracker — esteira)
-```bash
-harness update SPEC-XXX task-1 READY --worker runner-a --pr 42
-```
-| Argumento/Flag | Uso |
-|---|---|
-| `SPEC_ID TASK_ID NEW_STATUS` | Ex.: `SPEC-004 task-2 IN_PROGRESS` |
-| `--worker` | Identificador do worker (default: `local-dev`) |
-| `--pr` | Número do Pull Request aberto |
+### `harness flywheel`
+| Subcomando | Flags Principais | Função |
+|---|---|---|
+| `flywheel init PATH` | `--version`, `--config`, `--harness-ref` (default `main`) | Inicializa um novo Flywheel Execution Engine com *thin callers*. |
+| `flywheel update PATH` | `--version`, `--harness-ref`, `--dry-run`, `--sync / --no-sync` | Regenera workflows *thin callers*, bump de versões e valida imports. Use `--no-sync` para atualizar apenas CI/CD. |
+| `flywheel status PATH` | — | Health check: versões instaladas vs. disponíveis e validação de imports. |
+| `flywheel update-all` | `--dry-run`, `--strategy patch\|minor\|major`, `--only TEXT` | Atualiza todos os flywheels configurados no `config.yaml` com release automático. |
 
-### `harness verify`
+### `harness hub`
+| Subcomando | Flags Principais | Função |
+|---|---|---|
+| `hub init PATH` | `--project` *(obrigatório)*, `--org`, `--flywheel-repo`, `--harness-ref`, `--with-superpowers / --no-superpowers` | Instancia um novo Spec Hub federado com CI/CD e sensores. |
+| `hub update [PATH]` | `--harness-ref`, `--flywheel-repo`, `--dry-run`, `--with-superpowers / --no-superpowers`, `--skip-workflows` | Atualiza os *thin callers* e sensores de um Spec Hub existente. |
+
+---
+
+## 7. `judge`, `audit`, `install`, `verify` e `release`
+
+### `harness judge`
 ```bash
-harness verify --path ./meu-projeto
+harness judge [--local] [--fast] [--out-file PATH] [--repo-dir PATH] [--base-ref TEXT]
 ```
+Executa o LLM-as-a-Judge canônico via **Pydantic AI** (`PydanticValidatorRunner`) ou a auto-avaliação local contra as 3 regras normativas (`Gate Rule 1`, `Gate Rule 2`, `Gate Rule 3`). Use `--fast` para voto único consolidado.
 
 ### `harness audit`
 ```bash
-harness audit --spec-hub-dir ../<project>-spec-hub [--capability pix] [--workspace-root .]
-harness audit --mask-sensitive-data   # auditoria contra vazamento de IPs ou tokens sensíveis
+harness audit [--path PATH] [--mask-sensitive-data]
 ```
+Audita conformidade e impede vazamento de IPs privados, hostnames internos ou segredos (`--mask-sensitive-data`).
 
-### `harness map-all`
+### `harness install`, `verify` e `release`
 ```bash
-harness map-all --spec-hub-dir ../<project>-spec-hub [--workspace-root .]
-```
-
-### `harness superpowers install` e `harness slack`
-```bash
-harness superpowers install [--path PATH] [--repo https://github.com/obra/superpowers.git]
-harness slack start                   # daemon do Slack Bot em Socket Mode
+harness install [--path PATH] ...   # instala templates de harness, skills e Superpowers
+harness verify                      # executa sensores determinísticos locais
+harness release ...                 # calcula ou emite a próxima release semântica
 ```
 
 ---
 
-## 3. Grupo `spec` — ciclo de vida de especificações
+## 8. State Tracker e Ciclos `spec` / `bug`
 
-Fluxo canônico: `spec start` ➔ `spec plan` (refino + fan-out + ondas) ➔ Gate 2
-(`spec approve`) ➔ `spec run` (ondas/humano-in-the-loop) ➔ `spec continue` ➔
-`spec finish` (Gate 5).
+### Primitivas de State Tracking (Redis)
+```bash
+harness init                                              # inicializa spec no barramento
+harness plan --spec specs/SPEC-042.md                     # registra spec e subtarefas no Redis
+harness status SPEC-042                                   # exibe progresso consolidado
+harness update SPEC-042 task-1 IN_PROGRESS --worker w1 --pr 42
+harness resume SPEC-042                                   # retoma próxima subtarefa pendente
+harness get-spec SPEC-042                                 # imprime SpecRun em JSON (read-only)
+```
 
-| Comando | Função |
+### Grupo `spec` (compatibilidade e execução de ondas)
+`spec start`, `spec plan`, `spec approve`, `spec run`, `spec continue`, `spec status`, `spec watch`, `spec finish`, `spec refine`, `spec fanout`, `spec sync-hub`.
+
+### Grupo `bug` (Spec-Driven Bugfix)
+`bug logs`, `bug plan`, `bug ready`, `bug generate-test`, `bug verify-repro`, `bug run`, `bug rca`, `bug continue`, `bug finish`.
+
+---
+
+## 9. Remoções e Substituições Canônicas
+
+| Removido / Legado | Substituição Canônica v2 |
 |---|---|
-| `spec start` | Cria rascunho da spec com pré-voo (fetch/clone de spokes) |
-| `spec plan` | Cria/refina a spec com IA, calcula ondas topológicas e faz fan-out (Fase 1) |
-| `spec approve` | Gate 2: transiciona DRAFT ➔ APPROVED e sincroniza o spec-hub |
-| `spec run` | Executa o pipeline autônomo completo de ondas (Fase 2) |
-| `spec continue` | Retoma a execução após pausa/bloqueio (Fase 3a) |
-| `spec status` | Exibe o progresso das ondas no State Tracker |
-| `spec watch` | Acompanhamento em tempo real (Rich Live) |
-| `spec finish` | Fechamento transacional: Gate 5, Langfuse, merges (Fase 3b) |
-| `spec refine` | Refina spec in-flight preservando tarefas concluídas |
-| `spec fanout` | Decompõe a spec mestra em sub-specs nos spokes |
-| `spec sync-hub` | Sync-back: reconcilia sub-spec do spoke no spec-hub |
-
-### Uso típico
-```bash
-# 1. Planejamento (cria OU refina a spec, calcula ondas, fan-out e Issues)
-harness spec plan "Integração Pix via Webhook"
-harness spec plan specs/SPEC-042.md --manifest ../<project>-spec-hub/manifest.yaml
-harness spec plan SPEC-004 "Detalhe contratos Pydantic e adicione a camada de SDK"
-
-# 2. Gate 2 (opcional: o spec run oferece aprovação interativa se estiver DRAFT)
-harness spec approve SPEC-004
-
-# 3. Execução das ondas (humano-in-the-loop entre ondas)
-harness spec run SPEC-004
-
-# 4. Monitoramento e retomada
-harness spec status SPEC-004
-harness spec watch SPEC-004 --interval 2.0
-harness spec continue SPEC-004
-
-# 5. Refino in-flight (preserva tasks congeladas)
-harness spec refine SPEC-004 -p "Adicionar cenário de idempotência" --path . --ci
-
-# 6. Decomposição e reconciliação manual
-harness spec fanout specs/SPEC-042.md --workspace-root . --manifest ../<project>-spec-hub/manifest.yaml
-harness spec sync-hub --repo-spec specs/SPEC-042.md --hub-spec ../<project>-spec-hub/specs/SPEC-042.md
-
-# 7. Fechamento transacional (Gate 5, prompts e merges)
-harness spec finish SPEC-004
-```
-
----
-
-## 4. Grupo `bug` — ciclo de vida de bugs (Spec-Driven Bugfix)
-
-Fluxo canônico: `bug logs` (investigação) ➔ `bug plan` (Gate 0) ➔ gatilho
-(`bug ready`) ➔ `bug run` (TDD Red ➔ Fix ➔ Green) ➔ `bug rca` ➔ `bug finish`.
-
-| Comando | Função |
-|---|---|
-| `bug plan` | Elicita o plano estruturado do defeito com IA e abre a Issue (Gate 0) |
-| `bug logs` | Consulta cirúrgica do GCP Cloud Logging via `gcloud` |
-| `bug ready` | Gatilho canônico: transiciona a issue para `status:bug/ready` |
-| `bug run` | Ciclo interativo TDD (Red ➔ Fix com IA ➔ Green ➔ sensores ➔ PR) |
-| `bug verify-repro` | Valida a fase Red: o teste de repro DEVE falhar |
-| `bug generate-test` | Instancia fisicamente o teste TDD Fail-First a partir do plano |
-| `bug rca` | Registra o diagnóstico de causa raiz (RCA) na Issue |
-| `bug continue` | Retoma o bug após aprovação da spec no Gate 2 (Fase 3a) |
-| `bug finish` | Encerra a issue, promove prompts e registra telemetria (Passo 15) |
-
-### Uso típico
-```bash
-# 1. Investigação de logs (opcional)
-harness bug logs --container app-crm --severity ERROR --since 1h
-harness bug logs --container app-crm --dry-run
-
-# 2. Planejamento (Gate 0): elicita, gera contrato TDD e abre a Issue
-harness bug plan "Erro 500 ao processar webhook sem customer_id" --repo <org>/app-crm
-harness bug plan "<sintomas>" --triage            # sem certeza do spoke
-harness bug plan "<sintomas>" --ready             # elicita e já gera o gatilho
-harness bug plan 105 "Incluir validação de customer_id"   # refina issue existente
-
-# 3. Contrato TDD Fail-First e confirmação do Red
-harness bug generate-test 105 --repo-dir ../app-crm
-harness bug verify-repro tests/unit/test_webhook_customer.py
-
-# 4. Gatilho canônico (opcional; `bug plan --ready` já faz)
-harness bug ready 105 --repo <org>/app-crm
-
-# 5. Execução do ciclo (com Gate 2 até Green)
-harness bug run 105
-harness bug run 105 --skip-agent            # valida manualmente sem acionar IA
-harness bug run 105 -m ollama-local/qwen2.5-coder:14b --max-iterations 5
-harness bug continue 105                    # após aprovar a spec no Gate 2
-
-# 6. Diagnóstico de causa raiz e encerramento
-harness bug rca --issue 105 --summary "Cálculo ignorava fuso" --action update-spec --spec SPEC-012
-harness bug finish 105 --pr 42 --prompt <org>/support
-```
-
----
-
-## 5. Fluxo remoto (Slack)
-
-Os mesmos ciclos estão disponíveis via Slash Commands do Slack Bot (daemon iniciado
-por `harness slack start`): `/flywheel spec plan|run|approve|finish` e
-`/flywheel bug plan|logs|run|finish` (o prefixo `/flywheel` é a marca do bot no
-Slack; no terminal a CLI é `harness`).
-
----
-
-## 6. Remoções e substituições canônicas
-
-| Removido | Substituição canônica |
-|---|---|
-| `flywheel` / `harness-state` (binários separados) | `harness` (binário único do `harness-state`) |
-| Top-level `run` | `harness spec run` |
-| Top-level `plan` | `harness spec plan` |
-| Top-level `status` / `watch` | `harness spec status` / `harness spec watch` |
-| Top-level `resume` | `harness spec continue` |
-| Top-level `sync` | automático no fechamento (`spec finish`, `bug finish`, Gate) |
-| Top-level `update-spec` | automático no `spec approve` / `bug finish` |
-| Grupo `prompt` (pull/push/promote) | governança automática dentro do ciclo (SPEC-PROMPT-01) |
-| `spec draft` / `spec amend` | `harness spec start` / `harness spec refine` |
-| `spec sync-back` | `harness spec sync-hub` |
-| `bug approve` | `harness bug ready` (ou `bug plan --ready`) |
+| `flywheel` / `harness-state` (binários separados) | `harness` |
+| DeepEval / `GEval` | Pydantic AI (`PydanticValidatorRunner` / `FunctionalRuleBattery`) |
+| `python -m flywheel.learner` | `harness learn synthesize` |
+| Cópia manual de workflows em flywheels/hubs | `harness flywheel update` / `harness hub update` |
+| `specs/SPEC-XXX.md` editável nos spokes | `capabilities/` no Spec Hub + `.harness/spec-lock.json` read-only nos spokes |

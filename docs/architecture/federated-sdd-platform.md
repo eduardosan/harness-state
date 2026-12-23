@@ -24,7 +24,7 @@ A plataforma resolve o desenvolvimento distribuído entre múltiplos repositóri
 5. **Defesa em 3 Camadas para Estilo e Regras de Linguagem (`Language Packs`):**
    - Cada linguagem (`python`, `go`, `typescript`) é empacotada no `harness-state` com resumo enxuto (`core_rules`), roteador estático (`spec_router.py`), sensores determinísticos (AST/linter/tipos/complexidade) e revisão semântica condicional (`Idiom Reviewer` read-only acionado apenas quando sinais idiomáticos aparecem no diff).
 6. **Garantia Funcional Determinística e Bidirecionalidade (`Spec ↔ Code`):**
-   - Quatro travas determinísticas antecedem qualquer julgamento probabilístico: *Traceability Gate* (`@pytest.mark.spec("REQ-...")`), *Contract-to-AST Gate*, *Fail-First Proof* (`Red → Green`) e *AST Drift Sensor* (`CONTRACT_DRIFT` / `UNOWNED_CODE`). O LLM-as-a-Judge (DeepEval) avalia **um `REQ-ID` por chamada**, sem truncar specs inteiras.
+   - Quatro travas determinísticas antecedem qualquer julgamento probabilístico: *Traceability Gate* (`@pytest.mark.spec("REQ-...")`), *Contract-to-AST Gate*, *Fail-First Proof* (`Red → Green`) e *AST Drift Sensor* (`CONTRACT_DRIFT` / `UNOWNED_CODE`). O LLM-as-a-Judge (**Pydantic AI** — `PydanticValidatorRunner` / `AgentRole.VERIFIER`, zero DeepEval) avalia a bateria negativa `FunctionalRuleBattery` sem truncar specs inteiras.
 7. **Estado Centralizado, Telemetria, Melhoria Contínua e Ambientes Herméticos:**
    - **State Tracker:** barramento Redis central (`<REDIS_HOST>:6379`), acessado localmente via túnel SSH seguro ou diretamente pela rede privada no `Cloud Runner`.
    - **Telemetria Analítica & Aprendizado Contínuo:** backend Elasticsearch (`<ES_INTERNAL_URL>` interno / `<ES_EXTERNAL_URL>` externo) no índice `harness-sensor-telemetry`, agregando violações de sensores **e** falhas/RCAs de bugs (`escape_stage`) para retroalimentar sensores, `Language Packs` e evals via PRs auditáveis.
@@ -313,7 +313,7 @@ flowchart TB
     end
 
     subgraph Core["harness-state (Regras e Control Plane Desacoplado)"]
-        MCP["harness-mcp Server\n(cap_tree, cap_get, propose_change, get_role_brief,\nget_language_rules, verify_code, check_drift,\npropose_spec_amendment, advance_gate)"]
+        MCP["harness-mcp Server (11 tools)\n(cap_tree, cap_get, propose_change, get_role_brief,\nget_language_rules, verify_code, check_drift,\npropose_spec_amendment, advance_gate,\nrun_sensors, validate_diff)"]
         SM["Máquina de Estados & Gates\n(Living Capabilities + Change Proposals)"]
         LP["Language Packs\n(core_rules, spec_router, SPEC-PY-*, sensores AST)"]
         LRN["learner.py\n(harness learn synthesize)"]
@@ -352,8 +352,8 @@ flowchart TB
     CAP --> CAT
 ```
 
-- **No Chat/IDE:** O `AGENTS.md` / `CLAUDE.md` de cada repositório tem **~25 linhas**, declarando apenas o uso obrigatório do `harness-mcp` e delegação por subagentes isolados com `get_role_brief(role, change_id)`.
-- **Na CLI / CI / Runner:** O orquestrador chama as **mesmas funções Python** do `harness-state`, executando cada papel via runtime nativo `pydantic-ai` (`PydanticCoderRunner`) ou provider configurado (`agy`, `claude`, `opencode`, fallback `aider`).
+- **No Chat/IDE:** O `AGENTS.md` / `CLAUDE.md` de cada repositório tem **~25 linhas**, declarando apenas o uso obrigatório do `harness-mcp` (provisionado por `harness mcp config --format opencode|mcp-json`, protegido em `.git/info/exclude`) e delegação por subagentes isolados com `get_role_brief(role, change_path)`.
+- **Na CLI / CI / Runner:** O orquestrador chama as **mesmas funções Python** do `harness-state`. No `reusable-agentic-harness.yml`, o runner faz checkout read-only do `spec_hub_repo`, gera configuração efêmera via `harness mcp config` e executa a cadeia de fallback **`opencode (MCP) → pydantic-coder (in-process com PydanticCoderRunner.attach_mcp_server) → aider`**.
 
 #### Os 6 Papéis Especializados
 
@@ -389,19 +389,23 @@ flowchart LR
 2. **Camada 2 — Sensores Determinísticos (Zero LLM):** `ruff`, `isort`, `pyright --strict`, `ast_sensor.py` (`PYF000`–`PYF007`), `complexipy <= 15` e docstrings Google Style rodam via `verify_code()` no inner loop.
 3. **Camada 3 — `Idiom Reviewer` Condicional (`read-only`):** acionado somente quando `spec_router.py` detecta sinais dos grupos `A`–`E` nas linhas adicionadas do `git diff`. Retorna JSON estruturado (`file`, `line`, `rule_id`, `severity: must | nit`, `idiomatic_fix`); apenas itens `must` retornam ao `Coder` (máx. 2 iterações).
 
-#### Contrato do Control Plane (`harness-mcp` ↔ CLI)
+#### Contrato do Control Plane (`harness-mcp` — 11 Tools ↔ CLI)
+
+Configuração canônica de cliente gerada via `harness mcp config --format opencode|mcp-json` (adicionada de forma idempotente em `.git/info/exclude` salvo `--no-git-exclude`).
 
 | Tool MCP (`harness-mcp`) | Comando CLI Equivalente | Papel / Efeito |
 |---|---|---|
-| `cap_tree(filter?)` | `harness cap tree` | Retorna a árvore `Produto → Capability → REQ-ID → Status/Cobertura/Drift/Hotspot`. |
-| `cap_get(capability_id)` | `harness cap show <id>` | Retorna `<id>.md`, `REQ-*.md`, `code_owners`, `contracts` e `test_refs`. |
-| `propose_change(cap_id, type, intent, ...)` | `harness cap change <id> "<intent>"` | Cria `changes/active/<CHG\|BUG-ID>.md` em branch dedicada do `spec-hub`. |
-| `get_role_brief(role, change_id)` | *(interno ao runner CLI)* | Monta o prompt enxuto e exato do papel com contexto filtrado. |
-| `get_language_rules(lang, target_files, diff?)` | *(interno / debug)* | Executa o `spec_router` do Language Pack e devolve `core_rules` + specs ativadas. |
-| `verify_code(spoke_dir, change_id)` | `harness change verify <id>` | Executa sensores determinísticos + `pytest` + Traceability Gate. |
-| `check_drift(spoke_dir, hub_dir)` | `harness sync check-drift` | Compara AST real contra `contracts` e detecta `CONTRACT_DRIFT` / `UNOWNED_CODE`. |
-| `propose_spec_amendment(change_id, req_id, patch)` | `harness sync code-to-spec` | Propõe emenda diretamente na branch do `spec-hub` (sem cópia editável no spoke). |
-| `advance_gate(change_id, gate, approval?)` | `harness change run\|finish <id>` | Valida pré-condições determinísticas e executa a transição de estado (`Gate 0..5`). |
+| `cap_tree()` | `harness cap tree` | Lista árvore de capabilities, dependências e DAGs do `spec-hub`. |
+| `cap_get(capability_id)` | `harness cap show <id>` | Retorna detalhes, contratos, `code_owners` e `REQ-ID`s de uma capability. |
+| `propose_change(capability_id, intent, change_type?)` | `harness cap change <id> "<intent>"` | Descobre requisitos relacionados e cria Change Proposal em `changes/active/`. |
+| `get_role_brief(role, change_path, target_files?, diff?, language?)` | *(interno ao runner CLI)* | Gera brief isolado e enxuto para um papel multi-agente. |
+| `get_language_rules(language?, diff?)` | *(interno / debug)* | Retorna regras `core_rules` e deep specs roteadas do Language Pack. |
+| `verify_code(repo_dir, req_ids?)` | `harness cap check-traceability` / `verify-contracts` | Executa Traceability Gate e Contract-to-AST Gate no repositório. |
+| `check_drift(repo_dir, change_path?)` | `harness cap check-drift` | Executa AST Drift Sensor (`CONTRACT_DRIFT` e `UNOWNED_CODE`). |
+| `propose_spec_amendment(capability_id, summary, req_ids?)` | `harness cap change <id> "<summary>"` | Propõe emenda governada de spec via Change Proposal. |
+| `advance_gate(change_path, wave_number)` | `record_wave_completion()` | Registra conclusão de onda (`WAVE_MERGED` → `FROZEN`) e consolida na final. |
+| `run_sensors(repo_dir, files?)` | `harness verify` | Executa sensores determinísticos AST e CI/CD com feedback estruturado. |
+| `validate_diff(repo_dir, req_ids?, diff?)` | `harness judge` | Avalia diff contra requisitos via `PydanticValidatorRunner` (`AgentRole.VERIFIER`). |
 | *(executado por cron/CLI)* | `harness learn synthesize --days 7` | Agrega telemetria de sensores + `escape_stage` de bugs e gera propostas de prevenção. |
 
 ---
@@ -415,9 +419,10 @@ flowchart LR
 | **Spec → Code** | **3. Fail-First Proof** | Para novos requisitos e correções de bug, o orquestrador comprova que o teste `@pytest.mark.spec("REQ-...")` **falha antes** da mudança em `src/` (`Red`) e **passa depois** (`Green`). |
 | **Code → Spec** | **4. AST Drift Sensor** | No pre-commit/CI do spoke: (a) assinatura/contrato público alterado sem `Change Proposal` → `CONTRACT_DRIFT` (oferece `harness sync code-to-spec`); (b) novo símbolo público sem capability dona → `UNOWNED_CODE`; (c) refatoração interna com contratos intactos e testes `@spec` verdes → **passa livre**. |
 
-**LLM-as-a-Judge (DeepEval) Pós-Sensores:**
+**LLM-as-a-Judge (Pydantic AI — `PydanticValidatorRunner`) Pós-Sensores:**
 - Só executa **depois** que as 4 travas determinísticas passam 100%.
-- Utiliza `GEval` (tier primário e fallback configurados via variáveis de ambiente no flywheel) avaliando **um `REQ-ID` por chamada** — eliminando truncamento de specs extensas.
+- Utiliza **`PydanticValidatorRunner`** (`AgentRole.VERIFIER`, `pydantic-ai-slim[openai]` com `PromptedOutput` e `FunctionalRuleBattery`: 3 `PydanticRuleMetric` de diretriz única negativa com maioria de 3 votos; tier primário `LLM_JUDGE_MODEL` e fallback `LLM_JUDGE_FALLBACK_MODEL` configurados no flywheel). Zero dependência de DeepEval.
+- **Override HITL auditável em release:** `reusable-release.yml` e `reusable-flywheel-release.yml` expõem `judge_override_reason` exclusivamente via `workflow_dispatch` (ignorado em pushes automáticos) para contornar falsos positivos comprovados com trilha de auditoria completa.
 - **Bugs unificados:** todo bug entra como `changes/active/BUG-XXX.md` ancorado em `capability` + `REQ-ID` (**Tipo A** adiciona cenário de regressão; **Tipo B** altera/adiciona `REQ-ID` com Gate 2 Humano). Detalhes normativos em `./bug-lifecycle-sdd-flow.md`.
 
 ---
@@ -658,15 +663,55 @@ sequenceDiagram
     Runner->>Hub: Consolida delta em `capabilities/`, arquiva `CHG-015.md`, rebuild `catalog.yaml` & `Dashboard.base`
 ```
 
-#### Workflows de Deploy no Flywheel
+#### Workflows Reutilizáveis no `harness-state` & Thin Callers Multi-Flywheel (`SPEC-015` / `SPEC-016`)
 
-| Workflow | Responsabilidade de Deploy (sem duplicar regras) |
+Os flywheels e Spec Hubs **não copiam nem mantêm lógica de workflow**: consomem *thin callers* gerados pelo catálogo canônico via `harness flywheel update . --harness-ref main --no-sync` e `harness hub update . --harness-ref main --no-superpowers`.
+
+| Workflow Reutilizável (`harness-state`) | Responsabilidade de Execução |
 |---|---|
-| **`spec-dispatch.yml`** | Dispara em PRs/merges de `changes/active/**` e `capabilities/**`; gera `.harness/spec-lock.json` nos spokes com commit SHA do hub e cria issues de onda. |
-| **`agentic-harness.yml`** | Executa no `Cloud Runner` sob lock de concorrência; instala versão pinada de `harness-state`, injeta `UV_FIND_LINKS` (Vendor Wheels) e executa `harness change run <id> --ci`. |
-| **`cross-repo-gate.yml`** | Executa primeiro as travas determinísticas do `harness-state` (`verify-traceability`, `verify-contracts-ast`, `check-drift`); somente após 100% verde roda o Judge focado por `REQ-ID`. |
-| **`capabilities-sync.yml`** | Regenera `catalog.yaml` e `Dashboard.base`, audita `CONTRACT_DRIFT` / `UNOWNED_CODE` nos spokes do `manifest.yaml` e abre PR automático se houver divergência. |
-| **`flywheel-learner.yml`** | Agendado (cron / `workflow_dispatch`) no `Cloud Runner`; executa `harness learn synthesize` consultando o Elasticsearch e abre PRs auditáveis (via GitHub App) no `harness-state`, `<project>-spec-hub` ou no flywheel. |
+| **`reusable-spec-dispatch.yml`** | Dispara em PRs/merges de `changes/active/**` e `capabilities/**` (com `harness_state_ref`); instala `harness-state` direto via `uv run --no-project --with` (sem clonar flywheel), gera `.harness/spec-lock.json` nos spokes e cria issues de onda. |
+| **`reusable-agentic-harness.yml`** | Faz checkout read-only do `spec_hub_repo`, provisiona `harness mcp config --format opencode` efêmero, executa fallback **`opencode (MCP) → pydantic-coder (attach_mcp_server) → aider`** sob lock de concorrência e aplica **`LOCKED_REQ_ARGS`** (`check-traceability`, `verify-contracts`, `check-drift`). |
+| **`reusable-cross-repo-gate.yml`** | Faz checkout do `spec-hub`, executa primeiro as travas determinísticas (`check-traceability`, `verify-contracts`, `check-drift`) e, somente após 100% verde, roda o Judge **Pydantic AI** (`PydanticValidatorRunner`). |
+| **`reusable-bug-post-merge.yml`** | Suporta os inputs opcionais `bug_change_path` e `wave_number`; quando informados, faz checkout do `spec-hub` e chama `record_wave_completion()` para avançar o estado da onda do `BUG-XXX`. |
+| **`reusable-flywheel-learner.yml`** | Executa **`harness learn synthesize --days <N>`** (100% agnóstico de `flywheel.learner`) sobre o `spec-hub` e abre PRs auditáveis HITL no repositório alvo. |
+| **`reusable-release.yml` / `reusable-flywheel-release.yml`** | Gate síncrono pré-corte com `PydanticValidatorRunner` e *escape hatch* HITL auditável `judge_override_reason` exclusivo via `workflow_dispatch`. |
+
+---
+
+### 4.5. Como Executar o Novo Fluxo (Runbook Operacional)
+
+Consulte o guia detalhado em [`../flow.md`](../flow.md) e a referência de flags em [`../cli.md`](../cli.md). Resumo executável:
+
+1. **Setup local (Vault Obsidian + MCP):**
+   ```bash
+   harness mcp config --format opencode --target-dir . --spec-hub-dir ../<project>-spec-hub
+   harness mcp list-tools --spec-hub-dir ../<project>-spec-hub
+   ```
+2. **Feature (`CHG-XXX`) em Ondas Topológicas:**
+   ```bash
+   harness cap tree --spec-hub-dir ../<project>-spec-hub
+   harness cap change <capability-id> "<intenção>" --change-type feature --spec-hub-dir ../<project>-spec-hub
+   # após implementar testes @pytest.mark.spec e src/:
+   harness cap check-traceability --req REQ-XX-01 --repo-dir .
+   harness cap verify-contracts --repo-dir . --spec-hub-dir ../<project>-spec-hub
+   harness cap check-drift --repo-dir . --spec-hub-dir ../<project>-spec-hub --change ../<project>-spec-hub/changes/active/CHG-XXX.md
+   harness cap build-catalog --spec-hub-dir ../<project>-spec-hub --with-dashboard
+   ```
+3. **Bug Unificado (`BUG-XXX`):**
+   ```bash
+   harness cap change <capability-id> "<sintoma>" --change-type bug --spec-hub-dir ../<project>-spec-hub
+   harness bug logs --container <app> --severity ERROR --since 1h
+   harness bug run <issue-id>
+   harness bug finish <issue-id> --pr <num>
+   harness learn synthesize --days 7 --spec-hub-dir ../<project>-spec-hub
+   ```
+4. **Propagação Multi-Flywheel / Multi-Hub (`SPEC-015` / `SPEC-016`):**
+   ```bash
+   harness flywheel update . --harness-ref main --no-sync
+   harness hub update . --harness-ref main --no-superpowers
+   ```
+5. **Override HITL Auditável do Judge em Release:**
+   Dispare `release.yml` via `workflow_dispatch` informando `judge_override_reason` (ignorado em pushes automáticos).
 
 ---
 
