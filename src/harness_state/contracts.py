@@ -280,22 +280,77 @@ def find_ast_symbol(
     return found
 
 
+def normalize_type_annotation(ann_text: str | None) -> str | None:
+    """Normaliza anotações de tipo para comparação AST determinística."""
+    if ann_text is None:
+        return None
+    cleaned = ann_text.strip()
+    if not cleaned:
+        return None
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = cleaned[1:-1].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*\|\s*", " | ", cleaned)
+    cleaned = re.sub(r"\s*,\s*", ", ", cleaned)
+    cleaned = re.sub(r"\[\s+", "[", cleaned)
+    cleaned = re.sub(r"\s+\]", "]", cleaned)
+    return cleaned
+
+
+def format_arg_type(arg: ast.arg) -> str | None:
+    """Extrai e normaliza a anotação de tipo de um argumento AST."""
+    if arg.annotation is None:
+        return None
+    return normalize_type_annotation(ast.unparse(arg.annotation))
+
+
+def extract_ast_arg_specs(
+    args: ast.arguments, drop_self: bool = False
+) -> list[tuple[str, str | None]]:
+    """Extrai pares `(nome, tipo_normalizado)` de uma assinatura AST."""
+    specs: list[tuple[str, str | None]] = [
+        (arg.arg, format_arg_type(arg)) for arg in args.posonlyargs
+    ]
+    specs.extend((arg.arg, format_arg_type(arg)) for arg in args.args)
+    if args.vararg is not None:
+        specs.append((f"*{args.vararg.arg}", format_arg_type(args.vararg)))
+    specs.extend((arg.arg, format_arg_type(arg)) for arg in args.kwonlyargs)
+    if args.kwarg is not None:
+        specs.append((f"**{args.kwarg.arg}", format_arg_type(args.kwarg)))
+    if drop_self and specs and specs[0][0] in ("self", "cls"):
+        return specs[1:]
+    return specs
+
+
+def extract_class_annotated_fields(
+    cls_node: ast.ClassDef,
+) -> list[tuple[str, str | None]]:
+    """Extrai campos anotados de classes Pydantic/`@dataclass` sem `__init__`."""
+    fields: list[tuple[str, str | None]] = []
+    for item in cls_node.body:
+        if not isinstance(item, ast.AnnAssign):
+            continue
+        if not isinstance(item.target, ast.Name):
+            continue
+        field_name = item.target.id
+        if field_name == "model_config" or field_name.startswith("_"):
+            continue
+        ann_str = normalize_type_annotation(ast.unparse(item.annotation))
+        if ann_str and ann_str.startswith("ClassVar"):
+            continue
+        fields.append((field_name, ann_str))
+    return fields
+
+
 def extract_ast_arg_names(args: ast.arguments, drop_self: bool = False) -> list[str]:
     """Extrai nomes ordenados de parâmetros de uma função/método AST."""
-    names = [arg.arg for arg in args.posonlyargs]
-    names.extend(arg.arg for arg in args.args)
-    if args.vararg is not None:
-        names.append(f"*{args.vararg.arg}")
-    names.extend(arg.arg for arg in args.kwonlyargs)
-    if args.kwarg is not None:
-        names.append(f"**{args.kwarg.arg}")
-    if drop_self and names and names[0] in ("self", "cls"):
-        return names[1:]
-    return names
+    return [name for name, _ann in extract_ast_arg_specs(args, drop_self=drop_self)]
 
 
-def parse_expected_signature(signature: str) -> tuple[list[str], str | None] | None:
-    """Parseia uma assinatura esperada `"(a: int) -> str"` via AST."""
+def parse_expected_signature_specs(
+    signature: str,
+) -> tuple[list[tuple[str, str | None]], str | None] | None:
+    """Parseia assinatura esperada retornando `(param_specs, return_annotation)`."""
     cleaned = signature.strip()
     if not cleaned:
         return None
@@ -308,9 +363,22 @@ def parse_expected_signature(signature: str) -> tuple[list[str], str | None] | N
     func_node = stub_module.body[0]
     if not isinstance(func_node, ast.FunctionDef):
         return None
-    params = extract_ast_arg_names(func_node.args, drop_self=False)
-    ret_ann = ast.unparse(func_node.returns) if func_node.returns is not None else None
-    return params, ret_ann
+    param_specs = extract_ast_arg_specs(func_node.args, drop_self=False)
+    ret_ann = (
+        normalize_type_annotation(ast.unparse(func_node.returns))
+        if func_node.returns is not None
+        else None
+    )
+    return param_specs, ret_ann
+
+
+def parse_expected_signature(signature: str) -> tuple[list[str], str | None] | None:
+    """Parseia uma assinatura esperada `"(a: int) -> str"` via AST."""
+    parsed = parse_expected_signature_specs(signature)
+    if parsed is None:
+        return None
+    param_specs, ret_ann = parsed
+    return [name for name, _ann in param_specs], ret_ann
 
 
 def resolve_callable_for_class(
@@ -323,35 +391,78 @@ def resolve_callable_for_class(
     return None
 
 
+def compare_param_types(
+    expected_specs: list[tuple[str, str | None]],
+    actual_specs: list[tuple[str, str | None]],
+) -> list[str]:
+    """Compara anotações de tipo quando ambos os lados declaram o tipo."""
+    mismatches: list[str] = []
+    for (exp_name, exp_type), (_act_name, act_type) in zip(
+        expected_specs, actual_specs, strict=True
+    ):
+        if exp_type is not None and act_type is not None and exp_type != act_type:
+            mismatches.append(
+                f"tipo do parâmetro {exp_name!r} diverge "
+                f"(esperado {exp_type!r}, encontrado {act_type!r})"
+            )
+    return mismatches
+
+
+def extract_actual_symbol_specs(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    is_method: bool,
+) -> tuple[list[tuple[str, str | None]], str | None] | None:
+    """Extrai `(param_specs, retorno)` de função, método ou classe AST."""
+    if not isinstance(node, ast.ClassDef):
+        actual_specs = extract_ast_arg_specs(node.args, drop_self=is_method)
+        actual_return = (
+            normalize_type_annotation(ast.unparse(node.returns))
+            if node.returns is not None
+            else None
+        )
+        return actual_specs, actual_return
+
+    target_fn = resolve_callable_for_class(node)
+    if target_fn is None:
+        field_specs = extract_class_annotated_fields(node)
+        return (field_specs, None) if field_specs else None
+
+    actual_specs = extract_ast_arg_specs(target_fn.args, drop_self=True)
+    actual_return = (
+        normalize_type_annotation(ast.unparse(target_fn.returns))
+        if target_fn.returns is not None
+        else None
+    )
+    return actual_specs, actual_return
+
+
 def compare_symbol_signature(
     node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
     expected_sig: str,
     is_method: bool,
 ) -> list[str]:
-    """Compara parâmetros e retorno de um símbolo AST contra a assinatura esperada."""
-    parsed_expected = parse_expected_signature(expected_sig)
+    """Compara parâmetros, tipos e retorno de um símbolo AST contra a assinatura esperada."""
+    parsed_expected = parse_expected_signature_specs(expected_sig)
     if parsed_expected is None:
         return []
-    expected_params, expected_return = parsed_expected
+    expected_specs, expected_return = parsed_expected
+    expected_params = [name for name, _ann in expected_specs]
 
-    if isinstance(node, ast.ClassDef):
-        target_fn = resolve_callable_for_class(node)
-        if target_fn is None:
-            return [] if not expected_params else [
-                f"classe {node.name} sem __init__ compatível com {expected_sig}"
-            ]
-        actual_params = extract_ast_arg_names(target_fn.args, drop_self=True)
-        actual_return = ast.unparse(target_fn.returns) if target_fn.returns is not None else None
-    else:
-        target_fn = node
-        actual_params = extract_ast_arg_names(target_fn.args, drop_self=is_method)
-        actual_return = ast.unparse(target_fn.returns) if target_fn.returns is not None else None
+    extracted = extract_actual_symbol_specs(node, is_method=is_method)
+    if extracted is None:
+        if isinstance(node, ast.ClassDef) and expected_params:
+            return [f"classe {node.name} sem __init__ compatível com {expected_sig}"]
+        return []
 
+    actual_specs, actual_return = extracted
+    actual_params = [name for name, _ann in actual_specs]
     mismatches: list[str] = []
     if actual_params != expected_params:
         mismatches.append(
             f"parâmetros divergem (esperado {expected_params}, encontrado {actual_params})"
         )
+    else:
+        mismatches.extend(compare_param_types(expected_specs, actual_specs))
     if expected_return is not None and actual_return != expected_return:
         mismatches.append(
             f"retorno diverge (esperado {expected_return!r}, encontrado {actual_return!r})"

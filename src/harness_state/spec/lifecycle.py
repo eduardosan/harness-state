@@ -1,5 +1,6 @@
 """Ciclo de vida, autoria assistida por IA e aprovação de specs (SDD)."""
 
+import hashlib
 import json
 import re
 import shutil
@@ -1410,6 +1411,15 @@ def create_change_proposal(
     return target_path
 
 
+def compute_lockfile_sha256(payload: dict[str, Any]) -> str:
+    """Calcula SHA-256 canônico de um lockfile excluindo a chave `sha256`."""
+    canonical = {k: v for k, v in payload.items() if k != "sha256"}
+    serialized = json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 def generate_spec_lockfile(
     change: ChangeProposal,
     wave: ExecutionWave,
@@ -1425,9 +1435,10 @@ def generate_spec_lockfile(
     Returns:
         Dicionário serializável em JSON para gravação em `.harness/spec-lock.json`.
     """
-    return {
+    payload: dict[str, Any] = {
         "schema_version": "1.0",
         "read_only": True,
+        "spec_hub_repo": "",
         "spec_hub_sha": spec_hub_sha,
         "change_id": change.change_id,
         "change_type": change.change_type,
@@ -1436,13 +1447,72 @@ def generate_spec_lockfile(
         "capability": wave.capability,
         "repo": wave.repo,
         "requirements": list(wave.requirements),
+        "req_ids": list(wave.requirements),
         "depends_on": list(wave.depends_on),
+        "depends_on_waves": list(wave.depends_on),
         "release_gate": wave.release_gate,
         "required_release": wave.required_release,
+        "required_releases": (
+            [{"requirement": wave.required_release}] if wave.required_release else []
+        ),
+        "contracts": [],
+        "upstream_contracts_sha": "",
         "affected_capabilities": [
             item.capability for item in change.affected_capabilities
         ],
     }
+    payload["sha256"] = compute_lockfile_sha256(payload)
+    return payload
+
+
+def collect_upstream_contracts_sha(
+    wave_cap: Any,
+    cap_map: dict[str, Any],
+) -> str:
+    """Calcula SHA-256 canônico dos contratos das capabilities upstream."""
+    upstream_contracts: list[dict[str, str]] = []
+    for dep_id in wave_cap.depends_on_capabilities:
+        dep_cap = cap_map.get(strip_wikilink(dep_id))
+        if dep_cap is None:
+            continue
+        upstream_contracts.extend(
+            {"symbol": contract.symbol, "signature": contract.signature}
+            for contract in dep_cap.contracts
+        )
+    if not upstream_contracts:
+        return ""
+    serialized = json.dumps(
+        upstream_contracts, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def enrich_spec_lockfile(
+    lockfile: dict[str, Any],
+    spec_hub_dir: Path | None = None,
+    spec_hub_repo: str = "",
+) -> dict[str, Any]:
+    """Enriquece `.harness/spec-lock.json` com contratos, hash upstream e `sha256`."""
+    enriched = dict(lockfile)
+    if spec_hub_repo:
+        enriched["spec_hub_repo"] = spec_hub_repo
+
+    if spec_hub_dir is not None and spec_hub_dir.is_dir():
+        cap_map = {
+            cap.capability_id: cap for cap, _ in load_all_capability_nodes(spec_hub_dir)
+        }
+        wave_cap = cap_map.get(str(enriched.get("capability", "")))
+        if wave_cap is not None:
+            enriched["contracts"] = [
+                {"symbol": contract.symbol, "signature": contract.signature}
+                for contract in wave_cap.contracts
+            ]
+            enriched["upstream_contracts_sha"] = collect_upstream_contracts_sha(
+                wave_cap, cap_map
+            )
+
+    enriched["sha256"] = compute_lockfile_sha256(enriched)
+    return enriched
 
 
 def write_spec_lockfile(spoke_dir: Path, lockfile_data: dict[str, Any]) -> Path:

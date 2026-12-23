@@ -233,13 +233,23 @@ jobs:
               uv run --no-project --with "$PKG_SPEC" python -c '
           import os, sys
           from pathlib import Path
-          from harness_state.spec.lifecycle import generate_spec_lockfile, load_change_proposal, write_spec_lockfile
+          from harness_state.spec.lifecycle import (
+              enrich_spec_lockfile,
+              generate_spec_lockfile,
+              load_change_proposal,
+              write_spec_lockfile,
+          )
           proposal = load_change_proposal(Path(sys.argv[1]))
           wave_num = int(sys.argv[2])
           spoke_dir = Path(sys.argv[3])
           wave = next(w for w in proposal.execution_waves if w.wave == wave_num)
           lockfile = generate_spec_lockfile(proposal, wave, os.environ["SPEC_HUB_SHA"])
-          write_spec_lockfile(spoke_dir, lockfile)
+          enriched = enrich_spec_lockfile(
+              lockfile,
+              spec_hub_dir=Path("."),
+              spec_hub_repo=os.environ.get("GITHUB_REPOSITORY", ""),
+          )
+          write_spec_lockfile(spoke_dir, enriched)
           ' "$SPEC_FILE" "$wave_num" "$spoke_dir"
               LOCK_BRANCH="change/$(echo "${CHANGE_ID:-change}" | tr '[:upper:]' '[:lower:]')-w${wave_num}"
               git -C "$spoke_dir" config user.name "agentic-flywheel-bot[bot]"
@@ -256,6 +266,26 @@ jobs:
                   git -C "$spoke_dir" push -u origin "$LOCK_BRANCH"
                 fi
               fi
+              WAVE_IS_ROOT="$(uv run --no-project --with "$PKG_SPEC" python -c '
+          import json, sys
+          wave_num = int(sys.argv[2])
+          waves = json.loads(sys.argv[1])
+          target = next((w for w in waves if int(w["wave"]) == wave_num), None)
+          print("true" if target and not target.get("depends_on") else "false")
+          ' "$LOCK_WAVES" "$wave_num")"
+              ISSUE_TITLE="[${CHANGE_ID} W${wave_num}] Executar onda no spoke ${repo_name}"
+              # Business Rule: Consulta idempotente de issues existentes evita duplicação em re-execuções do dispatch.
+              EXISTING_ISSUES="$(gh issue list --repo "$repo_slug" --state open --search "${ISSUE_TITLE} in:title" --json number --jq 'length' 2>/dev/null || echo 0)"
+              if [ "${EXISTING_ISSUES:-0}" -eq 0 ]; then
+                ISSUE_BODY="Onda ${wave_num} do Change Proposal \`${CHANGE_ID}\` (branch \`${LOCK_BRANCH}\`, spec-hub SHA \`${SPEC_HUB_SHA}\`)."
+                if [ "$WAVE_IS_ROOT" = "true" ]; then
+                  # Business Rule: A criação de issue é não-bloqueante caso a label agent-run não exista no repositório spoke.
+                  gh issue create --repo "$repo_slug" --title "$ISSUE_TITLE" --body "$ISSUE_BODY" --label "agent-run" || true
+                else
+                  # Business Rule: A criação de issue de onda dependente é não-bloqueante quando permissões de issue não estão habilitadas.
+                  gh issue create --repo "$repo_slug" --title "$ISSUE_TITLE" --body "$ISSUE_BODY" || true
+                fi
+              fi
               PUSHED_LOCK_COUNT=$((PUSHED_LOCK_COUNT + 1))
               echo "✓ Lockfile .harness/spec-lock.json publicado em ${repo_slug} (${LOCK_BRANCH})"
             done < <(uv run --no-project --with "$PKG_SPEC" python -c '
@@ -263,6 +293,23 @@ jobs:
           for w in json.loads(sys.argv[1]):
               print(f"{w[\"wave\"]}\t{w[\"repo\"]}")
           ' "$LOCK_WAVES")
+
+            if [ -n "${HARNESS_REDIS_HOST:-}" ]; then
+              REDIS_PERSIST_SCRIPT='
+          import asyncio, os, sys
+          from pathlib import Path
+          from harness_state.client import StateStore, derive_hub_ecosystem
+          from harness_state.spec.lifecycle import load_change_proposal
+          async def persist() -> None:
+              proposal = load_change_proposal(Path(sys.argv[1]))
+              ecosystem = derive_hub_ecosystem(Path("."))
+              async with StateStore() as store:
+                  await store.save_change(proposal, ecosystem=ecosystem, spec_hub_sha=os.environ["SPEC_HUB_SHA"])
+          asyncio.run(persist())
+          '
+              # Business Rule: Persistência no Redis é não-bloqueante para runners hospedados sem rota à sub-rede interna.
+              uv run --no-project --with "$PKG_SPEC" python -c "$REDIS_PERSIST_SCRIPT" "$SPEC_FILE" || true
+            fi
 
             if [ "$PUSHED_LOCK_COUNT" -eq 0 ]; then
               echo "Nenhuma onda ativa encontrada para ${CHANGE_ID}."

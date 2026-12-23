@@ -15,6 +15,11 @@ on:
         required: false
         type: string
         default: "chore/automated-capabilities-sync"
+      check_spokes_drift:
+        description: "Clonar spokes de manifest.yaml e executar verify-contracts/check-drift cross-repo"
+        required: false
+        default: true
+        type: boolean
     secrets:
       BOT_APP_ID:
         description: "App ID da GitHub App do ecossistema (opcional; fallback para GITHUB_TOKEN)"
@@ -94,3 +99,44 @@ jobs:
             Detectadas alterações nos contratos e classes implementadas nos repositórios.
             Este PR atualiza `capabilities/`, `catalog.yaml` e `Dashboard.base` com o estado real do código.
           labels: "capabilities, automated-pr"
+
+      - name: Verificar Contratos e Drift Cross-Repo nos Spokes
+        if: inputs.check_spokes_drift == true
+        # Business Rule: Verificação cross-repo de drift é diagnóstica no Step Summary quando um spoke não está acessível ao token.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
+        run: |
+          set -eo pipefail
+          if [ ! -f "manifest.yaml" ]; then
+            echo "manifest.yaml ausente; verificação cross-repo ignorada."
+            exit 0
+          fi
+          PKG_SPEC="harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}"
+          SPOKES="$(uv run --no-project --with pyyaml python -c '
+          import yaml
+          from pathlib import Path
+          data = yaml.safe_load(Path("manifest.yaml").read_text(encoding="utf-8")) or {}
+          for item in data.get("repositories", []) or []:
+              if isinstance(item, dict) and item.get("repo"):
+                  print(str(item["repo"]).strip())
+          ')"
+          SPOKE_ROOT="${RUNNER_TEMP}/cap_drift_spokes"
+          rm -rf "$SPOKE_ROOT"
+          mkdir -p "$SPOKE_ROOT"
+          echo "## Cross-Repo Drift & Contracts" >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r repo_slug; do
+            [ -z "$repo_slug" ] && continue
+            repo_name="${repo_slug##*/}"
+            spoke_dir="${SPOKE_ROOT}/${repo_name}"
+            # Business Rule: Ignora spokes inacessíveis ao token atual para registrar status dos demais.
+            git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${repo_slug}.git" "$spoke_dir" || continue
+            # Business Rule: Registra falha de contrato/drift no resumo sem interromper os demais spokes.
+            if uv run --no-project --with "$PKG_SPEC" harness cap verify-contracts --repo-dir "$spoke_dir" --spec-hub-dir . && \
+               uv run --no-project --with "$PKG_SPEC" harness cap check-drift --repo-dir "$spoke_dir" --spec-hub-dir .; then
+              echo "- ${repo_slug}: OK" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- ${repo_slug}: DRIFT_OR_CONTRACT_ERROR" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done <<< "$SPOKES"

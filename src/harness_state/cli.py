@@ -2250,6 +2250,287 @@ def learn_synthesize_cmd(
     console.print(format_learning_proposals_markdown(proposals))
 
 
+@main.group(name="change")
+def change_group() -> None:
+    """Orquestração local de Change Proposals (`changes/active/<CHG|BUG>.md`)."""
+
+
+@change_group.command(name="status")
+@click.argument("change_ref")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite status estruturado em JSON",
+)
+def change_status_cmd(
+    change_ref: str,
+    spec_hub_dir: Path | None,
+    json_output: bool,
+) -> None:
+    """Exibe status e ondas de um `ChangeProposal`."""
+    from harness_state.change_orchestrator import resolve_change_proposal_path
+    from harness_state.spec.lifecycle import load_change_proposal
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    change_path = resolve_change_proposal_path(change_ref, target_hub)
+    proposal = load_change_proposal(change_path)
+    if json_output:
+        click.echo(json.dumps(proposal.model_dump(mode="json"), indent=2, ensure_ascii=False))
+        return
+    console.print(f"[bold cyan]{proposal.change_id}[/bold cyan] ({proposal.status})")
+    for wave in proposal.execution_waves:
+        console.print(
+            f"  wave {wave.wave}: {wave.repo} [{wave.capability}] -> {wave.status}"
+        )
+
+
+@change_group.command(name="approve")
+@click.argument("change_ref")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Raiz local contendo os repositórios spokes",
+)
+@click.option(
+    "--spec-hub-repo",
+    type=str,
+    default="",
+    help="Slug owner/repo do Spec Hub para o lockfile",
+)
+def change_approve_cmd(
+    change_ref: str,
+    spec_hub_dir: Path | None,
+    workspace_root: Path | None,
+    spec_hub_repo: str,
+) -> None:
+    """Aprova um `ChangeProposal` no Gate 2 e emite `.harness/spec-lock.json`."""
+    from harness_state.change_orchestrator import (
+        approve_change_proposal,
+        resolve_change_proposal_path,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    change_path = resolve_change_proposal_path(change_ref, target_hub)
+    resolved_ws = workspace_root or target_hub.parent
+    result = approve_change_proposal(
+        change_path=change_path,
+        spec_hub_dir=target_hub,
+        workspace_root=resolved_ws,
+        spec_hub_repo=spec_hub_repo,
+    )
+    click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+@change_group.command(name="run")
+@click.argument("change_ref")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Raiz local contendo os repositórios spokes",
+)
+@click.option("--wave", type=int, default=None, help="Número explícito da onda")
+@click.option(
+    "--live",
+    is_flag=True,
+    default=False,
+    help="Executa papéis via pydantic_ai.Agent real",
+)
+@click.option(
+    "--no-fail-first",
+    is_flag=True,
+    default=False,
+    help="Desativa o gate Fail-First Red -> Green",
+)
+@click.option(
+    "--ci",
+    is_flag=True,
+    default=False,
+    help="Execução não-interativa para CI/CD",
+)
+def change_run_cmd(
+    change_ref: str,
+    spec_hub_dir: Path | None,
+    workspace_root: Path | None,
+    wave: int | None,
+    live: bool,
+    no_fail_first: bool,
+    ci: bool,
+) -> None:
+    """Executa uma onda aprovada de `ChangeProposal` via `PydanticCoderRunner`."""
+    from harness_state.change_orchestrator import (
+        resolve_change_proposal_path,
+        run_change_wave,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    change_path = resolve_change_proposal_path(change_ref, target_hub)
+    resolved_ws = workspace_root or target_hub.parent
+    result = run_change_wave(
+        change_path=change_path,
+        spec_hub_dir=target_hub,
+        workspace_root=resolved_ws,
+        wave_number=wave,
+        live_execution=live or ci,
+        enforce_fail_first=not no_fail_first,
+    )
+    click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    if result.get("blocked"):
+        raise SystemExit(2)
+
+
+@change_group.command(name="verify")
+@click.argument("change_ref")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Raiz local contendo os repositórios spokes",
+)
+@click.option("--wave", type=int, default=None, help="Número explícito da onda")
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite resultado estruturado em JSON",
+)
+def change_verify_cmd(
+    change_ref: str,
+    spec_hub_dir: Path | None,
+    workspace_root: Path | None,
+    wave: int | None,
+    json_output: bool,
+) -> None:
+    """Executa Traceability, Contract-to-AST e AST Drift para uma onda local."""
+    from harness_state.change_orchestrator import (
+        resolve_change_proposal_path,
+        verify_change_wave,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    change_path = resolve_change_proposal_path(change_ref, target_hub)
+    resolved_ws = workspace_root or target_hub.parent
+    result = verify_change_wave(
+        change_path=change_path,
+        spec_hub_dir=target_hub,
+        workspace_root=resolved_ws,
+        wave_number=wave,
+    )
+    if json_output:
+        click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    elif result["passed"]:
+        console.print(
+            f"[bold green]✓[/bold green] {result['change_id']} wave {result['wave']} verificado."
+        )
+    else:
+        console.print(json.dumps(result, indent=2, ensure_ascii=False))
+    if not result["passed"]:
+        raise SystemExit(1)
+
+
+@change_group.command(name="continue")
+@click.argument("change_ref")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Raiz local contendo os repositórios spokes",
+)
+@click.option("--live", is_flag=True, default=False, help="Execução real via Pydantic AI")
+@click.option(
+    "--no-fail-first",
+    is_flag=True,
+    default=False,
+    help="Desativa o gate Fail-First Red -> Green",
+)
+def change_continue_cmd(
+    change_ref: str,
+    spec_hub_dir: Path | None,
+    workspace_root: Path | None,
+    live: bool,
+    no_fail_first: bool,
+) -> None:
+    """Desbloqueia ondas prontas após `FROZEN` e retoma execução."""
+    from harness_state.change_orchestrator import (
+        continue_change_proposal,
+        resolve_change_proposal_path,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    change_path = resolve_change_proposal_path(change_ref, target_hub)
+    resolved_ws = workspace_root or target_hub.parent
+    result = continue_change_proposal(
+        change_path=change_path,
+        spec_hub_dir=target_hub,
+        workspace_root=resolved_ws,
+        live_execution=live,
+        enforce_fail_first=not no_fail_first,
+    )
+    click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+@change_group.command(name="finish")
+@click.argument("change_ref")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option("--wave", type=int, default=None, help="Número explícito da onda")
+def change_finish_cmd(
+    change_ref: str,
+    spec_hub_dir: Path | None,
+    wave: int | None,
+) -> None:
+    """Congela uma onda concluída (`FROZEN`) ou consolida o `ChangeProposal` no Gate 5."""
+    from harness_state.change_orchestrator import (
+        finish_change_wave,
+        resolve_change_proposal_path,
+    )
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    change_path = resolve_change_proposal_path(change_ref, target_hub)
+    result = finish_change_wave(
+        change_path=change_path,
+        spec_hub_dir=target_hub,
+        wave_number=wave,
+    )
+    click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+
 @main.command(name="map-all")
 @click.option(
     "--spec-hub-dir",
