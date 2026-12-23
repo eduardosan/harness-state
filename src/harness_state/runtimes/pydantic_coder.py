@@ -19,7 +19,10 @@ from harness_state.runtimes.coder_prompts import (
     CODER_SYSTEM_INSTRUCTION,
     RCA_SUBAGENT_INSTRUCTION,
 )
-from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
+from harness_state.runtimes.pydantic_validator import (
+    PydanticValidatorRunner,
+    build_pydantic_ai_model,
+)
 from harness_state.runtimes.roles import (
     ROLE_PERMISSIONS,
     AgentRole,
@@ -122,6 +125,17 @@ def resolve_pydantic_coder_settings(
     )
 
 
+def output_has_must_findings(output_text: str) -> bool:
+    """Detecta findings de severidade `must` na saída do `IDIOM_REVIEWER`."""
+    normalized = output_text.lower()
+    return (
+        '"severity": "must"' in normalized
+        or '"severity":"must"' in normalized
+        or "[must]" in normalized
+        or "severity: must" in normalized
+    )
+
+
 class PydanticCoderRunner:
     """Executor nativo Pydantic AI Coder integrado ao harness-state."""
 
@@ -133,6 +147,9 @@ class PydanticCoderRunner:
         brief_builder: RoleBriefBuilder | None = None,
         validator_runner: PydanticValidatorRunner | None = None,
         mcp_server: Any | None = None,
+        live_execution: bool = False,
+        model_override: object | None = None,
+        include_test_engineer: bool = False,
     ) -> None:
         """Inicializa o runner com configuração opcional e executores plugáveis.
 
@@ -143,6 +160,9 @@ class PydanticCoderRunner:
             brief_builder: Construtor de briefs isolados por papel.
             validator_runner: Agente Pydantic AI unificado para `AgentRole.VERIFIER`.
             mcp_server: Instância opcional de `HarnessMCPServer` in-process.
+            live_execution: Quando True, invoca `pydantic_ai.Agent` real para papéis sem executor injetado.
+            model_override: Modelo Pydantic AI opcional (ex.: `FunctionModel` em testes).
+            include_test_engineer: Quando True, executa `AgentRole.TEST_ENGINEER` antes do `CODER`.
         """
         self.config = config or resolve_pydantic_coder_settings()
         self.agent_executor = agent_executor
@@ -150,21 +170,51 @@ class PydanticCoderRunner:
         self.brief_builder = brief_builder or RoleBriefBuilder()
         self.validator_runner = validator_runner
         self.mcp_server = mcp_server
+        self.live_execution = live_execution
+        self.model_override = model_override
+        self.include_test_engineer = include_test_engineer
 
     def attach_mcp_server(self, mcp_server: Any) -> None:
         """Conecta uma instância de `HarnessMCPServer` in-process ao runner."""
         self.mcp_server = mcp_server
 
-    def _invoke_role(
+    def _run_pydantic_ai_role(
+        self,
+        role: AgentRole,
+        brief: str,
+        spoke_dir: Path,
+    ) -> str:
+        """Executa o papel usando `pydantic_ai.Agent` real."""
+        from pydantic_ai import Agent
+
+        model = self.model_override or build_pydantic_ai_model(
+            model_name=self.config.model_name or "agentic-qwen:7b",
+            base_url=self.config.base_url or "http://127.0.0.1:11434/v1",
+            api_key=self.config.api_key or "ollama",
+        )
+        agent: Agent[None, str] = Agent(
+            model=model,  # type: ignore[arg-type]
+            output_type=str,
+            system_prompt=brief,
+        )
+        user_prompt = (
+            f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
+            "Follow all rules in the system prompt strictly and return a concise structured result."
+        )
+        return str(agent.run_sync(user_prompt).output)
+
+    def _build_role_brief(
         self,
         role: AgentRole,
         change: ChangeProposal,
-        spoke_dir: Path,
         diff: str,
         target_files: list[Path],
-    ) -> RoleStepResult:
-        """Executa um único papel com seu brief isolado."""
+        extra_feedback: str = "",
+    ) -> str:
+        """Monta brief isolado acrescido de ferramentas MCP e feedback opcional."""
         brief = self.brief_builder.build(role, change, target_files, diff=diff)
+        if extra_feedback.strip():
+            brief = f"{brief}\n\n## Feedback da Rodada Anterior\n{extra_feedback.strip()}"
         if self.mcp_server is not None:
             tool_names = [
                 str(tool["name"]) for tool in self.mcp_server.list_tools()
@@ -174,6 +224,21 @@ class PydanticCoderRunner:
                 "## MCP Tools Disponíveis (harness-mcp)\n"
                 f"- {', '.join(tool_names)}"
             )
+        return brief
+
+    def _invoke_role(
+        self,
+        role: AgentRole,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+        extra_feedback: str = "",
+    ) -> RoleStepResult:
+        """Executa um único papel com seu brief isolado."""
+        brief = self._build_role_brief(
+            role, change, diff, target_files, extra_feedback=extra_feedback
+        )
         permission = ROLE_PERMISSIONS[role]
         if self.role_executor is not None:
             output = str(self.role_executor(role, brief, spoke_dir))
@@ -192,6 +257,10 @@ class PydanticCoderRunner:
                 "run_sensors", {"repo_dir": str(spoke_dir)}
             )
             output = f"[VERIFIER:MCP passed={sensor_result['passed']}]"
+        elif (self.live_execution or self.model_override is not None) and (
+            self.model_override is not None or self.is_pydantic_ai_available()
+        ):
+            output = self._run_pydantic_ai_role(role, brief, spoke_dir)
         elif not self.is_pydantic_ai_available():
             output = (
                 f"[PydanticCoderRunner] Papel {role.value} simulado "
@@ -205,6 +274,67 @@ class PydanticCoderRunner:
             brief=brief,
             output=output,
         )
+
+    def _run_post_coder_sensors(
+        self,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+        results: list[RoleStepResult],
+    ) -> None:
+        """Executa sensores via MCP após `CODER` e reexecuta `CODER` 1x se falharem."""
+        if self.mcp_server is None or not spoke_dir.is_dir():
+            return
+        sensor_result = self.mcp_server.call_tool(
+            "run_sensors", {"repo_dir": str(spoke_dir)}
+        )
+        if sensor_result.get("passed", True):
+            return
+        violations = [
+            *sensor_result.get("ast_violations", []),
+            *sensor_result.get("cicd_violations", []),
+        ]
+        results.append(
+            self._invoke_role(
+                AgentRole.CODER,
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                extra_feedback=f"Corrigir violações dos sensores: {violations}",
+            )
+        )
+
+    def _run_idiom_review_loop(
+        self,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+        max_rounds: int,
+        results: list[RoleStepResult],
+    ) -> None:
+        """Executa `IDIOM_REVIEWER` e reenvia findings `must` ao `CODER` (máx. `max_rounds`)."""
+        for round_idx in range(max(1, max_rounds)):
+            review_step = self._invoke_role(
+                AgentRole.IDIOM_REVIEWER, change, spoke_dir, diff, target_files
+            )
+            results.append(review_step)
+            if not output_has_must_findings(review_step.output):
+                return
+            if round_idx == max_rounds - 1:
+                return
+            results.append(
+                self._invoke_role(
+                    AgentRole.CODER,
+                    change,
+                    spoke_dir,
+                    diff,
+                    target_files,
+                    extra_feedback=review_step.output,
+                )
+            )
 
     def execute_role_pipeline(
         self,
@@ -233,20 +363,38 @@ class PydanticCoderRunner:
         if change.change_type == "bug" or feedback.strip():
             results.append(
                 self._invoke_role(
-                    AgentRole.RCA_INVESTIGATOR, change, spoke_dir, diff, target_files
+                    AgentRole.RCA_INVESTIGATOR,
+                    change,
+                    spoke_dir,
+                    diff,
+                    target_files,
+                    extra_feedback=feedback,
+                )
+            )
+
+        if self.include_test_engineer:
+            results.append(
+                self._invoke_role(
+                    AgentRole.TEST_ENGINEER, change, spoke_dir, diff, target_files
                 )
             )
 
         results.append(
             self._invoke_role(AgentRole.CODER, change, spoke_dir, diff, target_files)
         )
+        self._run_post_coder_sensors(change, spoke_dir, diff, target_files, results)
 
-        decision = evaluate_idiom_review_trigger(diff, language=self.brief_builder.language)
+        decision = evaluate_idiom_review_trigger(
+            diff, language=self.brief_builder.language
+        )
         if decision.should_invoke:
-            results.append(
-                self._invoke_role(
-                    AgentRole.IDIOM_REVIEWER, change, spoke_dir, diff, target_files
-                )
+            self._run_idiom_review_loop(
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                decision.max_rounds,
+                results,
             )
 
         results.append(

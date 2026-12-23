@@ -356,3 +356,88 @@ def test_cli_cap_quality_gate_commands(tmp_path: Path) -> None:
         ],
     )
     assert res_drift.exit_code == 0, res_drift.output
+
+
+@pytest.mark.spec("REQ-QG-01")
+def test_traceability_collects_class_level_spec_marker(tmp_path: Path) -> None:
+    """Business Rule: @pytest.mark.spec no nível da classe deve propagar para seus métodos test_*."""
+    tests_dir = tmp_path / "tests" / "unit"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_cls.py").write_text(
+        "import pytest\n\n"
+        '@pytest.mark.spec("REQ-QG-01")\n'
+        "class TestSuite:\n"
+        "    def test_first(self) -> None:\n"
+        '        """Business Rule: primeiro."""\n'
+        "        assert 1 == 1\n",
+        encoding="utf-8",
+    )
+
+    report = check_traceability(["REQ-QG-01"], tmp_path)
+
+    assert report.passed is True
+    assert report.covered_reqs["REQ-QG-01"] == [
+        "tests/unit/test_cls.py::TestSuite.test_first"
+    ]
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_drift_for_files_ignores_legacy_unowned_modules(tmp_path: Path) -> None:
+    """Business Rule: check_spec_code_drift_for_files deve ignorar UNOWNED_CODE fora de changed_files (boy scout)."""
+    from harness_state.sensors.drift_sensor import check_spec_code_drift_for_files
+
+    write_sample_repo(tmp_path, "def legacy_fn() -> int:\n    return 1\n", "src/pkg/legacy.py")
+    write_sample_repo(tmp_path, "def owned_fn(x: int) -> int:\n    return x\n", "src/pkg/owned.py")
+    cap = CapabilityNode(
+        capability_id="core",
+        code_owners=[
+            CodeOwnerRef(repo=tmp_path.name, path="src/pkg/owned.py", symbols=["owned_fn"])
+        ],
+        contracts=[
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/owned.py::owned_fn",
+                signature="(x: int) -> int",
+            )
+        ],
+    )
+
+    full_report = check_spec_code_drift_for_files(tmp_path, [cap], changed_files=None)
+    assert full_report.has_drift is True
+    assert len(full_report.unowned_symbols) == 1
+
+    scoped_report = check_spec_code_drift_for_files(
+        tmp_path, [cap], changed_files=["src/pkg/owned.py"]
+    )
+    assert scoped_report.has_drift is False
+
+    empty_report = check_spec_code_drift_for_files(tmp_path, [cap], changed_files=[])
+    assert empty_report.has_drift is False
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_cli_sync_check_drift_diff_only(tmp_path: Path) -> None:
+    """Business Rule: `harness sync check-drift --diff-only` deve rodar sem falhar em módulos legados não tocados."""
+    repo_dir = tmp_path / "spoke"
+    hub_dir = tmp_path / "hub"
+    write_sample_repo(repo_dir, "def legacy_fn() -> int:\n    return 1\n", "src/pkg/legacy.py")
+    (hub_dir / "capabilities" / "core").mkdir(parents=True)
+    (hub_dir / "capabilities" / "core" / "core.md").write_text(
+        "---\ntype: capability\ncapability_id: core\n---\n\n# Core\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        [
+            "sync",
+            "check-drift",
+            "--diff-only",
+            "--repo-dir",
+            str(repo_dir),
+            "--spec-hub-dir",
+            str(hub_dir),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+

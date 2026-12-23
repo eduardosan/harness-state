@@ -1,6 +1,7 @@
 """Sensor determinístico de Traceability (`@pytest.mark.spec`) e AST Drift."""
 
 import ast
+import subprocess
 from pathlib import Path
 
 from harness_state.capabilities import (
@@ -69,11 +70,44 @@ def record_function_markers(
                 refs.append(test_ref)
 
 
+def extract_class_spec_markers(class_node: ast.ClassDef) -> list[str]:
+    """Extrai REQ-IDs declarados em `@pytest.mark.spec(...)` no nível da classe."""
+    markers: list[str] = []
+    for decorator in class_node.decorator_list:
+        for req_id in extract_spec_marker_ids(decorator):
+            if req_id not in markers:
+                markers.append(req_id)
+    return markers
+
+
+def record_class_spec_markers(
+    class_node: ast.ClassDef,
+    rel_posix: str,
+    collected: dict[str, list[str]],
+) -> None:
+    """Registra marcadores `@pytest.mark.spec` de métodos e da própria classe de teste."""
+    class_markers = extract_class_spec_markers(class_node)
+    for child in class_node.body:
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        ref = f"{rel_posix}::{class_node.name}.{child.name}"
+        record_function_markers(child, ref, collected)
+        if not child.name.startswith("test_"):
+            continue
+        for req_id in class_markers:
+            refs = collected.setdefault(req_id, [])
+            if ref not in refs:
+                refs.append(ref)
+
+
 def collect_spec_markers_in_file(
     test_file: Path,
     repo_dir: Path,
 ) -> dict[str, list[str]]:
     """Coleta todos os `@pytest.mark.spec("REQ-...")` de um arquivo de teste Python.
+
+    Suporta decoradores em funções, métodos e classes de teste (propagados aos
+    métodos `test_*` da classe).
 
     Args:
         test_file: Caminho absoluto do arquivo de teste.
@@ -92,12 +126,8 @@ def collect_spec_markers_in_file(
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             record_function_markers(node, f"{rel_posix}::{node.name}", collected)
-            continue
-        if isinstance(node, ast.ClassDef):
-            for child in node.body:
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    ref = f"{rel_posix}::{node.name}.{child.name}"
-                    record_function_markers(child, ref, collected)
+        elif isinstance(node, ast.ClassDef):
+            record_class_spec_markers(node, rel_posix, collected)
     return collected
 
 
@@ -285,6 +315,178 @@ def check_spec_code_drift(
                 f"UNOWNED_CODE: {rel_path}::{symbol} não pertence a nenhuma "
                 "capability em code_owners."
             )
+
+    return DriftReport(
+        has_drift=bool(contract_drifts or unowned_symbols),
+        contract_drifts=contract_drifts,
+        unowned_symbols=unowned_symbols,
+    )
+
+
+def normalize_relative_posix(path_value: str) -> str:
+    """Normaliza caminhos relativos para formato POSIX sem prefixo `./`."""
+    return path_value.replace("\\", "/").lstrip("./").strip()
+
+
+def is_scannable_src_python(rel_posix: str) -> bool:
+    """Indica se um caminho relativo é um módulo Python em `src/` (exceto `__init__.py`)."""
+    if not rel_posix.startswith("src/") or not rel_posix.endswith(".py"):
+        return False
+    return Path(rel_posix).name != "__init__.py"
+
+
+def get_git_changed_python_files(
+    repo_dir: Path,
+    base_ref: str | None = None,
+    staged_only: bool = False,
+) -> list[str]:
+    """Lista arquivos Python alterados em `src/` via `git diff --name-only`.
+
+    Args:
+        repo_dir: Diretório raiz do repositório Git alvo.
+        base_ref: Referência base opcional (ex.: `origin/main`).
+        staged_only: Quando True, inspeciona apenas arquivos staged (`--cached`).
+
+    Returns:
+        Lista ordenada e deduplicada de caminhos relativos POSIX em `src/`.
+    """
+    if staged_only:
+        cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"]
+    elif base_ref:
+        cmd = ["git", "diff", "--name-only", "--diff-filter=ACM", f"{base_ref}...HEAD"]
+    else:
+        cmd = ["git", "diff", "--name-only", "--diff-filter=ACM", "HEAD"]
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return []
+
+    if proc.returncode != 0:
+        return []
+
+    selected: list[str] = []
+    for raw_line in proc.stdout.splitlines():
+        normalized = normalize_relative_posix(raw_line)
+        if is_scannable_src_python(normalized) and normalized not in selected:
+            selected.append(normalized)
+    return sorted(selected)
+
+
+def collect_public_symbols_in_files(
+    repo_dir: Path,
+    rel_files: list[str],
+) -> list[tuple[str, str]]:
+    """Lista `(rel_path, symbol_name)` públicos apenas para os arquivos informados."""
+    symbols: list[tuple[str, str]] = []
+    for raw_rel in rel_files:
+        rel_posix = normalize_relative_posix(raw_rel)
+        if not is_scannable_src_python(rel_posix):
+            continue
+        py_file = repo_dir / rel_posix
+        if not py_file.is_file() or should_skip_path(py_file, repo_dir):
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, SyntaxError):
+            continue
+        for node in tree.body:
+            if isinstance(
+                node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+            ) and not node.name.startswith("_"):
+                symbols.append((rel_posix, node.name))
+    return symbols
+
+
+def collect_scoped_contracts_to_check(
+    capabilities: list[CapabilityNode],
+    repo_dir: Path,
+    normalized_files: set[str],
+    allowed_caps: set[str],
+    strict_repo_match: bool,
+) -> list[ContractSpec]:
+    """Seleciona contratos cujos arquivos pertencem ao conjunto `normalized_files`."""
+    contracts_to_check: list[ContractSpec] = []
+    for cap in capabilities:
+        if cap.capability_id in allowed_caps:
+            continue
+        for contract in cap.contracts:
+            _, rel_path, _ = parse_contract_symbol(contract.symbol)
+            if normalize_relative_posix(rel_path) not in normalized_files:
+                continue
+            if contract_relevant_for_repo(contract, repo_dir, strict_repo_match):
+                contracts_to_check.append(contract)
+    return contracts_to_check
+
+
+def check_spec_code_drift_for_files(
+    repo_dir: Path,
+    capabilities: list[CapabilityNode],
+    changed_files: list[str] | None = None,
+    active_change: ChangeProposal | None = None,
+) -> DriftReport:
+    """Detecta drift de contratos e símbolos órfãos com escopo opcional (*boy scout*).
+
+    Quando `changed_files` é `None`, delega integralmente para
+    `check_spec_code_drift`. Quando fornecido (inclusive lista vazia), audita
+    `CONTRACT_DRIFT` apenas nos contratos cujos arquivos estão em `changed_files`
+    e `UNOWNED_CODE` apenas para símbolos públicos presentes nesses arquivos.
+
+    Args:
+        repo_dir: Raiz do repositório alvo.
+        capabilities: Living Capabilities carregadas do spec-hub.
+        changed_files: Lista opcional de caminhos relativos POSIX alterados.
+        active_change: Change Proposal ativo autorizando evolução de contratos.
+
+    Returns:
+        `DriftReport` consolidado.
+    """
+    if changed_files is None:
+        return check_spec_code_drift(
+            repo_dir, capabilities, active_change=active_change
+        )
+
+    normalized_set = {
+        normalize_relative_posix(item)
+        for item in changed_files
+        if normalize_relative_posix(item)
+    }
+    if not normalized_set:
+        return DriftReport(has_drift=False, contract_drifts=[], unowned_symbols=[])
+
+    strict_repo_match = has_matching_repo_owner(capabilities, repo_dir)
+    allowed_caps = collect_active_change_capabilities(active_change)
+    contracts_to_check = collect_scoped_contracts_to_check(
+        capabilities, repo_dir, normalized_set, allowed_caps, strict_repo_match
+    )
+
+    contract_drifts: list[str] = []
+    if contracts_to_check:
+        ast_result = verify_contracts_against_ast(contracts_to_check, repo_dir)
+        for err in ast_result.errors:
+            contract_drifts.append(
+                f"CONTRACT_DRIFT: {err} — execute 'harness sync code-to-spec' "
+                "ou abra um Change Proposal."
+            )
+
+    unowned_symbols = [
+        (
+            f"UNOWNED_CODE: {rel_path}::{symbol} não pertence a nenhuma "
+            "capability em code_owners."
+        )
+        for rel_path, symbol in collect_public_symbols_in_files(
+            repo_dir, sorted(normalized_set)
+        )
+        if not symbol_has_code_owner(
+            capabilities, repo_dir.name, rel_path, symbol, strict_repo_match
+        )
+    ]
 
     return DriftReport(
         has_drift=bool(contract_drifts or unowned_symbols),

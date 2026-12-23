@@ -235,7 +235,7 @@ jobs:
             uv run harness cap check-traceability $REQ_ARGS --repo-dir .
           fi
           uv run harness cap verify-contracts --repo-dir . --spec-hub-dir spec-hub
-          uv run harness cap check-drift --repo-dir . --spec-hub-dir spec-hub --change gate_artifacts/spec.md
+          uv run harness cap check-drift --repo-dir . --spec-hub-dir spec-hub --change gate_artifacts/spec.md --diff-only
 
       - name: Executar Avaliação LLM-as-a-Judge (Pydantic AI)
         id: judge-step
@@ -248,6 +248,7 @@ jobs:
           set -eo pipefail
           uv run python -m harness_state.judge \
             --spec gate_artifacts/spec.md \
+            --spec-hub-dir spec-hub \
             --diffs gate_artifacts/all_diffs.patch \
             --spec-id "${SPEC_ID}" \
             --out-file gate_artifacts/evaluation.json \

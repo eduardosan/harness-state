@@ -118,21 +118,25 @@ class ConfigViolation:
         )
 
 
-def parse_gitignore_rules(root_dir: Path) -> list[str]:
-    """Lê e compila regras ativas do arquivo .gitignore da raiz."""
-    gitignore_file = root_dir / ".gitignore"
-    if not gitignore_file.is_file():
+def read_ignore_file_rules(ignore_file: Path) -> list[str]:
+    """Lê regras não vazias e não comentadas de um arquivo ignore do Git."""
+    if not ignore_file.is_file():
         return []
     rules: list[str] = []
     try:
-        content = gitignore_file.read_text(encoding="utf-8")
-        for line in content.splitlines():
+        for line in ignore_file.read_text(encoding="utf-8").splitlines():
             stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            rules.append(stripped)
+            if stripped and not stripped.startswith("#"):
+                rules.append(stripped)
     except OSError:
         return []
+    return rules
+
+
+def parse_gitignore_rules(root_dir: Path) -> list[str]:
+    """Lê e compila regras ativas de `.gitignore` e `.git/info/exclude`."""
+    rules = read_ignore_file_rules(root_dir / ".gitignore")
+    rules.extend(read_ignore_file_rules(root_dir / ".git" / "info" / "exclude"))
     return rules
 
 
@@ -408,10 +412,30 @@ def is_scannable_config_file(file_path: Path) -> bool:
     return file_path.name not in {"config_sensor.py", "test_config_sensor.py"}
 
 
+def should_skip_git_ignored_file(
+    file_path: Path,
+    root_dir: Path,
+    tracked_files: set[str],
+    git_present: bool,
+) -> bool:
+    """Indica se um arquivo não rastreado deve ser pulado por estar ignorado pelo Git."""
+    if not git_present:
+        return False
+    try:
+        rel_str = file_path.relative_to(root_dir).as_posix()
+    except ValueError:
+        return False
+    if rel_str in tracked_files:
+        return False
+    return is_ignored_by_git(file_path, root_dir)
+
+
 def run_config_sensor(root_dir: Path) -> list[ConfigViolation]:
     """Executa varredura completa de higiene de configuração no repositório."""
     violations: list[ConfigViolation] = []
     violations.extend(check_forbidden_files(root_dir))
+    git_present = (root_dir / ".git").exists()
+    tracked_files = get_git_tracked_files(root_dir) if git_present else set()
 
     for current_root, dirs, files in os.walk(root_dir):
         dirs[:] = [
@@ -421,6 +445,10 @@ def run_config_sensor(root_dir: Path) -> list[ConfigViolation]:
         for fname in files:
             file_path = curr_path / fname
             if not is_scannable_config_file(file_path):
+                continue
+            if should_skip_git_ignored_file(
+                file_path, root_dir, tracked_files, git_present
+            ):
                 continue
             violations.extend(scan_file_for_config_violations(file_path, root_dir))
 

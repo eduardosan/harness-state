@@ -2544,6 +2544,11 @@ def send_bug_telemetry_to_es(
     test_passed: bool = True,
     agent_id: str | None = None,
     execution_duration_sec: float | None = None,
+    bug_classification: str = "",
+    escape_stage: str = "",
+    ishikawa_axis: str = "",
+    root_cause_category: str = "",
+    proposed_prevention: str = "",
 ) -> bool:
     """Envia payload de telemetria do ciclo de bugfix para o cluster Elasticsearch.
 
@@ -2555,6 +2560,11 @@ def send_bug_telemetry_to_es(
         test_passed: Indica se a asserção do teste atendeu à fase.
         agent_id: Identificador opcional do agente executor da tarefa.
         execution_duration_sec: Tempo de execução decorrido em segundos.
+        bug_classification: Classificação formal (`type_a_violation` | `type_b_spec_gap`).
+        escape_stage: Barreira que falhou na análise RCA.
+        ishikawa_axis: Eixo principal do Diagrama de Ishikawa.
+        root_cause_category: Categoria resumida da causa raiz.
+        proposed_prevention: Ação preventiva recomendada para o learner.
 
     Returns:
         True se a telemetria foi enviada com sucesso, False caso contrário.
@@ -2595,6 +2605,11 @@ def send_bug_telemetry_to_es(
         "agent_id": agent_id,
         "runtime": agent_id or "default",
         "execution_duration_sec": execution_duration_sec,
+        "bug_classification": bug_classification,
+        "escape_stage": escape_stage,
+        "ishikawa_axis": ishikawa_axis,
+        "root_cause_category": root_cause_category,
+        "proposed_prevention": proposed_prevention,
     }
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -3216,3 +3231,89 @@ def finish_bug_proposal(
         "updated_paths": [str(path) for path in updated_paths],
         "telemetry_event": telemetry_event,
     }
+
+
+def find_active_bug_proposal(
+    spec_hub_dir: Path,
+    bug_or_issue_ref: str,
+) -> Path | None:
+    """Localiza `changes/active/BUG-*.md` por `change_id`, nome ou `issue_ref`.
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        bug_or_issue_ref: ID do bug (ex.: `BUG-012`), número da issue (ex.: `42`) ou stem.
+
+    Returns:
+        `Path` do arquivo encontrado em `changes/active/` ou `None`.
+    """
+    active_dir = spec_hub_dir / "changes" / "active"
+    if not active_dir.is_dir():
+        return None
+    normalized = bug_or_issue_ref.strip().lstrip("#").lower()
+    if not normalized:
+        return None
+
+    for candidate in sorted(active_dir.glob("BUG-*.md")):
+        if candidate.stem.lower() == normalized or candidate.name.lower() == normalized:
+            return candidate
+        frontmatter, _ = extract_yaml_frontmatter(candidate.read_text(encoding="utf-8"))
+        change_id = str(frontmatter.get("change_id") or "").strip().lower()
+        if change_id == normalized:
+            return candidate
+        issue_ref = str(frontmatter.get("issue_ref") or "").strip().lower()
+        if issue_ref and (
+            issue_ref == normalized
+            or issue_ref == f"#{normalized}"
+            or issue_ref.endswith(f"#{normalized}")
+        ):
+            return candidate
+    return None
+
+
+def plan_unified_bug_proposal(
+    plan: BugPlan,
+    spec_hub_dir: Path,
+    stack_or_log: str = "",
+) -> tuple[Path, BugClassification, list[str]]:
+    """Classifica um `BugPlan` e gera `changes/active/BUG-XXX-*.md` unificado.
+
+    Atualiza `plan.affected_capability` (quando vazio) e `plan.linked_spec` com
+    o `change_id` gerado no `spec-hub`.
+
+    Args:
+        plan: Instância do `BugPlan` elicitado no Gate 0.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        stack_or_log: Evidência curada de log/stack trace para roteamento por `code_owners`.
+
+    Returns:
+        Tupla `(bug_path, classification, req_ids)`.
+    """
+    capabilities = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
+    symptom = " ".join(
+        part
+        for part in (plan.title, plan.summary, plan.observed_behavior, plan.intake_prompt)
+        if part
+    )
+    primary_cap, req_ids, classification = classify_bug_against_capability(
+        symptom=symptom,
+        stack_or_log=stack_or_log,
+        capabilities=capabilities,
+    )
+    resolved_cap = (
+        plan.affected_capability.strip()
+        or primary_cap
+        or (capabilities[0].capability_id if capabilities else "unassigned")
+    )
+    bug_path = create_bug_proposal(
+        title=plan.title or "Bugfix SDD",
+        primary_capability=resolved_cap,
+        classification=classification,
+        spec_hub_dir=spec_hub_dir,
+        req_ids=req_ids,
+        symptom=plan.observed_behavior or plan.summary or plan.title,
+    )
+    proposal = load_change_proposal(bug_path)
+    if not plan.affected_capability.strip():
+        plan.affected_capability = resolved_cap
+    plan.linked_spec = proposal.change_id
+    return bug_path, classification, req_ids

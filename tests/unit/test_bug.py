@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1871,4 +1871,113 @@ def test_bug_finish_emits_escape_stage_and_consolidates(tmp_path: Path) -> None:
     assert emitted_events[0]["escape_stage"] == "sensor_gap"
     assert emitted_events[0]["primary_capability"] == "billing"
     assert emitted_events[0]["issue_id"] == 104
+
+
+@pytest.mark.spec("REQ-BL-01")
+def test_plan_unified_bug_and_find_active_proposal(tmp_path: Path) -> None:
+    """Business Rule: plan_unified_bug_proposal classifica o bug e find_active_bug_proposal localiza por change_id."""
+    from harness_state.bug import (
+        BugPlan,
+        find_active_bug_proposal,
+        plan_unified_bug_proposal,
+    )
+    from harness_state.models import BugClassification
+
+    hub_dir = tmp_path / "hub"
+    cap_dir = hub_dir / "capabilities" / "billing"
+    cap_dir.mkdir(parents=True)
+    (cap_dir / "billing.md").write_text(
+        "---\ntype: capability\ncapability_id: billing\n"
+        "code_owners:\n  - repo: app\n    path: src/billing.py\n    symbols: [charge]\n"
+        "requirements:\n  - '[[REQ-BG-01]]'\n---\n\n# Billing\n",
+        encoding="utf-8",
+    )
+    plan = BugPlan(
+        title="Erro no cálculo de charge",
+        summary="Falha ao cobrar",
+        observed_behavior="Retorna valor negativo",
+        expected_behavior="Retorna valor positivo",
+        affected_spoke="app",
+        affected_capability="",
+        runtime_contract="charge",
+    )
+
+    bug_path, classification, req_ids = plan_unified_bug_proposal(
+        plan, hub_dir, stack_or_log="Traceback src/billing.py charge"
+    )
+    assert bug_path.is_file()
+    assert classification == BugClassification.TYPE_A_VIOLATION
+    assert "REQ-BG-01" in req_ids
+    assert plan.affected_capability == "billing"
+    assert plan.linked_spec and plan.linked_spec.startswith("BUG-")
+    assert find_active_bug_proposal(hub_dir, plan.linked_spec) == bug_path
+
+
+class DummyTelemetryResp:
+    """Resposta HTTP simulada para testes de telemetria ES."""
+
+    status = 201
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class RecordingUrlopen:
+    """Stub determinístico de `urllib.request.urlopen` capturando payload JSON."""
+
+    def __init__(self) -> None:
+        self.body: dict[str, object] = {}
+
+    def __call__(self, req: object, timeout: int = 4) -> DummyTelemetryResp:
+        import json as json_mod
+
+        raw_data = getattr(req, "data", b"{}")
+        if isinstance(raw_data, bytes):
+            self.body = json_mod.loads(raw_data.decode("utf-8"))
+        return DummyTelemetryResp()
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_send_bug_telemetry_includes_rca_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Business Rule: send_bug_telemetry_to_es deve incluir escape_stage, ishikawa_axis, root_cause_category e proposed_prevention."""
+    import urllib.request
+
+    from harness_state.bug import BugPlan, send_bug_telemetry_to_es
+
+    recorder = RecordingUrlopen()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("ES_URL", "http://example.invalid:9200")
+    monkeypatch.setattr(urllib.request, "urlopen", recorder)
+
+    plan = BugPlan(
+        title="Bug RCA",
+        summary="sum",
+        observed_behavior="obs",
+        expected_behavior="exp",
+        affected_spoke="app",
+        affected_capability="billing",
+        runtime_contract="charge",
+        issue_id=99,
+    )
+    ok = send_bug_telemetry_to_es(
+        plan=plan,
+        stage="CLOSED",
+        bug_classification="type_a_violation",
+        escape_stage="sensor_gap",
+        ishikawa_axis="Método",
+        root_cause_category="missing_rule",
+        proposed_prevention="Nova regra AST.",
+    )
+    assert ok is True
+    assert recorder.body["escape_stage"] == "sensor_gap"
+    assert recorder.body["ishikawa_axis"] == "Método"
+    assert recorder.body["root_cause_category"] == "missing_rule"
+    assert recorder.body["proposed_prevention"] == "Nova regra AST."
+    assert recorder.body["bug_classification"] == "type_a_violation"
+
 

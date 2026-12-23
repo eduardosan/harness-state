@@ -143,11 +143,14 @@ jobs:
             uv run harness learn synthesize \
               --days "$DAYS" \
               --spec-hub-dir spec-hub \
+              --from-es \
+              --out-dir learned_reports \
               --json-output > learned_proposals.json
             mkdir -p "$(dirname "$TARGET_GUIDE")"
             uv run harness learn synthesize \
               --days "$DAYS" \
-              --spec-hub-dir spec-hub > "${TARGET_GUIDE}.candidate"
+              --spec-hub-dir spec-hub \
+              --from-es > "${TARGET_GUIDE}.candidate"
             if [ -s "${TARGET_GUIDE}.candidate" ]; then
               mv "${TARGET_GUIDE}.candidate" "$TARGET_GUIDE"
             else

@@ -33,5 +33,18 @@ test:
 judge-local:
     uv run harness judge --local
 
+# Checagem AST Drift em modo boy scout (somente arquivos alterados)
+drift:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    SPEC_HUB_DIR="${HARNESS_SPEC_HUB_DIR:-}"
+    if [[ -z "$SPEC_HUB_DIR" && -d "../harness-spec-hub/capabilities" ]]; then SPEC_HUB_DIR="../harness-spec-hub"; fi
+    if [[ -z "$SPEC_HUB_DIR" && -d "../paralax-spec-hub/capabilities" ]]; then SPEC_HUB_DIR="../paralax-spec-hub"; fi
+    if [[ -n "$SPEC_HUB_DIR" ]]; then
+        uv run harness cap check-drift --diff-only --repo-dir . --spec-hub-dir "$SPEC_HUB_DIR"
+    else
+        echo "Spec hub local não detectado; checagem de drift ignorada."
+    fi
+
 # Validacao completa: criterio de aceitacao do diff
 verify: check lint test
