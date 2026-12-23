@@ -349,7 +349,7 @@ gh pr create --title "fix(crm): propagar cancelamento (fixes #105)" --body "Ref:
 harness bug finish 105 --pr 42
 ```
 
-No **Chat/IDE**, o coordenador executa exatamente a mesma sequência via `harness-mcp` (`bug_triage` → `bug_propose` → subagentes com `get_role_brief` → `verify_code` → `check_drift` → `bug_finish`).
+No **Chat/IDE**, o coordenador executa exatamente a mesma sequência via `harness-mcp` (`cap_get` → `propose_change(change_type="bug")` → subagentes com `get_role_brief` → `verify_code` → `check_drift` → `advance_gate`).
 
 ### 7.2. Fluxo Cloud (Runner Remoto & CI/CD)
 
