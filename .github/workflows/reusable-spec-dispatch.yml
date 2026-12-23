@@ -122,14 +122,14 @@ jobs:
               DIFF_RANGE="origin/${BASE_REF}...HEAD"
             fi
             # Business Rule: grep retorna exit code 1 quando nenhum Change Proposal foi alterado, o que é tratado como fallback para specs legadas.
-            SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^changes/active/(CHG|BUG)-[^/]+\.md$' | head -n 1 || true)
+            SPEC_FILE=$(git diff --name-only --diff-filter=ACMR "$DIFF_RANGE" | grep -E '^changes/active/(CHG|BUG)-[^/]+\.md$' | head -n 1 || true)
             if [ -z "$SPEC_FILE" ]; then
               # Business Rule: grep retorna exit code 1 quando nenhuma spec raiz foi alterada, o que é tratado explicitamente como no-op.
-              SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
+              SPEC_FILE=$(git diff --name-only --diff-filter=ACMR "$DIFF_RANGE" | grep -E '^specs/SPEC-[^/]+\.md$' | head -n 1 || true)
             fi
             if [ -z "$SPEC_FILE" ]; then
               # Business Rule: fallback de descoberta para specs sem prefixo SPEC-; ausência de correspondência resulta em no-op.
-              SPEC_FILE=$(git diff --name-only "$DIFF_RANGE" | grep -E '^specs/[^/]+\.md$' | head -n 1 || true)
+              SPEC_FILE=$(git diff --name-only --diff-filter=ACMR "$DIFF_RANGE" | grep -E '^specs/[^/]+\.md$' | head -n 1 || true)
             fi
             PR_NUM="$PR_NUMBER"
             DRY_RUN="$INPUT_DRY_RUN"
@@ -147,6 +147,11 @@ jobs:
 
           if grep -qiE '^status:\s*["'\'']?(MERGED|ARCHIVED|CLOSED|COMPLETED|CONSOLIDATED)["'\'']?' "$SPEC_FILE"; then
             echo "Spec $SPEC_FILE possui status MERGED/ARCHIVED/CLOSED/COMPLETED/CONSOLIDATED. Fan-out ignorado para specs já finalizadas."
+            exit 0
+          fi
+
+          if [[ "$SPEC_FILE" == changes/active/* ]] && grep -qiE '^status:\s*["'\'']?DRAFT["'\'']?' "$SPEC_FILE"; then
+            echo "Change Proposal $SPEC_FILE está em status DRAFT. Fan-out ignorado até aprovação no Gate 2."
             exit 0
           fi
 

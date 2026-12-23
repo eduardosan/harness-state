@@ -114,6 +114,48 @@ def derive_hub_ecosystem(hub_dir: Path) -> str:
     return name
 
 
+def resolve_hub_ecosystem(hub_dir: Path) -> str:
+    """Resolve o namespace do ecossistema do Spec Hub com precedência explícita.
+
+    Ordem de precedência:
+    1. `manifest.yaml::ecosystem` (não vazio)
+    2. Nome do diretório terminado em `-spec-hub` (sem o sufixo)
+    3. `manifest.yaml::project` (não vazio)
+    4. Nome do diretório
+
+    Args:
+        hub_dir: Diretório raiz do `<project>-spec-hub`.
+
+    Returns:
+        Identificador do ecossistema para namespace no Redis.
+    """
+    import yaml
+
+    manifest_path = hub_dir / "manifest.yaml"
+    manifest_data: dict[str, Any] = {}
+    if manifest_path.is_file():
+        try:
+            loaded = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest_data = loaded
+        except (OSError, yaml.YAMLError):
+            manifest_data = {}
+
+    explicit = str(manifest_data.get("ecosystem") or "").strip()
+    if explicit:
+        return explicit
+
+    name = hub_dir.name
+    if name.endswith("-spec-hub"):
+        return name[: -len("-spec-hub")]
+
+    project = str(manifest_data.get("project") or "").strip()
+    if project:
+        return project
+
+    return name
+
+
 class Settings(BaseSettings):
     """Configurações de conexão do Redis para o barramento central."""
 

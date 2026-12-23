@@ -148,11 +148,13 @@ class ManifestConfig:
         version: Versão do esquema do manifesto.
         project: Nome do projeto corporativo.
         repositories: Lista de repositórios registrados.
+        ecosystem: Namespace explícito do ecossistema (opcional).
     """
 
     version: str
     project: str
     repositories: list[RepoMetadata]
+    ecosystem: str = ""
 
 
 @dataclass
@@ -266,6 +268,7 @@ def load_manifest(manifest_path: Path) -> ManifestConfig:
         version=str(data.get("version", "1.0")),
         project=str(data.get("project", "default")),
         repositories=repos,
+        ecosystem=str(data.get("ecosystem") or "").strip(),
     )
 
 
@@ -1227,7 +1230,9 @@ def code_owner_matches(
 
     normalized_owner = owner.path.replace("\\", "/").lstrip("./")
     normalized_query = rel_path.replace("\\", "/").lstrip("./")
-    if normalized_owner.endswith("/"):
+    if not normalized_owner:
+        path_match = True
+    elif normalized_owner.endswith("/"):
         path_match = normalized_query.startswith(normalized_owner)
     else:
         path_match = normalized_query == normalized_owner

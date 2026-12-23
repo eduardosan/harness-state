@@ -333,3 +333,52 @@ def test_run_change_wave_pulls_latest_langfuse_prompt_first(tmp_path: Path) -> N
     assert "v7 from Langfuse" in snapshot.read_text(encoding="utf-8")
 
 
+@pytest.mark.spec("REQ-LC-02")
+def test_resolve_hub_ecosystem_prefers_manifest_over_checkout_dirname(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Em CI (checkout em spec-hub/), manifest.yaml::ecosystem deve ter precedência sobre o nome da pasta."""
+    from harness_state.client import resolve_hub_ecosystem
+
+    ci_hub = tmp_path / "spec-hub"
+    ci_hub.mkdir()
+    (ci_hub / "manifest.yaml").write_text(
+        'version: "1.0"\nproject: "paralax-ia"\necosystem: "paralax"\nrepositories: []\n',
+        encoding="utf-8",
+    )
+    assert resolve_hub_ecosystem(ci_hub) == "paralax"
+
+    named_hub = tmp_path / "harness-spec-hub"
+    named_hub.mkdir()
+    (named_hub / "manifest.yaml").write_text(
+        'version: "1.0"\nproject: "harness"\nrepositories: []\n',
+        encoding="utf-8",
+    )
+    assert resolve_hub_ecosystem(named_hub) == "harness"
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_load_change_proposal_normalizes_dict_prompts(tmp_path: Path) -> None:
+    """Business Rule: load_change_proposal deve extrair o campo name quando prompts contém dicts."""
+    from harness_state.spec.lifecycle import load_change_proposal
+
+    chg_file = tmp_path / "CHG-010-prompts.md"
+    chg_file.write_text(
+        "---\n"
+        "type: change\n"
+        "change_id: CHG-010\n"
+        "change_type: feature\n"
+        "status: APPROVED\n"
+        "primary_capability: billing\n"
+        "prompts:\n"
+        "  - name: vehicles/pipeline_classifier\n"
+        "    file: vehicles/pipeline_rules.py\n"
+        "  - billing/plain_prompt\n"
+        "---\n\n# Prompts dict\n",
+        encoding="utf-8",
+    )
+    proposal = load_change_proposal(chg_file)
+    assert proposal.prompts == ["vehicles/pipeline_classifier", "billing/plain_prompt"]
+
+
+

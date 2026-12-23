@@ -466,8 +466,8 @@ def resolve_spec_ecosystem(
 ) -> str:
     """Resolve o namespace do ecossistema da spec (SPEC-007/008).
 
-    O frontmatter `ecosystem` tem precedência; na ausência, deriva do
-    diretório do spec-hub (ex: `harness-spec-hub` → `harness`).
+    Ordem: frontmatter `ecosystem` → `manifest.yaml::ecosystem` → diretório do
+    spec-hub (ex: `harness-spec-hub` → `harness`).
 
     Args:
         frontmatter: Metadados YAML da spec.
@@ -476,9 +476,18 @@ def resolve_spec_ecosystem(
     Returns:
         Nome curto do ecossistema (string vazia quando indeterminável).
     """
-    declared = str(frontmatter.get("ecosystem") or "")
+    declared = str(frontmatter.get("ecosystem") or "").strip()
     if declared:
         return declared
+    if manifest_path is not None and manifest_path.is_file():
+        try:
+            manifest_data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            manifest_data = None
+        if isinstance(manifest_data, dict):
+            manifest_eco = str(manifest_data.get("ecosystem") or "").strip()
+            if manifest_eco:
+                return manifest_eco
     if manifest_path is not None and manifest_path.parent.name.endswith("-spec-hub"):
         return derive_ecosystem_from_repo(manifest_path.parent.name)
     return ""

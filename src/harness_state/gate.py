@@ -60,9 +60,9 @@ LOGGER = logging.getLogger(__name__)
 
 from harness_state.capabilities import DomainInspector
 from harness_state.client import (
-    derive_hub_ecosystem,
     parse_spec_reference,
     redis_spec_key,
+    resolve_hub_ecosystem,
 )
 from harness_state.contracts import ContractValidationResult
 from harness_state.spec.fanout import (
@@ -460,7 +460,7 @@ class TransactionalGateClosure:
         """
         if self.spec_hub_dir is None:
             return ""
-        return derive_hub_ecosystem(self.spec_hub_dir)
+        return resolve_hub_ecosystem(self.spec_hub_dir)
 
     def _build_spoke_close_comment(
         self,
