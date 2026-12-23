@@ -166,3 +166,30 @@ def test_is_tracked_by_git_handles_missing_or_corrupt_index_safely(
         git_dir.mkdir()
         (git_dir / "index").write_bytes(b"INVALID_HEADER")
         assert is_tracked_by_git(dummy_file, tmp_path) is False
+
+
+def test_run_config_sensor_skips_untracked_git_info_exclude(tmp_path: Path) -> None:
+    """Business Rule: Arquivos não rastreados em .git/info/exclude são ignorados pelo config_sensor."""
+    git_info_dir = tmp_path / ".git" / "info"
+    git_info_dir.mkdir(parents=True)
+    (git_info_dir / "exclude").write_text(".obsidian/\n", encoding="utf-8")
+
+    plugin_dir = tmp_path / ".obsidian" / "plugins" / "sample"
+    plugin_dir.mkdir(parents=True)
+    secret_val = "sk-lf-" + "0123456789abcdef0123456789abcdef"
+    (plugin_dir / "data.json").write_text(
+        f'{{"token": "{secret_val}"}}\n', encoding="utf-8"
+    )
+
+    with patch(
+        "subprocess.run",
+        side_effect=RuntimeError("subprocess.run must not be called"),
+    ):
+        assert run_config_sensor(tmp_path) == []
+
+    exposed_file = tmp_path / "app.py"
+    exposed_file.write_text(f'TOKEN = "{secret_val}"\n', encoding="utf-8")
+    violations = run_config_sensor(tmp_path)
+    assert len(violations) == 1
+    assert violations[0].code == "CFG004"
+    assert violations[0].file_path == Path("app.py")
