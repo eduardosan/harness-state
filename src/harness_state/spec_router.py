@@ -225,6 +225,142 @@ def filter_diff_by_suffix(diff_text: str, file_suffix: str = ".py") -> str:
     return "\n\n".join(blocks)
 
 
+GO_SPEC_PATTERNS: dict[str, tuple[str, list[re.Pattern[str]]]] = {
+    "GO-01": (
+        "A",
+        [
+            re.compile(r"\bfmt\.Errorf\("),
+            re.compile(r"\berrors\.(Is|As|New)\b"),
+            re.compile(r"\bif\s+err\s*!=\s*nil\b"),
+            re.compile(r"\b_\s*=\s*\w+\("),
+        ],
+    ),
+    "GO-02": (
+        "B",
+        [
+            re.compile(r"\bcontext\.Context\b"),
+            re.compile(r"\bgo\s+func\b"),
+            re.compile(r"\berrgroup\b"),
+            re.compile(r"\bctx\.Done\(\)"),
+            re.compile(r"\bsync\.(WaitGroup|Mutex|RWMutex)\b"),
+        ],
+    ),
+    "GO-03": (
+        "C",
+        [
+            re.compile(r"\btype\s+\w+\s+interface\b"),
+            re.compile(r"\bt\.Run\("),
+            re.compile(r"\bt\.Helper\("),
+            re.compile(r"\bfunc\s+Test\w+\("),
+        ],
+    ),
+}
+
+TS_SPEC_PATTERNS: dict[str, tuple[str, list[re.Pattern[str]]]] = {
+    "TS-01": (
+        "A",
+        [
+            re.compile(r":\s*any\b"),
+            re.compile(r":\s*unknown\b"),
+            re.compile(r"\bsatisfies\b"),
+            re.compile(r"\breadonly\b"),
+            re.compile(r"\binterface\s+\w+"),
+        ],
+    ),
+    "TS-02": (
+        "B",
+        [
+            re.compile(r"\bPromise<"),
+            re.compile(r"\bcatch\s*\("),
+            re.compile(r"\bAbortController\b"),
+            re.compile(r"\basync\s+function\b"),
+            re.compile(r"\binstanceof\s+Error\b"),
+        ],
+    ),
+    "TS-03": (
+        "C",
+        [
+            re.compile(r"\b(useEffect|useMemo|useCallback|useState)\s*\("),
+        ],
+    ),
+}
+
+LANGUAGE_ALIASES: dict[str, str] = {
+    "py": "python",
+    "golang": "go",
+    "ts": "typescript",
+    "tsx": "typescript",
+}
+
+LANGUAGE_ROUTING_CONFIG: dict[
+    str, tuple[dict[str, tuple[str, list[re.Pattern[str]]]], tuple[str, ...]]
+] = {
+    "python": (SPEC_PATTERNS, (".py",)),
+    "go": (GO_SPEC_PATTERNS, (".go",)),
+    "typescript": (TS_SPEC_PATTERNS, (".ts", ".tsx")),
+}
+
+
+def normalize_language_name(language: str) -> str:
+    """Normaliza nome ou alias de linguagem (`py`/`golang`/`ts`) para o nome canônico."""
+    cleaned = language.strip().lower()
+    return LANGUAGE_ALIASES.get(cleaned, cleaned)
+
+
+def extract_added_lines_for_suffixes(
+    diff_text: str,
+    file_suffixes: tuple[str, ...],
+) -> str:
+    """Extrai linhas adicionadas de um unified diff filtrando por múltiplos sufixos."""
+    lines: list[str] = []
+    current_file = ""
+    for line in diff_text.splitlines():
+        if line.startswith("+++ b/"):
+            current_file = line[6:].strip()
+            continue
+        if line.startswith("+++ "):
+            current_file = line[4:].strip()
+            continue
+        if file_suffixes and current_file and not any(
+            current_file.endswith(suffix) for suffix in file_suffixes
+        ):
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            lines.append(line[1:])
+    return "\n".join(lines)
+
+
+def route_code_for_language(source: str, language: str = "python") -> RoutingResult:
+    """Roteia código-fonte para grupos e specs de qualquer Language Pack suportado."""
+    canonical = normalize_language_name(language)
+    patterns_map, _suffixes = LANGUAGE_ROUTING_CONFIG.get(
+        canonical, (SPEC_PATTERNS, (".py",))
+    )
+    matched_groups: set[str] = set()
+    matched_specs: set[str] = set()
+    for spec_id, (group_id, patterns) in patterns_map.items():
+        for pattern in patterns:
+            if pattern.search(source):
+                matched_specs.add(spec_id)
+                matched_groups.add(group_id)
+                break
+    return RoutingResult(groups=matched_groups, specs=matched_specs)
+
+
+def route_diff_for_language(diff_text: str, language: str = "python") -> RoutingResult:
+    """Roteia um diff unificado para as specs do Language Pack alvo."""
+    canonical = normalize_language_name(language)
+    _patterns_map, suffixes = LANGUAGE_ROUTING_CONFIG.get(
+        canonical, (SPEC_PATTERNS, (".py",))
+    )
+    added_content = extract_added_lines_for_suffixes(diff_text, suffixes)
+    if not added_content.strip():
+        if "+++ " not in diff_text:
+            return route_code_for_language(diff_text, language=canonical)
+        return RoutingResult()
+    return route_code_for_language(added_content, language=canonical)
+
+
 def route_code(source: str) -> RoutingResult:
     """Roteia codigo-fonte para grupos e especificacoes correspondentes.
 

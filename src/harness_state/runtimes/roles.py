@@ -8,7 +8,11 @@ from typing import Any
 import yaml
 
 from harness_state.models import ChangeProposal, EscapeStage
-from harness_state.spec_router import route_code, route_diff
+from harness_state.spec_router import (
+    normalize_language_name,
+    route_code_for_language,
+    route_diff_for_language,
+)
 
 CATALOG_ROOT = Path(__file__).resolve().parent.parent / "catalog"
 DEFAULT_RCA_FALLBACK = (
@@ -98,10 +102,12 @@ class LanguagePack:
         """Carrega apenas as deep specs ativadas pelo roteador estático (Camada 2)."""
         activated: set[str] = set()
         if diff.strip():
-            activated.update(route_diff(diff).specs)
+            activated.update(route_diff_for_language(diff, self.language).specs)
         for snippet in code_snippets or []:
             if snippet.strip():
-                activated.update(route_code(snippet).specs)
+                activated.update(
+                    route_code_for_language(snippet, self.language).specs
+                )
         if not activated or not self.deep_specs_dir.is_dir():
             return {}
 
@@ -136,11 +142,23 @@ class IdiomReviewDecision:
     findings: list[IdiomFinding] = field(default_factory=list)
 
 
+def list_available_language_packs() -> list[str]:
+    """Lista em ordem alfabética os Language Packs disponíveis no catálogo."""
+    languages_dir = CATALOG_ROOT / "languages"
+    if not languages_dir.is_dir():
+        return []
+    return sorted(
+        manifest.parent.name
+        for manifest in languages_dir.glob("*/pack.yaml")
+        if manifest.is_file()
+    )
+
+
 def load_language_pack(language: str) -> LanguagePack:
     """Carrega o manifesto de Language Pack declarado no catálogo do `harness-state`.
 
     Args:
-        language: Nome da linguagem (ex: `python`).
+        language: Nome ou alias da linguagem (ex: `python`, `go`, `typescript`, `ts`).
 
     Returns:
         Instância imutável de `LanguagePack`.
@@ -148,7 +166,7 @@ def load_language_pack(language: str) -> LanguagePack:
     Raises:
         FileNotFoundError: Quando o Language Pack solicitado não existe.
     """
-    normalized = language.strip().lower()
+    normalized = normalize_language_name(language)
     manifest_path = CATALOG_ROOT / "languages" / normalized / "pack.yaml"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Language Pack não encontrado: {normalized}")
@@ -193,7 +211,7 @@ def evaluate_idiom_review_trigger(
             permission=RolePermission.READ_ONLY,
         )
 
-    routing = route_diff(diff)
+    routing = route_diff_for_language(diff, pack.language)
     relevant_groups = sorted(
         group for group in routing.groups if group in pack.idiom_reviewer_groups
     )
