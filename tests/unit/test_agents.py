@@ -892,6 +892,18 @@ def test_agent_runner_build_prompt_includes_closes_instruction(tmp_path: Path) -
     assert "Closes #123" in prompt
 
 
+def test_agent_detector_prioritizes_gemini_bin_for_agy_cli() -> None:
+    """Business Rule: ~/.gemini/bin deve anteceder ~/.gemini/antigravity/bin na busca do agy."""
+    detector = AgentDetector()
+    gemini_bin = str(Path.home() / ".gemini" / "bin")
+    antigravity_bin = str(Path.home() / ".gemini" / "antigravity" / "bin")
+    assert gemini_bin in detector.additional_paths
+    assert antigravity_bin in detector.additional_paths
+    assert detector.additional_paths.index(gemini_bin) < detector.additional_paths.index(
+        antigravity_bin
+    )
+
+
 
 
 

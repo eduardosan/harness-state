@@ -182,6 +182,7 @@ class AgentDetector:
             opencode_config_path: Caminho opcional do opencode.json para testes.
         """
         self.additional_paths = additional_paths or [
+            os.path.expanduser("~/.gemini/bin"),
             os.path.expanduser("~/.gemini/antigravity-ide/bin"),
             os.path.expanduser("~/.gemini/antigravity/bin"),
             os.path.expanduser("~/.config/Antigravity/bin"),
