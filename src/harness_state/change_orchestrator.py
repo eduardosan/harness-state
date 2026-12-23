@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_state.capabilities import load_all_capability_nodes
+from harness_state.client import derive_hub_ecosystem
 from harness_state.contracts import verify_contracts_against_ast
 from harness_state.mcp_server import create_mcp_server
 from harness_state.models import (
@@ -131,12 +132,20 @@ def write_wave_lockfile(
 def sync_change_state_to_store(
     state_store: Any | None,
     proposal: ChangeProposal,
+    spec_hub_dir: Path,
     spec_hub_sha: str = "",
 ) -> bool:
-    """Persiste `change:<id>` no `StateStoreProtocol` (Redis/Memory) quando configurado."""
+    """Persiste `change:<ecosystem>:<id>` no `StateStoreProtocol` isolado por spec-hub."""
     if state_store is None or not hasattr(state_store, "save_change"):
         return False
-    asyncio.run(state_store.save_change(proposal, spec_hub_sha=spec_hub_sha))
+    ecosystem = derive_hub_ecosystem(spec_hub_dir)
+    asyncio.run(
+        state_store.save_change(
+            proposal,
+            ecosystem=ecosystem,
+            spec_hub_sha=spec_hub_sha,
+        )
+    )
     return True
 
 
@@ -232,7 +241,7 @@ def approve_change_proposal(
                 lockfiles_written.append(str(written))
 
     redis_synced = sync_change_state_to_store(
-        state_store, proposal, spec_hub_sha=resolved_sha
+        state_store, proposal, spec_hub_dir=spec_hub_dir, spec_hub_sha=resolved_sha
     )
     return {
         "change_id": proposal.change_id,
@@ -349,7 +358,10 @@ def run_change_wave(
         }
 
     sync_change_state_to_store(
-        state_store, proposal, spec_hub_sha=get_spec_hub_head_sha(spec_hub_dir)
+        state_store,
+        proposal,
+        spec_hub_dir=spec_hub_dir,
+        spec_hub_sha=get_spec_hub_head_sha(spec_hub_dir),
     )
 
     spoke_dir = resolve_spoke_dir_for_wave(wave, workspace_root)
@@ -469,11 +481,13 @@ def finish_change_wave(
 
     outcome = record_wave_completion(change_path, wave.wave, spec_hub_dir)
     if state_store is not None and hasattr(state_store, "update_change_wave"):
+        ecosystem = derive_hub_ecosystem(spec_hub_dir)
         asyncio.run(
             state_store.update_change_wave(
                 proposal.change_id,
                 wave.wave,
                 outcome.wave_status,
+                ecosystem=ecosystem,
             )
         )
     return {

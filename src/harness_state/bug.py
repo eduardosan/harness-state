@@ -2474,6 +2474,7 @@ def record_bug_state_in_redis(
     pr_number: int | None = None,
     pr_url: str | None = None,
     max_retries: int = 3,
+    ecosystem: str = "",
 ) -> bool:
     """Registra ou atualiza o estado transacional do defeito no Redis central.
 
@@ -2484,14 +2485,17 @@ def record_bug_state_in_redis(
         pr_number: Número opcional do Pull Request associado à correção.
         pr_url: URL opcional do Pull Request no GitHub.
         max_retries: Quantidade máxima de tentativas em caso de erro de conexão.
+        ecosystem: Namespace opcional do spec-hub (`bug:<ecosystem>:<spoke>:<issue>`).
 
     Returns:
         True se o registro foi salvo com sucesso no Redis, False caso contrário.
     """
+    from harness_state.client import redis_bug_key
+
     host, port = resolve_redis_endpoint()
 
     issue_ref = str(plan.issue_id) if plan.issue_id else "unassigned"
-    key = f"bug:{plan.affected_spoke}:{issue_ref}"
+    key = redis_bug_key(ecosystem, plan.affected_spoke, issue_ref)
     now_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     payload = {

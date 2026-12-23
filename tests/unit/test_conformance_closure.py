@@ -264,3 +264,29 @@ def test_native_harness_bug_cli_plan_and_finish(tmp_path: Path) -> None:
     assert (hub / "changes" / "archive").is_dir()
     archived = list((hub / "changes" / "archive").glob("BUG-001-*.md"))
     assert len(archived) == 1
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_redis_keys_are_isolated_per_spec_hub_ecosystem(tmp_path: Path) -> None:
+    """Business Rule: Chaves Redis de changes e bugs devem ser isoladas por namespace de spec-hub sem colisão."""
+    from harness_state.client import (
+        derive_hub_ecosystem,
+        redis_bug_key,
+        redis_change_key,
+        redis_spec_key,
+    )
+
+    hub_a = tmp_path / "harness-spec-hub"
+    hub_b = tmp_path / "paralax-spec-hub"
+    hub_a.mkdir()
+    hub_b.mkdir()
+
+    eco_a = derive_hub_ecosystem(hub_a)
+    eco_b = derive_hub_ecosystem(hub_b)
+    assert eco_a == "harness"
+    assert eco_b == "paralax"
+    assert redis_spec_key(eco_a, "SPEC-001") != redis_spec_key(eco_b, "SPEC-001")
+    assert redis_change_key(eco_a, "CHG-001") != redis_change_key(eco_b, "CHG-001")
+    assert redis_bug_key(eco_a, "api", 10) == "bug:harness:api:10"
+    assert redis_bug_key(eco_b, "api", 10) == "bug:paralax:api:10"
+

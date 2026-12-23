@@ -56,6 +56,13 @@ def redis_change_key(ecosystem: str, change_id: str) -> str:
     return f"change:{change_id}"
 
 
+def redis_bug_key(ecosystem: str, spoke: str, issue_ref: str | int) -> str:
+    """Constrói a chave Redis `bug:<ecosystem>:<spoke>:<issue>` isolada por spec-hub."""
+    if ecosystem:
+        return f"bug:{ecosystem}:{spoke}:{issue_ref}"
+    return f"bug:{spoke}:{issue_ref}"
+
+
 def build_change_redis_payload(
     change: ChangeProposal,
     spec_hub_sha: str = "",
