@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_state.capabilities import load_all_capability_nodes
-from harness_state.client import derive_hub_ecosystem
+from harness_state.client import resolve_hub_ecosystem
 from harness_state.contracts import verify_contracts_against_ast
 from harness_state.mcp_server import create_mcp_server
 from harness_state.models import (
@@ -138,7 +138,7 @@ def sync_change_state_to_store(
     """Persiste `change:<ecosystem>:<id>` no `StateStoreProtocol` isolado por spec-hub."""
     if state_store is None or not hasattr(state_store, "save_change"):
         return False
-    ecosystem = derive_hub_ecosystem(spec_hub_dir)
+    ecosystem = resolve_hub_ecosystem(spec_hub_dir)
     asyncio.run(
         state_store.save_change(
             proposal,
@@ -537,7 +537,7 @@ def finish_change_wave(
 
     outcome = record_wave_completion(change_path, wave.wave, spec_hub_dir)
     if state_store is not None and hasattr(state_store, "update_change_wave"):
-        ecosystem = derive_hub_ecosystem(spec_hub_dir)
+        ecosystem = resolve_hub_ecosystem(spec_hub_dir)
         asyncio.run(
             state_store.update_change_wave(
                 proposal.change_id,

@@ -8,6 +8,7 @@ from harness_state.client import (
     derive_hub_ecosystem,
     parse_spec_reference,
     redis_spec_key,
+    resolve_hub_ecosystem,
 )
 from harness_state.models import SpecRun, SubTask, TaskState
 
@@ -22,4 +23,5 @@ __all__ = [
     "derive_hub_ecosystem",
     "parse_spec_reference",
     "redis_spec_key",
+    "resolve_hub_ecosystem",
 ]

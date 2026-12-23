@@ -20,6 +20,7 @@ from harness_state.models import (
     DriftReport,
     TraceabilityReport,
 )
+from harness_state.pyproject_packages import resolve_python_package_roots
 
 IGNORED_SCAN_DIRS = frozenset({".git", ".venv", "__pycache__", "node_modules", ".pytest_cache"})
 
@@ -233,13 +234,15 @@ def collect_active_change_capabilities(
     return allowed
 
 
-def collect_public_symbols_in_src(repo_dir: Path) -> list[tuple[str, str]]:
-    """Lista `(rel_path, symbol_name)` de símbolos públicos de topo em `src/`."""
-    src_dir = repo_dir / "src"
-    if not src_dir.is_dir():
+def collect_public_symbols_in_dir(
+    root_dir: Path,
+    repo_dir: Path,
+) -> list[tuple[str, str]]:
+    """Extrai `(rel_path, symbol_name)` públicos de todos os módulos sob `root_dir`."""
+    if not root_dir.is_dir():
         return []
-    symbols: list[tuple[str, str]] = []
-    for py_file in sorted(src_dir.rglob("*.py")):
+    found: list[tuple[str, str]] = []
+    for py_file in sorted(root_dir.rglob("*.py")):
         if py_file.name == "__init__.py" or should_skip_path(py_file, repo_dir):
             continue
         try:
@@ -251,7 +254,19 @@ def collect_public_symbols_in_src(repo_dir: Path) -> list[tuple[str, str]]:
             if isinstance(
                 node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
             ) and not node.name.startswith("_"):
-                symbols.append((rel_posix, node.name))
+                found.append((rel_posix, node.name))
+    return found
+
+
+def collect_public_symbols_in_src(repo_dir: Path) -> list[tuple[str, str]]:
+    """Lista `(rel_path, symbol_name)` de símbolos públicos nas raízes Python do repo."""
+    symbols: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for root in resolve_python_package_roots(repo_dir):
+        for entry in collect_public_symbols_in_dir(repo_dir / root, repo_dir):
+            if entry not in seen:
+                seen.add(entry)
+                symbols.append(entry)
     return symbols
 
 
@@ -328,11 +343,15 @@ def normalize_relative_posix(path_value: str) -> str:
     return path_value.replace("\\", "/").lstrip("./").strip()
 
 
-def is_scannable_src_python(rel_posix: str) -> bool:
-    """Indica se um caminho relativo é um módulo Python em `src/` (exceto `__init__.py`)."""
-    if not rel_posix.startswith("src/") or not rel_posix.endswith(".py"):
+def is_scannable_src_python(
+    rel_posix: str,
+    roots: tuple[str, ...] = ("src",),
+) -> bool:
+    """Indica se um caminho relativo é um módulo Python dentro das raízes de código."""
+    if not rel_posix.endswith(".py") or Path(rel_posix).name == "__init__.py":
         return False
-    return Path(rel_posix).name != "__init__.py"
+    normalized_roots = tuple(r.replace("\\", "/").strip("/") for r in roots if r.strip("/"))
+    return any(rel_posix.startswith(f"{root}/") for root in normalized_roots)
 
 
 def get_git_changed_python_files(
@@ -340,7 +359,7 @@ def get_git_changed_python_files(
     base_ref: str | None = None,
     staged_only: bool = False,
 ) -> list[str]:
-    """Lista arquivos Python alterados em `src/` via `git diff --name-only`.
+    """Lista arquivos Python alterados nas raízes do pacote via `git diff --name-only`.
 
     Args:
         repo_dir: Diretório raiz do repositório Git alvo.
@@ -348,7 +367,7 @@ def get_git_changed_python_files(
         staged_only: Quando True, inspeciona apenas arquivos staged (`--cached`).
 
     Returns:
-        Lista ordenada e deduplicada de caminhos relativos POSIX em `src/`.
+        Lista ordenada e deduplicada de caminhos relativos POSIX escaneáveis.
     """
     if staged_only:
         cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"]
@@ -371,10 +390,11 @@ def get_git_changed_python_files(
     if proc.returncode != 0:
         return []
 
+    roots = tuple(resolve_python_package_roots(repo_dir)) or ("src",)
     selected: list[str] = []
     for raw_line in proc.stdout.splitlines():
         normalized = normalize_relative_posix(raw_line)
-        if is_scannable_src_python(normalized) and normalized not in selected:
+        if is_scannable_src_python(normalized, roots=roots) and normalized not in selected:
             selected.append(normalized)
     return sorted(selected)
 
@@ -384,10 +404,11 @@ def collect_public_symbols_in_files(
     rel_files: list[str],
 ) -> list[tuple[str, str]]:
     """Lista `(rel_path, symbol_name)` públicos apenas para os arquivos informados."""
+    roots = tuple(resolve_python_package_roots(repo_dir)) or ("src",)
     symbols: list[tuple[str, str]] = []
     for raw_rel in rel_files:
         rel_posix = normalize_relative_posix(raw_rel)
-        if not is_scannable_src_python(rel_posix):
+        if not is_scannable_src_python(rel_posix, roots=roots):
             continue
         py_file = repo_dir / rel_posix
         if not py_file.is_file() or should_skip_path(py_file, repo_dir):

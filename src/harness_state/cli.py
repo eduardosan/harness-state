@@ -1283,6 +1283,85 @@ def hub_update_cmd(
     )
 
 
+@hub_group.command(name="migrate")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do spec-hub legado a converter",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=Path(".."),
+    show_default=True,
+    help="Diretório pai onde os spokes estão clonados",
+)
+@click.option(
+    "--req-prefix",
+    "req_prefixes",
+    multiple=True,
+    help="Mapeamento cap_id=PREFIX (pode repetir)",
+)
+@click.option(
+    "--remove-legacy/--keep-legacy",
+    default=True,
+    show_default=True,
+    help="Remove capabilities/*/capability.yaml após conversão",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Apenas simula a migração e exibe o relatório",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite o relatório em JSON",
+)
+def hub_migrate_cmd(
+    spec_hub_dir: Path,
+    workspace_root: Path,
+    req_prefixes: tuple[str, ...],
+    remove_legacy: bool,
+    dry_run: bool,
+    json_output: bool,
+) -> None:
+    """Converte um spec-hub legado (`capability.yaml` + `specs/SPEC-*.md`) para SDD v2."""
+    from .spec.legacy_migration import migrate_legacy_spec_hub
+
+    prefix_map: dict[str, str] = {}
+    for entry in req_prefixes:
+        if "=" not in entry:
+            raise click.ClickException(
+                f"Formato inválido para --req-prefix: '{entry}' (esperado cap=PREFIX)."
+            )
+        cap_id, prefix = entry.split("=", 1)
+        prefix_map[cap_id.strip()] = prefix.strip().upper()
+
+    report = migrate_legacy_spec_hub(
+        spec_hub_dir=spec_hub_dir.resolve(),
+        workspace_root=workspace_root.resolve(),
+        req_prefixes=prefix_map,
+        remove_legacy=remove_legacy,
+        dry_run=dry_run,
+    )
+    if json_output:
+        click.echo(json.dumps(report, indent=2, ensure_ascii=False))
+        return
+    console.print(
+        f"[bold green]✓[/bold green] Migração {'simulada' if dry_run else 'concluída'}: "
+        f"{len(report['specs_mapped'])} specs mapeadas em {len(report['capabilities'])} capabilities."
+    )
+    if report["specs_without_capability"]:
+        console.print(f"  Sem capability: {report['specs_without_capability']}")
+    for warning in report["warnings"]:
+        console.print(f"  [yellow]Aviso:[/yellow] {warning}")
+
+
 main.add_command(hub_group)
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_state.models import AffectedCapability, ChangeProposal, SubTask
+from harness_state.pyproject_packages import resolve_python_package_roots
 from harness_state.runtimes.coder_prompts import (
     CODER_SYSTEM_INSTRUCTION,
     RCA_SUBAGENT_INSTRUCTION,
@@ -160,6 +161,13 @@ class WorkspaceToolAdapter:
         self.resolved_root = spoke_dir.resolve()
         self.permission = permission
         self.mcp_server = mcp_server
+        if permission == RolePermission.WRITE_CODE:
+            roots = resolve_python_package_roots(self.resolved_root)
+            self.write_prefixes: tuple[str, ...] = (
+                tuple(f"{root.strip('/')}/" for root in roots) if roots else ("src/",)
+            )
+        else:
+            self.write_prefixes = ALLOWED_WRITE_PREFIXES.get(permission, ())
 
     def read_workspace_file(self, rel_path: str) -> str:
         """Lê arquivo relativo ao workspace do spoke."""
@@ -181,7 +189,7 @@ class WorkspaceToolAdapter:
 
     def write_workspace_file(self, rel_path: str, content: str) -> str:
         """Grava arquivo dentro do escopo permitido para o papel ativo."""
-        prefixes = ALLOWED_WRITE_PREFIXES.get(self.permission, ())
+        prefixes = self.write_prefixes
         norm = rel_path.replace("\\", "/").lstrip("./")
         if not any(norm.startswith(pfx) for pfx in prefixes):
             return f"ERRO: permissão {self.permission.value} permite escrita apenas em {prefixes}."

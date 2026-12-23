@@ -1245,6 +1245,19 @@ def parse_optional_enum_field(value: Any, enum_cls: type[BugClassification] | ty
         return None
 
 
+def normalize_proposal_prompt_names(raw_prompts: Any) -> list[str]:
+    """Normaliza lista de prompts (strings ou dicts com `name`) para nomes únicos não vazios."""
+    if not isinstance(raw_prompts, list):
+        return []
+    names: list[str] = []
+    for item in raw_prompts:
+        raw_name = item.get("name") if isinstance(item, dict) else item
+        name = str(raw_name or "").strip()
+        if name:
+            names.append(name)
+    return names
+
+
 def load_change_proposal(path: Path) -> ChangeProposal:
     """Carrega um Change Proposal (`changes/active|archive/*.md`).
 
@@ -1260,12 +1273,7 @@ def load_change_proposal(path: Path) -> ChangeProposal:
     if not path.is_file():
         raise FileNotFoundError(f"Change Proposal não encontrado: {path}")
     frontmatter, _ = extract_yaml_frontmatter(path.read_text(encoding="utf-8"))
-    raw_prompts = frontmatter.get("prompts", [])
-    prompts = (
-        [str(p) for p in raw_prompts if str(p).strip()]
-        if isinstance(raw_prompts, list)
-        else []
-    )
+    prompts = normalize_proposal_prompt_names(frontmatter.get("prompts", []))
     return ChangeProposal(
         change_id=str(frontmatter.get("change_id") or path.stem),
         change_type=str(frontmatter.get("change_type") or "feature"),
