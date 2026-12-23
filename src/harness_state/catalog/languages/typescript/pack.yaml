@@ -1,0 +1,14 @@
+language: typescript
+core_rules:
+  - skills/typescript/ts-react/SKILL.md
+deep_specs_dir: skills/typescript/ts-react/references
+router_module: harness_state.spec_router
+ast_sensors:
+  - tsc-noEmit
+  - eslint
+  - vitest-jest
+idiom_reviewer_groups:
+  - A
+  - B
+  - C
+max_idiom_review_rounds: 2

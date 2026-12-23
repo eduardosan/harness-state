@@ -1,0 +1,15 @@
+language: go
+core_rules:
+  - skills/go/go-idioms/SKILL.md
+deep_specs_dir: skills/go/go-idioms/references
+router_module: harness_state.spec_router
+ast_sensors:
+  - gofmt
+  - go-vet
+  - golangci-lint
+  - go-test-race
+idiom_reviewer_groups:
+  - A
+  - B
+  - C
+max_idiom_review_rounds: 2
