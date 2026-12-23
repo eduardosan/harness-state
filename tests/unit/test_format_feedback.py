@@ -177,3 +177,58 @@ def test_just_command_ignores_extra_file_arguments(repo_root: Path) -> None:
         check=False,
     )
     assert "extra_file.py" not in result.stdout
+
+
+def test_format_feedback_uses_exclusively_env_vars(
+    repo_root: Path,
+    tmp_path: Path,
+) -> None:
+    """Business Rule: format_feedback.sh opera estritamente via variáveis de ambiente.
+
+    Garante conformidade 12-Factor / SPEC-004: não lê `.harness/config.yaml`,
+    `.harness/config.json`, `extract_yaml_value`, `HARNESS_CONFIG_FILE` nem
+    `HARNESS_SECRETS_FILE`.
+    """
+    sensor_path = repo_root / SENSOR
+    content = sensor_path.read_text(encoding="utf-8")
+    executable_lines = [
+        line.strip()
+        for line in content.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    joined = "\n".join(executable_lines)
+
+    for forbidden in (
+        ".harness/config.yaml",
+        ".harness/config.json",
+        "extract_yaml_value",
+        "HARNESS_CONFIG_FILE",
+        "HARNESS_SECRETS_FILE",
+    ):
+        assert forbidden not in joined, f"Referência proibida encontrada: {forbidden}"
+
+    cfg_dir = tmp_path / ".harness"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "config.yaml").write_text(
+        "external_url: http://invalid.local:9200\n"
+        "internal_url: http://invalid.local:9200\n",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [str(sensor_path), "pytest", "--", "true"],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "ES_URL": "",
+            "ES_INTERNAL_URL": "",
+            "ES_EXTERNAL_URL": "",
+            "ES_TOKEN": "",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert result.stderr == ""

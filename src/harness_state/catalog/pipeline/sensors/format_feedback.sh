@@ -2,10 +2,9 @@
 # format_feedback.sh - transforma falhas de sensores em feedback prescritivo
 # e despacha telemetria de execucao/erros para o Elasticsearch central.
 #
-# Lê automaticamente as configuracoes de:
-# 1. Variaveis de ambiente injetadas pelo `harness spec run`
-# 2. <modulo>/.harness/config.yaml ou ~/.config/harness/config.yaml
-# 3. Arquivo de segredos configurado em secrets.env_file (~/.harness-secrets.env)
+# Lê automaticamente as configuracoes exclusivamente a partir de variaveis
+# de ambiente (12-Factor): ES_URL, ES_INTERNAL_URL, ES_EXTERNAL_URL,
+# ES_INDEX e ES_TOKEN.
 #
 # Uso: format_feedback.sh <ferramenta> -- <comando> [args...]
 
@@ -31,53 +30,12 @@ if [[ "${1:-}" == "just" && $# -gt 2 ]]; then
   cmd=("$1" "$2")
 fi
 
-# Descobre o arquivo de configuracao local (prioridade: env -> projeto -> usuario)
-CONFIG_FILE="${HARNESS_CONFIG_FILE:-}"
-if [[ -z "$CONFIG_FILE" ]]; then
-  if [[ -f ".harness/config.yaml" ]]; then
-    CONFIG_FILE=".harness/config.yaml"
-  elif [[ -f "$HOME/.config/harness/config.yaml" ]]; then
-    CONFIG_FILE="$HOME/.config/harness/config.yaml"
-  fi
-fi
-
-extract_yaml_value() {
-  local key="$1"
-  local file="$2"
-  if [[ -f "$file" ]]; then
-    grep -E "^\s*${key}\s*:" "$file" | head -n 1 | cut -d':' -f2- | sed -E 's/^[[:space:]]*["'\'']?//; s/["'\'']?[[:space:]]*$//'
-  fi
-}
-
-# Resolve arquivo de segredos a partir da config ou padrao
-SECRETS_FILE="${HARNESS_SECRETS_FILE:-}"
-if [[ -z "$SECRETS_FILE" && -n "$CONFIG_FILE" ]]; then
-  SECRETS_FILE=$(extract_yaml_value "env_file" "$CONFIG_FILE")
-fi
-SECRETS_FILE="${SECRETS_FILE:-$HOME/.harness-secrets.env}"
-SECRETS_FILE="${SECRETS_FILE/#\~/$HOME}"
-
-# Carrega segredos do harness se disponivel
-if [[ -z "${ES_TOKEN:-}" && -f "$SECRETS_FILE" ]]; then
-  parsed_token=$(grep -E '^\s*(export\s+)?ES_TOKEN=' "$SECRETS_FILE" | head -n 1 | cut -d'=' -f2- | tr -d '"'\'' ')
-  if [[ -n "$parsed_token" ]]; then
-    export ES_TOKEN="$parsed_token"
-  fi
-fi
-
-# Resolve endpoints internos, externos e indice a partir do config.yaml
-CFG_INTERNAL_ES=""
-CFG_EXTERNAL_ES=""
-CFG_ES_INDEX=""
-if [[ -n "$CONFIG_FILE" ]]; then
-  CFG_INTERNAL_ES=$(extract_yaml_value "internal_url" "$CONFIG_FILE")
-  CFG_EXTERNAL_ES=$(extract_yaml_value "external_url" "$CONFIG_FILE")
-  CFG_ES_INDEX=$(extract_yaml_value "index" "$CONFIG_FILE")
-fi
-
-ES_INTERNAL_URL="${ES_INTERNAL_URL:-${CFG_INTERNAL_ES:-}}"
-ES_EXTERNAL_URL="${ES_EXTERNAL_URL:-${CFG_EXTERNAL_ES:-}}"
-ES_INDEX="${ES_INDEX:-${CFG_ES_INDEX:-harness-sensor-telemetry}}"
+# Resolve endpoints internos, externos, indice e credenciais exclusivamente via variaveis de ambiente
+ES_URL="${ES_URL:-}"
+ES_INTERNAL_URL="${ES_INTERNAL_URL:-}"
+ES_EXTERNAL_URL="${ES_EXTERNAL_URL:-}"
+ES_INDEX="${ES_INDEX:-harness-sensor-telemetry}"
+ES_TOKEN="${ES_TOKEN:-}"
 
 # Extrai host e porta do ES_INTERNAL_URL para teste rapido de conectividade TCP
 INTERNAL_HOST_PORT=$(echo "$ES_INTERNAL_URL" | sed -E 's|^https?://||; s|/.*$||')
