@@ -109,7 +109,7 @@ if [[ -z "$SPEC_HUB_DIR" ]]; then
     SPEC_HUB_DIR="../paralax-spec-hub"
   fi
 fi
-if [[ -n "$SPEC_HUB_DIR" && -n "$UV_BIN" ]] && "$UV_BIN" run harness cap --help >/dev/null 2>&1; then
+if [[ -n "$SPEC_HUB_DIR" && -n "$UV_BIN" ]] && "$UV_BIN" run harness cap check-drift --help 2>/dev/null | grep -q -- '--staged'; then
   if ! "$UV_BIN" run harness cap check-drift --staged --repo-dir . --spec-hub-dir "$SPEC_HUB_DIR"; then
     echo ""
     echo "❌ [DRIFT001] Drift detectado nos arquivos staged. Execute 'harness sync code-to-spec --staged' ou abra um Change Proposal."
