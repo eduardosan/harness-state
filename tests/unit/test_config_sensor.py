@@ -1,5 +1,7 @@
 """Testes unitários para o sensor de higiene de configuração (SPEC-CFG-01)."""
 
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -193,3 +195,66 @@ def test_run_config_sensor_skips_untracked_git_info_exclude(tmp_path: Path) -> N
     assert len(violations) == 1
     assert violations[0].code == "CFG004"
     assert violations[0].file_path == Path("app.py")
+
+
+def test_run_config_sensor_skips_pyproject_and_prompts(tmp_path: Path) -> None:
+    """Business Rule: Sensor ignora pyproject.toml, arquivos de prompts e testes de prompts."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nauthors = [{ name = "Paralax AI", email = "ai@paralax.ia.br" }]\n',
+        encoding="utf-8",
+    )
+    support_dir = tmp_path / "support"
+    support_dir.mkdir()
+    (support_dir / "prompts.py").write_text(
+        'SITE = "https://www.paralax.ia.br"\n', encoding="utf-8"
+    )
+    (support_dir / "client.py").write_text(
+        'URL = "https://crm.paralax.ia.br"\n', encoding="utf-8"
+    )
+
+    tests_unit_dir = tmp_path / "tests" / "unit"
+    tests_unit_dir.mkdir(parents=True)
+    (tests_unit_dir / "test_prompts.py").write_text(
+        'URL = "https://paralax.ia.br"\n', encoding="utf-8"
+    )
+    (tests_unit_dir / "test_client.py").write_text(
+        'URL = "https://crm.paralax.ia.br"\n', encoding="utf-8"
+    )
+
+    prompts_dir = tmp_path / "prompts"
+    prompts_dir.mkdir()
+    (prompts_dir / "system.yaml").write_text(
+        "url: https://www.paralax.ia.br\n", encoding="utf-8"
+    )
+
+    violations = run_config_sensor(tmp_path)
+    found = {(v.file_path.as_posix(), v.code) for v in violations}
+    assert found == {
+        ("support/client.py", "CFG002"),
+        ("tests/unit/test_client.py", "CFG003"),
+    }
+
+    catalog_script = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "harness_state"
+        / "catalog"
+        / "pipeline"
+        / "sensors"
+        / "config_sensor.py"
+    )
+    proc = subprocess.run(
+        [sys.executable, str(catalog_script), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "pyproject.toml" not in proc.stdout
+    assert "prompts.py" not in proc.stdout
+    assert "test_prompts.py" not in proc.stdout
+    assert "system.yaml" not in proc.stdout
+    assert "support/client.py" in proc.stdout
+    assert "CFG002" in proc.stdout
+    assert "tests/unit/test_client.py" in proc.stdout
+    assert "CFG003" in proc.stdout

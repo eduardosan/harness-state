@@ -91,6 +91,14 @@ SCANNABLE_EXTENSIONS = {
     ".dockerignore",
 }
 
+EXCLUDED_FILENAMES = {
+    "config_sensor.py",
+    "test_config_sensor.py",
+    "pyproject.toml",
+}
+
+EXCLUDED_PROMPT_DIRS = {"prompt", "prompts"}
+
 
 @dataclass(slots=True)
 class ConfigViolation:
@@ -405,11 +413,20 @@ def scan_file_for_config_violations(
     return violations
 
 
+def is_prompt_file(file_path: Path) -> bool:
+    """Verifica se o arquivo pertence a prompts ou testes de prompts."""
+    if any(part.lower() in EXCLUDED_PROMPT_DIRS for part in file_path.parts[:-1]):
+        return True
+    return "prompt" in file_path.stem.lower()
+
+
 def is_scannable_config_file(file_path: Path) -> bool:
     """Verifica se um arquivo deve ser inspecionado pelo sensor de configuração."""
     if file_path.suffix not in SCANNABLE_EXTENSIONS:
         return False
-    return file_path.name not in {"config_sensor.py", "test_config_sensor.py"}
+    if file_path.name in EXCLUDED_FILENAMES:
+        return False
+    return not is_prompt_file(file_path)
 
 
 def should_skip_git_ignored_file(
