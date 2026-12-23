@@ -290,3 +290,46 @@ def test_redis_keys_are_isolated_per_spec_hub_ecosystem(tmp_path: Path) -> None:
     assert redis_bug_key(eco_a, "api", 10) == "bug:harness:api:10"
     assert redis_bug_key(eco_b, "api", 10) == "bug:paralax:api:10"
 
+
+@pytest.mark.spec("REQ-LC-02")
+def test_run_change_wave_pulls_latest_langfuse_prompt_first(tmp_path: Path) -> None:
+    """Business Rule: Sempre que houver mudança de prompt, o 1º passo obrigatório é baixar a última versão do Langfuse (SSOT)."""
+    hub, _spoke = _create_mini_hub_and_spoke(tmp_path)
+    change_path = create_change_proposal(
+        title="Ajuste de prompt de cobrança",
+        primary_capability="billing",
+        spec_hub_dir=hub,
+        target_req_ids=["REQ-BIL-01"],
+    )
+    raw = change_path.read_text(encoding="utf-8")
+    change_path.write_text(
+        raw.replace("status: DRAFT", "status: APPROVED\nprompts:\n  - billing/agent_prompt"),
+        encoding="utf-8",
+    )
+
+    events: list[str] = []
+
+    def fake_fetcher(prompt_name: str) -> tuple[str, int]:
+        events.append(f"fetch:{prompt_name}")
+        return "You are the billing assistant (v7 from Langfuse).", 7
+
+    def fake_role_exec(role: AgentRole, _brief: str, _dir: Path) -> str:
+        events.append(f"role:{role.value}")
+        return "ok"
+
+    result = run_change_wave(
+        change_path=change_path,
+        spec_hub_dir=hub,
+        workspace_root=tmp_path,
+        enforce_fail_first=False,
+        runner=PydanticCoderRunner(role_executor=fake_role_exec),
+        prompt_fetcher=fake_fetcher,
+    )
+    assert result["blocked"] is False
+    assert events[0] == "fetch:billing/agent_prompt"
+    assert len(result["langfuse_synced_prompts"]) == 1
+    snapshot = Path(result["langfuse_synced_prompts"][0]["path"])
+    assert snapshot.is_file()
+    assert "v7 from Langfuse" in snapshot.read_text(encoding="utf-8")
+
+

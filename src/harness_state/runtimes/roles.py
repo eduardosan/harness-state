@@ -247,10 +247,16 @@ def format_change_summary(change: ChangeProposal) -> str:
         for req in affected.requirements
     ]
     unique_reqs = list(dict.fromkeys(req_ids))
+    prompts_line = (
+        f"\n- Prompts governados (Langfuse SSOT — baixar última versão do Langfuse como 1º passo obrigatório): {', '.join(change.prompts)}"
+        if change.prompts
+        else ""
+    )
     return (
         f"- Change: `{change.change_id}` ({change.change_type}, status: {change.status})\n"
         f"- Capability principal: `{change.primary_capability}`\n"
         f"- Requisitos: {', '.join(unique_reqs) or '(nenhum)'}"
+        f"{prompts_line}"
     )
 
 

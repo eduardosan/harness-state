@@ -316,6 +316,43 @@ def verify_change_wave(
     }
 
 
+def sync_prompts_from_langfuse_before_wave(
+    prompts: list[str],
+    spoke_dir: Path,
+    prompt_fetcher: Callable[[str], tuple[str, int]] | None = None,
+) -> dict[str, Any]:
+    """Baixa a última versão dos prompts do Langfuse (SSOT) antes de editar código."""
+    if not prompts:
+        return {"synced": [], "skipped": [], "error": ""}
+
+    fetcher = prompt_fetcher
+    if fetcher is None:
+        from harness_state.prompt_manager import LangfusePromptManager
+
+        mgr = LangfusePromptManager()
+        if not mgr.is_configured:
+            return {"synced": [], "skipped": list(prompts), "error": ""}
+        fetcher = mgr.fetch_prompt
+
+    ssot_dir = spoke_dir / ".harness" / "langfuse-ssot"
+    ssot_dir.mkdir(parents=True, exist_ok=True)
+    synced: list[dict[str, Any]] = []
+    for prompt_name in prompts:
+        try:
+            text, version = fetcher(prompt_name)
+        except Exception as exc:  # noqa: BLE001 — bloqueia onda se SSOT Langfuse falhar
+            return {
+                "synced": synced,
+                "skipped": [],
+                "error": f"Falha ao baixar última versão do prompt '{prompt_name}' no Langfuse (SSOT): {exc}",
+            }
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", prompt_name).strip("_") or "prompt"
+        target_file = ssot_dir / f"{safe_name}.v{version}.txt"
+        target_file.write_text(text, encoding="utf-8")
+        synced.append({"name": prompt_name, "version": version, "path": str(target_file)})
+    return {"synced": synced, "skipped": [], "error": ""}
+
+
 def run_change_wave(
     change_path: Path,
     spec_hub_dir: Path,
@@ -326,6 +363,7 @@ def run_change_wave(
     runner: PydanticCoderRunner | None = None,
     state_store: Any | None = None,
     latest_release_resolver: Callable[[str], str | None] | None = None,
+    prompt_fetcher: Callable[[str], tuple[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Executa uma onda aprovada de `ChangeProposal` com lockfile, release_gate e runner MCP."""
     proposal = load_change_proposal(change_path)
@@ -365,6 +403,23 @@ def run_change_wave(
     )
 
     spoke_dir = resolve_spoke_dir_for_wave(wave, workspace_root)
+    prompt_sync = (
+        sync_prompts_from_langfuse_before_wave(
+            proposal.prompts,
+            spoke_dir,
+            prompt_fetcher=prompt_fetcher,
+        )
+        if proposal.prompts and spoke_dir.is_dir()
+        else {"synced": [], "skipped": [], "error": ""}
+    )
+    if prompt_sync["error"]:
+        return {
+            "change_id": proposal.change_id,
+            "wave": wave.wave,
+            "blocked": True,
+            "gate_waiting": prompt_sync["error"],
+        }
+
     lockfile_path = write_wave_lockfile(proposal, wave, spec_hub_dir, workspace_root)
 
     active_runner = runner or PydanticCoderRunner(
@@ -396,6 +451,7 @@ def run_change_wave(
         "exit_code": exit_code,
         "output": output,
         "lockfile_path": str(lockfile_path) if lockfile_path is not None else "",
+        "langfuse_synced_prompts": prompt_sync["synced"],
         "blocked": False,
     }
 
