@@ -429,10 +429,11 @@ def promote_change_prompts_if_configured(
 
     if not (os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY")):
         return True, [], list(prompts)
-    from harness_state.prompt_promotion import promote_spec_prompts
+    from harness_state.prompt_promotion import promote_prompts_to_production
 
-    ok, _msg = promote_spec_prompts(prompts)
-    return ok, (list(prompts) if ok else []), ([] if ok else list(prompts))
+    outcome = promote_prompts_to_production(prompts)
+    pending = [p for p in prompts if p not in outcome.promoted]
+    return (not outcome.blocked), list(outcome.promoted), pending
 
 
 def finish_change_wave(

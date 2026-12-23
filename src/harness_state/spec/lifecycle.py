@@ -1683,6 +1683,51 @@ def apply_ast_amendments_to_capability(
     return modified
 
 
+def group_ast_amendments_by_capability(
+    body: str,
+    primary_capability: str,
+) -> dict[str, list[dict[str, str]]]:
+    """Agrupa emendas AST do corpo do Change Proposal por `capability_id`."""
+    grouped: dict[str, list[dict[str, str]]] = {}
+    for item in extract_ast_amendments_from_markdown(body):
+        target_cap = strip_wikilink(item.get("capability_id") or "") or primary_capability
+        if target_cap:
+            grouped.setdefault(target_cap, []).append(item)
+    return grouped
+
+
+def apply_consolidation_to_affected_capabilities(
+    proposal: ChangeProposal,
+    spec_hub_dir: Path,
+    change_stem: str,
+    amendments_by_cap: dict[str, list[dict[str, str]]],
+) -> list[Path]:
+    """Atualiza capabilities afetadas, requisitos e emendas AST no spec-hub."""
+    updated_paths: list[Path] = []
+    for affected in proposal.affected_capabilities:
+        cap_dir = spec_hub_dir / "capabilities" / affected.capability
+        cap_file = cap_dir / f"{affected.capability}.md"
+        if update_capability_file_on_consolidation(cap_file, affected.requirements):
+            updated_paths.append(cap_file)
+        cap_amendments = amendments_by_cap.pop(affected.capability, [])
+        if (
+            cap_amendments
+            and apply_ast_amendments_to_capability(cap_file, cap_amendments)
+            and cap_file not in updated_paths
+        ):
+            updated_paths.append(cap_file)
+        for req_id in affected.requirements:
+            req_file = cap_dir / f"{req_id}.md"
+            if update_requirement_file_on_consolidation(req_file, change_stem):
+                updated_paths.append(req_file)
+
+    for extra_cap, cap_amendments in amendments_by_cap.items():
+        cap_file = spec_hub_dir / "capabilities" / extra_cap / f"{extra_cap}.md"
+        if apply_ast_amendments_to_capability(cap_file, cap_amendments):
+            updated_paths.append(cap_file)
+    return updated_paths
+
+
 def consolidate_change_proposal(
     change_path: Path,
     spec_hub_dir: Path,
@@ -1713,36 +1758,13 @@ def consolidate_change_proposal(
 
     raw_text = change_path.read_text(encoding="utf-8")
     frontmatter, body = extract_yaml_frontmatter(raw_text)
-    amendments = extract_ast_amendments_from_markdown(body)
-    amendments_by_cap: dict[str, list[dict[str, str]]] = {}
-    for item in amendments:
-        target_cap = strip_wikilink(item.get("capability_id") or "") or proposal.primary_capability
-        if target_cap:
-            amendments_by_cap.setdefault(target_cap, []).append(item)
-
-    updated_paths: list[Path] = []
-    change_stem = change_path.stem
-    for affected in proposal.affected_capabilities:
-        cap_dir = spec_hub_dir / "capabilities" / affected.capability
-        cap_file = cap_dir / f"{affected.capability}.md"
-        if update_capability_file_on_consolidation(cap_file, affected.requirements):
-            updated_paths.append(cap_file)
-        cap_amendments = amendments_by_cap.pop(affected.capability, [])
-        if (
-            cap_amendments
-            and apply_ast_amendments_to_capability(cap_file, cap_amendments)
-            and cap_file not in updated_paths
-        ):
-            updated_paths.append(cap_file)
-        for req_id in affected.requirements:
-            req_file = cap_dir / f"{req_id}.md"
-            if update_requirement_file_on_consolidation(req_file, change_stem):
-                updated_paths.append(req_file)
-
-    for extra_cap, cap_amendments in amendments_by_cap.items():
-        cap_file = spec_hub_dir / "capabilities" / extra_cap / f"{extra_cap}.md"
-        if apply_ast_amendments_to_capability(cap_file, cap_amendments):
-            updated_paths.append(cap_file)
+    amendments_by_cap = group_ast_amendments_by_capability(body, proposal.primary_capability)
+    updated_paths = apply_consolidation_to_affected_capabilities(
+        proposal=proposal,
+        spec_hub_dir=spec_hub_dir,
+        change_stem=change_path.stem,
+        amendments_by_cap=amendments_by_cap,
+    )
 
     frontmatter["status"] = "CONSOLIDATED"
     archive_dir = spec_hub_dir / "changes" / "archive"
