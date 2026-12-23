@@ -92,5 +92,5 @@ jobs:
           body: |
             ## Sincronização Automática de Business Capabilities (DDD)
             Detectadas alterações nos contratos e classes implementadas nos repositórios.
-            Este PR atualiza `capabilities/*/capability.yaml` com o estado real do código.
+            Este PR atualiza `capabilities/`, `catalog.yaml` e `Dashboard.base` com o estado real do código.
           labels: "capabilities, automated-pr"

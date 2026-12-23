@@ -43,9 +43,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eo pipefail
-          # Business Rule: Ausência de check-run prévio aprovado apenas indica que a suíte deve ser executada normalmente.
           PREV_CHECK=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
-            --jq '.check_runs[] | select(.name == "Test" or .name == "unit-tests" or .name == "Testes unitários") | select(.conclusion == "success") | .id' 2>/dev/null | head -n 1 || true)
+            --jq '.check_runs[] | select(.name == "Test" or .name == "Testes unitários" or (.name | endswith("unit-tests"))) | select(.conclusion == "success") | .id' 2>/dev/null | head -n 1 || true)  # Business Rule: Ausência de check-run prévio aprovado apenas indica que a suíte deve ser executada normalmente.
 
           if [ -n "$PREV_CHECK" ]; then
             echo "Commit ${GITHUB_SHA} já validado com sucesso no PR (Check Run ID: ${PREV_CHECK}). Pulando reteste redundante na main."

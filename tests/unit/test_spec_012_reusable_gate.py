@@ -63,7 +63,12 @@ def test_test_workflows_contain_ci_deduplication() -> None:
     assert "PREV_CHECK" in reusable_content
 
     test_content = test_workflow_path.read_text(encoding="utf-8")
-    assert "check-runs" in test_content, "test.yml deve verificar check-runs prévios no push para main"
+    assert "./.github/workflows/reusable-test.yml" in test_content, (
+        "test.yml deve delegar ao reusable-test.yml canônico"
+    )
+    assert "skip_if_validated: true" in test_content, (
+        "test.yml deve ativar skip_if_validated para desduplicação na main"
+    )
 
 
 def test_catalog_and_installer_inject_tag_gate_workflow(tmp_path: Path) -> None:

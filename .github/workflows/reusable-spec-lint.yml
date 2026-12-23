@@ -48,8 +48,18 @@ jobs:
       - name: Lint Markdown Files
         run: |
           set -eo pipefail
-          # Business Rule: markdownlint emite avisos não-bloqueantes para formatações estilísticas secundárias
-          markdownlint "specs/**/*.md" --ignore node_modules || true
+          TARGETS=()
+          for dir in specs capabilities changes; do
+            if [ -d "$dir" ]; then
+              TARGETS+=("${dir}/**/*.md")
+            fi
+          done
+          if [ ${#TARGETS[@]} -gt 0 ]; then
+            # Business Rule: markdownlint emite avisos não-bloqueantes para formatações estilísticas secundárias
+            markdownlint "${TARGETS[@]}" --ignore node_modules || true
+          else
+            echo "Nenhum diretório de especificações detectado para linting Markdown."
+          fi
 
       - name: Lint OpenAPI Contracts
         env:

@@ -34,6 +34,7 @@ LEGACY_FLYWHEEL_WORKFLOW_NAMES: tuple[str, ...] = (
     "agent.yml",
     "spec-dispatch.yml",
     "capabilities-sync.yml",
+    "harness-complete.yml",
 )
 
 # Templates de arquivos gerados
