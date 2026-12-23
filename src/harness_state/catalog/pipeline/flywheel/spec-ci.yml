@@ -1,4 +1,4 @@
-name: Spec Guidelines DeepEval Validation
+name: Spec Guidelines Pydantic AI Validation
 
 # Thin caller canônico gerenciado por `harness flywheel init/update` (SPEC-016).
 
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   validate-spec:
-    name: "Validação de Diretrizes de Prompt via DeepEval"
+    name: "Validação de Diretrizes de Prompt via Pydantic AI"
     uses: eduardosan/harness-state/.github/workflows/reusable-spec-ci.yml@__HARNESS_REF__
     with:
       cache-prefix: "flywheel-evals-guidelines"

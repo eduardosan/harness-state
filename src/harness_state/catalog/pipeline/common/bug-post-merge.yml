@@ -20,10 +20,11 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          # Procura padrões 'fixes #N', 'closes #N', 'resolves #N' no corpo do PR
+          set -eo pipefail
+          # Business Rule: Ausência de referência 'fixes/closes/resolves #N' no PR significa apenas que o PR não fecha issue de bug.
           ISSUE_NUM=$(echo "$PR_BODY" | grep -ioE "(fixes|closes|resolves)[[:space:]]+#[0-9]+" | head -n 1 | grep -oE "[0-9]+" || true)
-          # Fallback: procura padrão issue-N no nome da branch
           if [ -z "$ISSUE_NUM" ]; then
+            # Business Rule: Ausência de 'issue-N' na branch não é erro quando o PR não é de correção de bug.
             ISSUE_NUM=$(echo "$PR_BRANCH" | grep -oE "issue-[0-9]+" | head -n 1 | grep -oE "[0-9]+" || true)
           fi
           echo "issue_id=$ISSUE_NUM" >> "$GITHUB_OUTPUT"
@@ -31,8 +32,9 @@ jobs:
       - name: Gerar Token de Instalação da GitHub App (BOT_APP_ID)
         if: steps.extract-issue.outputs.issue_id != ''
         id: app-token
+        # Business Rule: Token da app é opcional quando executado sem segredos de app configurados; o dispatch seguinte é ignorado se vazio.
         continue-on-error: true
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -46,6 +48,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
+          set -eo pipefail
           SPOKE="${REPO##*/}"
           HUB_ORG="${{ vars.SPEC_HUB_ORG || github.repository_owner }}"
           echo "Disparando bug-post-merge para Issue #$ISSUE_ID (spoke: $SPOKE, pr: $PR_NUMBER)..."

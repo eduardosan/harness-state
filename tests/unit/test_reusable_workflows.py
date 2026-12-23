@@ -853,3 +853,72 @@ def test_catalog_flywheel_and_common_templates_are_12factor_and_in_sync() -> Non
         validator.validate_file(tpl_path)
         assert validator.violations == [], f"{tpl_path}: {validator.violations}"
 
+
+@pytest.mark.spec("REQ-QG-04")
+def test_workflow_cleanup_zero_legacy_files_and_clean_catalog() -> None:
+    """Business Rule: Zero workflows mortos, catálogo sem colisões e 100% CICDValidator verde."""
+    from harness_state.flywheel import LEGACY_FLYWHEEL_WORKFLOW_NAMES
+    from harness_state.installer import get_catalog_root
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+    catalog_root = get_catalog_root()
+
+    for removed in ("release-cut.yml", "tag-code-evaluation.yml", "spec-ci.yml"):
+        assert not (workflows_dir / removed).exists(), f"Workflow legado ainda existe: {removed}"
+
+    agentic_raw = (workflows_dir / "reusable-agentic-harness.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "release-gate-result" not in agentic_raw
+
+    assert "harness-complete.yml" in LEGACY_FLYWHEEL_WORKFLOW_NAMES
+
+    test_wf_raw = (workflows_dir / "test.yml").read_text(encoding="utf-8")
+    assert "uses: ./.github/workflows/reusable-test.yml" in test_wf_raw
+
+    spec_lint_raw = (workflows_dir / "reusable-spec-lint.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "capabilities" in spec_lint_raw
+    assert "changes" in spec_lint_raw
+
+    caps_sync_raw = (workflows_dir / "reusable-capabilities-sync.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "capabilities/*/capability.yaml" not in caps_sync_raw
+    assert "Dashboard.base" in caps_sync_raw
+
+    tag_eval_tpl = (
+        catalog_root / "pipeline" / "flywheel" / "tag-code-evaluation.yml"
+    ).read_text(encoding="utf-8")
+    assert "push:" not in tag_eval_tpl
+    assert "cross-repo-gate" not in tag_eval_tpl
+
+    spec_ci_tpl = (catalog_root / "pipeline" / "flywheel" / "spec-ci.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "deepeval" not in spec_ci_tpl.lower()
+    assert "Pydantic AI" in spec_ci_tpl
+
+    bug_tpl = (
+        catalog_root / "pipeline" / "flywheel" / "bug-post-merge.yml"
+    ).read_text(encoding="utf-8")
+    assert "bug_change_path" in bug_tpl
+    assert "wave_number" in bug_tpl
+
+    all_yaml_paths = [
+        *sorted(workflows_dir.glob("*.yml")),
+        *sorted((catalog_root / "pipeline" / "flywheel").glob("*.yml")),
+        *sorted((catalog_root / "pipeline" / "hub").glob("*.yml")),
+        *sorted((catalog_root / "pipeline" / "common").glob("*.yml")),
+    ]
+    for yaml_path in all_yaml_paths:
+        text = yaml_path.read_text(encoding="utf-8")
+        assert "create-github-app-token@v1" not in text, yaml_path.name
+        assert "deepeval" not in text.lower(), yaml_path.name
+        validator = CICDValidator(repo_root)
+        validator.validate_file(yaml_path)
+        assert validator.violations == [], f"{yaml_path}: {validator.violations}"
+

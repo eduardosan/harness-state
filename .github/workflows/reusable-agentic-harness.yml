@@ -121,7 +121,7 @@ on:
         description: "Chave privada da GitHub App do ecossistema"
         required: true
       FLYWHEEL_DISPATCH_TOKEN:
-        description: "Token opcional para callbacks cross-repo (release-gate-result)"
+        description: "Token opcional para callbacks e dispatches cross-repo"
         required: false
       OLLAMA_API_KEY:
         description: "Chave opcional do servidor Ollama"
@@ -601,26 +601,6 @@ jobs:
           else
             echo "Nenhuma alteração persistida pelo agente."
           fi
-
-      - name: Devolver resultado ao origin da release-gate (call-and-back)
-        if: always() && inputs.origin == 'release-gate'
-        env:
-          GH_TOKEN: ${{ secrets.FLYWHEEL_DISPATCH_TOKEN || steps.app-token.outputs.token }}
-          STATE_REPO: ${{ needs.prepare.outputs.target_repo }}
-          CONCLUSION: ${{ job.status }}
-          ISSUE_NUMBER: ${{ needs.prepare.outputs.issue_number }}
-          ORIGIN_RUN_ID: ${{ needs.prepare.outputs.origin_run_id }}
-          EVAL_SHA: ${{ github.sha }}
-        run: |
-          set -eo pipefail
-          gh api "repos/${STATE_REPO}/dispatches" \
-            -X POST \
-            -f event_type=release-gate-result \
-            -F "client_payload[origin]=release-gate" \
-            -F "client_payload[conclusion]=${CONCLUSION}" \
-            -F "client_payload[issue_number]=${ISSUE_NUMBER}" \
-            -F "client_payload[origin_run_id]=${ORIGIN_RUN_ID}" \
-            -F "client_payload[eval_sha]=${EVAL_SHA}"
 
       - name: Limpeza Obrigatória do Ambiente de Execução (LXC Sanitization)
         if: always()

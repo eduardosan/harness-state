@@ -25,6 +25,16 @@ on:
         required: false
         default: ""
         type: string
+      bug_change_path:
+        description: "Caminho relativo do BUG-XXX no Spec Hub para avançar onda (opcional)"
+        required: false
+        default: ""
+        type: string
+      wave_number:
+        description: "Número da onda concluída do BUG-XXX (opcional)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -38,6 +48,8 @@ jobs:
       spoke: ${{ github.event.client_payload.spoke || inputs.spoke }}
       pr_number: ${{ format('{0}', github.event.client_payload.pr_number || inputs.pr_number || '') }}
       repo: ${{ github.event.client_payload.repo || inputs.repo || '' }}
+      bug_change_path: ${{ github.event.client_payload.bug_change_path || inputs.bug_change_path || '' }}
+      wave_number: ${{ format('{0}', github.event.client_payload.wave_number || inputs.wave_number || '') }}
       spec_hub_org: ${{ vars.SPEC_HUB_ORG }}
       spec_hub_repo: ${{ vars.SPEC_HUB_REPO }}
       flywheel_repo: ${{ vars.FLYWHEEL_REPO || github.repository }}
