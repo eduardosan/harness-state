@@ -2531,6 +2531,125 @@ def change_finish_cmd(
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+@main.group(name="bug")
+def bug_group() -> None:
+    """Ciclo unificado de bugs SDD (`changes/active/BUG-XXX.md`) standalone no `harness-state`."""
+
+
+@bug_group.command(name="plan")
+@click.argument("symptom")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option("--spoke", default="", help="Nome do spoke afetado")
+@click.option("--capability", default="", help="Capability principal explícita")
+@click.option(
+    "--cloud-log",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Arquivo opcional com trecho curado de log",
+)
+def bug_plan_cmd(
+    symptom: str,
+    spec_hub_dir: Path | None,
+    spoke: str,
+    capability: str,
+    cloud_log: Path | None,
+) -> None:
+    """Classifica o defeito (Tipo A/B) e cria `changes/active/BUG-XXX-*.md`."""
+    from harness_state.bug import BugPlan, plan_unified_bug_proposal
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    log_text = (
+        cloud_log.read_text(encoding="utf-8")
+        if cloud_log is not None and cloud_log.is_file()
+        else ""
+    )
+    plan = BugPlan(
+        title=symptom[:80],
+        summary=symptom,
+        observed_behavior=symptom,
+        expected_behavior="",
+        affected_spoke=spoke,
+        affected_capability=capability,
+        runtime_contract="",
+        selected_cloud_log=log_text or None,
+        intake_prompt=symptom,
+    )
+    bug_path, classification, req_ids = plan_unified_bug_proposal(
+        plan=plan,
+        spec_hub_dir=target_hub,
+        stack_or_log=log_text,
+    )
+    click.echo(
+        json.dumps(
+            {
+                "bug_path": str(bug_path),
+                "change_id": plan.linked_spec,
+                "capability": plan.affected_capability,
+                "classification": classification.value,
+                "req_ids": req_ids,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+
+
+@bug_group.command(name="finish")
+@click.argument("bug_ref")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--repo-dir",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do repositório spoke onde o fix foi implementado",
+)
+@click.option("--escape-stage", default="test_gap", show_default=True, help="Classificação escape_stage")
+@click.option("--ishikawa-axis", default="Método", show_default=True, help="Eixo Ishikawa da RCA")
+@click.option("--root-cause", default="regression", show_default=True, help="Categoria da causa raiz")
+@click.option("--prevention", default="", help="Ação preventiva proposta")
+@click.option("--scenario", default="", help="Cenário de regressão (Tipo A)")
+def bug_finish_cmd(
+    bug_ref: str,
+    spec_hub_dir: Path | None,
+    repo_dir: Path,
+    escape_stage: str,
+    ishikawa_axis: str,
+    root_cause: str,
+    prevention: str,
+    scenario: str,
+) -> None:
+    """Finaliza `BUG-XXX.md` com anti-drift, RCA `escape_stage` e consolidação."""
+    from harness_state.bug import find_active_bug_proposal, finish_bug_proposal
+    from harness_state.models import EscapeStage
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    bug_path = find_active_bug_proposal(target_hub, bug_ref)
+    if bug_path is None:
+        raise click.ClickException(f"Bug '{bug_ref}' não encontrado em {target_hub}/changes/active.")
+    result = finish_bug_proposal(
+        bug_path=bug_path,
+        spec_hub_dir=target_hub,
+        repo_dir=repo_dir,
+        escape_stage=EscapeStage(escape_stage),
+        ishikawa_axis=ishikawa_axis,
+        root_cause_category=root_cause,
+        proposed_prevention=prevention or f"Reforçar barreira contra {root_cause}.",
+        regression_scenario=scenario,
+    )
+    click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+
 @main.command(name="map-all")
 @click.option(
     "--spec-hub-dir",

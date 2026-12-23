@@ -71,7 +71,7 @@ on:
       es_index:
         description: "Índice do Elasticsearch para telemetria de bugs"
         required: false
-        default: "harness-bug-telemetry"
+        default: "harness-sensor-telemetry"
         type: string
       llm_internal_base_url:
         description: "Base URL interna do provedor LLM (12-Factor config)"

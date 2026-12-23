@@ -1,11 +1,14 @@
 """Orquestrador local de `ChangeProposal` (`harness change ...`) para Living Capabilities."""
 
 import asyncio
+import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from harness_state.capabilities import load_all_capability_nodes
+from harness_state.client import derive_hub_ecosystem
 from harness_state.contracts import verify_contracts_against_ast
 from harness_state.mcp_server import create_mcp_server
 from harness_state.models import (
@@ -14,6 +17,7 @@ from harness_state.models import (
     ExecutionWave,
     SubTask,
 )
+from harness_state.release import is_dependency_release_satisfied
 from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift_for_files,
@@ -125,12 +129,84 @@ def write_wave_lockfile(
     return write_spec_lockfile(spoke_dir, enriched)
 
 
+def sync_change_state_to_store(
+    state_store: Any | None,
+    proposal: ChangeProposal,
+    spec_hub_dir: Path,
+    spec_hub_sha: str = "",
+) -> bool:
+    """Persiste `change:<ecosystem>:<id>` no `StateStoreProtocol` isolado por spec-hub."""
+    if state_store is None or not hasattr(state_store, "save_change"):
+        return False
+    ecosystem = derive_hub_ecosystem(spec_hub_dir)
+    asyncio.run(
+        state_store.save_change(
+            proposal,
+            ecosystem=ecosystem,
+            spec_hub_sha=spec_hub_sha,
+        )
+    )
+    return True
+
+
+def parse_required_release_spec(required_release: str) -> tuple[str, str]:
+    """Extrai `(package_or_repo, min_version)` de `'harness-state>=0.9.0'`."""
+    match = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*(?:>=|==|~=|>)?\s*v?([0-9]+\.[0-9]+\.[0-9]+)\s*$", required_release)
+    if match:
+        return match.group(1), match.group(2)
+    return required_release.strip(), ""
+
+
+def resolve_latest_repo_tag(repo_name: str, workspace_root: Path) -> str | None:
+    """Obtém a tag SemVer mais recente de um repositório irmão local."""
+    repo_dir = workspace_root / repo_name.split("/")[-1]
+    if not (repo_dir / ".git").exists():
+        return None
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "describe", "--tags", "--abbrev=0"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    tag = proc.stdout.strip()
+    return tag if proc.returncode == 0 and tag else None
+
+
+def check_wave_release_gate(
+    wave: ExecutionWave,
+    workspace_root: Path,
+    latest_release_resolver: Callable[[str], str | None] | None = None,
+) -> tuple[bool, str]:
+    """Verifica barreira causal SemVer (`release_gate`) para ondas cross-repo."""
+    if not wave.release_gate or not wave.required_release:
+        return True, ""
+    pkg_name, expected_ver = parse_required_release_spec(wave.required_release)
+    if not expected_ver:
+        return True, ""
+    latest_tag = (
+        latest_release_resolver(pkg_name)
+        if latest_release_resolver is not None
+        else resolve_latest_repo_tag(pkg_name, workspace_root)
+    )
+    if is_dependency_release_satisfied(expected_ver, latest_tag):
+        return True, ""
+    return (
+        False,
+        (
+            f"Release Gate bloqueado para onda {wave.wave}: exige "
+            f"{wave.required_release}, mas versão detectada em {pkg_name} é "
+            f"{latest_tag or 'nenhuma'}."
+        ),
+    )
+
+
 def approve_change_proposal(
     change_path: Path,
     spec_hub_dir: Path,
     workspace_root: Path | None = None,
     spec_hub_repo: str = "",
     spec_hub_sha: str = "",
+    state_store: Any | None = None,
 ) -> dict[str, Any]:
     """Aprova um `ChangeProposal` (Gate 2), desbloqueia ondas e emite lockfiles."""
     frontmatter, body = extract_yaml_frontmatter(change_path.read_text(encoding="utf-8"))
@@ -164,12 +240,16 @@ def approve_change_proposal(
             if written is not None:
                 lockfiles_written.append(str(written))
 
+    redis_synced = sync_change_state_to_store(
+        state_store, proposal, spec_hub_dir=spec_hub_dir, spec_hub_sha=resolved_sha
+    )
     return {
         "change_id": proposal.change_id,
         "status": "APPROVED",
         "spec_hub_sha": resolved_sha,
         "active_waves": [wave.wave for wave in active_waves],
         "lockfiles_written": lockfiles_written,
+        "redis_synced": redis_synced,
     }
 
 
@@ -236,6 +316,43 @@ def verify_change_wave(
     }
 
 
+def sync_prompts_from_langfuse_before_wave(
+    prompts: list[str],
+    spoke_dir: Path,
+    prompt_fetcher: Callable[[str], tuple[str, int]] | None = None,
+) -> dict[str, Any]:
+    """Baixa a última versão dos prompts do Langfuse (SSOT) antes de editar código."""
+    if not prompts:
+        return {"synced": [], "skipped": [], "error": ""}
+
+    fetcher = prompt_fetcher
+    if fetcher is None:
+        from harness_state.prompt_manager import LangfusePromptManager
+
+        mgr = LangfusePromptManager()
+        if not mgr.is_configured:
+            return {"synced": [], "skipped": list(prompts), "error": ""}
+        fetcher = mgr.fetch_prompt
+
+    ssot_dir = spoke_dir / ".harness" / "langfuse-ssot"
+    ssot_dir.mkdir(parents=True, exist_ok=True)
+    synced: list[dict[str, Any]] = []
+    for prompt_name in prompts:
+        try:
+            text, version = fetcher(prompt_name)
+        except Exception as exc:  # noqa: BLE001 — bloqueia onda se SSOT Langfuse falhar
+            return {
+                "synced": synced,
+                "skipped": [],
+                "error": f"Falha ao baixar última versão do prompt '{prompt_name}' no Langfuse (SSOT): {exc}",
+            }
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", prompt_name).strip("_") or "prompt"
+        target_file = ssot_dir / f"{safe_name}.v{version}.txt"
+        target_file.write_text(text, encoding="utf-8")
+        synced.append({"name": prompt_name, "version": version, "path": str(target_file)})
+    return {"synced": synced, "skipped": [], "error": ""}
+
+
 def run_change_wave(
     change_path: Path,
     spec_hub_dir: Path,
@@ -244,8 +361,11 @@ def run_change_wave(
     live_execution: bool = False,
     enforce_fail_first: bool = True,
     runner: PydanticCoderRunner | None = None,
+    state_store: Any | None = None,
+    latest_release_resolver: Callable[[str], str | None] | None = None,
+    prompt_fetcher: Callable[[str], tuple[str, int]] | None = None,
 ) -> dict[str, Any]:
-    """Executa uma onda aprovada de `ChangeProposal` com lockfile e runner MCP."""
+    """Executa uma onda aprovada de `ChangeProposal` com lockfile, release_gate e runner MCP."""
     proposal = load_change_proposal(change_path)
     if proposal.status.upper() == "DRAFT":
         return {
@@ -262,7 +382,44 @@ def run_change_wave(
             "all_waves_complete": True,
         }
 
+    release_ok, release_reason = check_wave_release_gate(
+        wave,
+        workspace_root,
+        latest_release_resolver=latest_release_resolver,
+    )
+    if not release_ok:
+        return {
+            "change_id": proposal.change_id,
+            "wave": wave.wave,
+            "blocked": True,
+            "gate_waiting": release_reason,
+        }
+
+    sync_change_state_to_store(
+        state_store,
+        proposal,
+        spec_hub_dir=spec_hub_dir,
+        spec_hub_sha=get_spec_hub_head_sha(spec_hub_dir),
+    )
+
     spoke_dir = resolve_spoke_dir_for_wave(wave, workspace_root)
+    prompt_sync = (
+        sync_prompts_from_langfuse_before_wave(
+            proposal.prompts,
+            spoke_dir,
+            prompt_fetcher=prompt_fetcher,
+        )
+        if proposal.prompts and spoke_dir.is_dir()
+        else {"synced": [], "skipped": [], "error": ""}
+    )
+    if prompt_sync["error"]:
+        return {
+            "change_id": proposal.change_id,
+            "wave": wave.wave,
+            "blocked": True,
+            "gate_waiting": prompt_sync["error"],
+        }
+
     lockfile_path = write_wave_lockfile(proposal, wave, spec_hub_dir, workspace_root)
 
     active_runner = runner or PydanticCoderRunner(
@@ -294,6 +451,7 @@ def run_change_wave(
         "exit_code": exit_code,
         "output": output,
         "lockfile_path": str(lockfile_path) if lockfile_path is not None else "",
+        "langfuse_synced_prompts": prompt_sync["synced"],
         "blocked": False,
     }
 
@@ -324,17 +482,70 @@ def continue_change_proposal(
     )
 
 
+def promote_change_prompts_if_configured(
+    prompts: list[str],
+    prompt_promoter: Callable[[list[str]], tuple[bool, list[str]]] | None = None,
+) -> tuple[bool, list[str], list[str]]:
+    """Promove prompts `draft → production` no Gate 5 quando Langfuse estiver configurado."""
+    if not prompts:
+        return True, [], []
+    if prompt_promoter is not None:
+        ok, promoted = prompt_promoter(prompts)
+        pending = [] if ok else list(prompts)
+        return ok, promoted, pending
+    import os
+
+    if not (os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY")):
+        return True, [], list(prompts)
+    from harness_state.prompt_promotion import promote_prompts_to_production
+
+    outcome = promote_prompts_to_production(prompts)
+    pending = [p for p in prompts if p not in outcome.promoted]
+    return (not outcome.blocked), list(outcome.promoted), pending
+
+
 def finish_change_wave(
     change_path: Path,
     spec_hub_dir: Path,
     wave_number: int | None = None,
+    state_store: Any | None = None,
+    prompt_promoter: Callable[[list[str]], tuple[bool, list[str]]] | None = None,
 ) -> dict[str, Any]:
     """Registra conclusão da onda (`FROZEN`) e consolida no Gate 5 quando final."""
     proposal = load_change_proposal(change_path)
     wave = select_wave(proposal, wave_number)
     if wave is None:
         raise ValueError(f"Nenhuma onda pendente encontrada em {change_path.name}.")
+
+    remaining_after = [
+        w.wave
+        for w in proposal.execution_waves
+        if w.wave != wave.wave and w.status.upper() not in COMPLETED_WAVE_STATES
+    ]
+    promoted_prompts: list[str] = []
+    pending_prompts: list[str] = []
+    if not remaining_after and proposal.prompts:
+        promo_ok, promoted_prompts, pending_prompts = promote_change_prompts_if_configured(
+            proposal.prompts,
+            prompt_promoter=prompt_promoter,
+        )
+        if not promo_ok:
+            raise RuntimeError(
+                "Promoção atômica de prompts Langfuse falhou no Gate 5; "
+                f"fechamento abortado para {proposal.change_id}."
+            )
+
     outcome = record_wave_completion(change_path, wave.wave, spec_hub_dir)
+    if state_store is not None and hasattr(state_store, "update_change_wave"):
+        ecosystem = derive_hub_ecosystem(spec_hub_dir)
+        asyncio.run(
+            state_store.update_change_wave(
+                proposal.change_id,
+                wave.wave,
+                outcome.wave_status,
+                ecosystem=ecosystem,
+            )
+        )
     return {
         "change_id": outcome.change_id,
         "wave": outcome.wave,
@@ -345,4 +556,6 @@ def finish_change_wave(
         "should_close_origin_issue": outcome.should_close_origin_issue,
         "unblocked_waves": list(outcome.unblocked_waves),
         "updated_paths": [str(path) for path in outcome.updated_paths],
+        "promoted_prompts": promoted_prompts,
+        "pending_prompts": pending_prompts,
     }

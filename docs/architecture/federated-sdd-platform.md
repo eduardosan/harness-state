@@ -462,8 +462,9 @@ change:<change_id>
 #### Governança de Prompts (Langfuse SSOT)
 
 1. **Escopo:** obrigatório quando o Change Proposal declara `prompts:` (prompts de domínio da aplicação).
-2. **Fase de Onda (`draft`):** durante a execução da onda, o agente atualiza o fallback local e salva a nova versão como `draft` no Langfuse, preservando `production` intacta.
-3. **Fechamento Transacional (`production`):** após 100% no Gate e confirmação do operador, a promoção é **atômica** (primeira falha aborta o fechamento antes de mergear PRs ou encerrar Issues). Se o Langfuse não estiver configurado, o fechamento não bloqueia e lista os prompts pendentes de promoção manual.
+2. **Pull Obrigatório do SSOT (1º Passo):** sempre que for identificada uma mudança de prompt, o **primeiro passo obrigatório** antes de qualquer edição é baixar a última versão do Langfuse (fonte da verdade), gravando o snapshot de referência em `.harness/langfuse-ssot/`.
+3. **Fase de Onda (`draft`):** durante a execução da onda, o agente edita a partir da versão baixada do Langfuse, atualiza o fallback local e salva a nova versão como `draft` no Langfuse, preservando `production` intacta.
+4. **Fechamento Transacional (`production`):** após 100% no Gate e confirmação do operador, a promoção é **atômica** (primeira falha aborta o fechamento antes de mergear PRs ou encerrar Issues). Se o Langfuse não estiver configurado, o fechamento não bloqueia e lista os prompts pendentes de promoção manual.
 
 ---
 

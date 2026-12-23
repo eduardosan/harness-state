@@ -140,6 +140,69 @@ def output_has_must_findings(output_text: str) -> bool:
     )
 
 
+ALLOWED_WRITE_PREFIXES: dict[RolePermission, tuple[str, ...]] = {
+    RolePermission.WRITE_TESTS: ("tests/",),
+    RolePermission.WRITE_CODE: ("src/",),
+    RolePermission.WRITE_SPECS: ("changes/", "capabilities/"),
+}
+
+
+class WorkspaceToolAdapter:
+    """Adaptador sem funções aninhadas para expor tools de arquivo e MCP ao `Agent`."""
+
+    def __init__(
+        self,
+        spoke_dir: Path,
+        permission: RolePermission,
+        mcp_server: Any | None = None,
+    ) -> None:
+        """Inicializa o adaptador restrito a `spoke_dir` e `permission`."""
+        self.resolved_root = spoke_dir.resolve()
+        self.permission = permission
+        self.mcp_server = mcp_server
+
+    def read_workspace_file(self, rel_path: str) -> str:
+        """Lê arquivo relativo ao workspace do spoke."""
+        target = (self.resolved_root / rel_path).resolve()
+        if not target.is_relative_to(self.resolved_root) or not target.is_file():
+            return f"ERRO: arquivo inválido ou inexistente: {rel_path}"
+        return target.read_text(encoding="utf-8")
+
+    def list_workspace_files(self, rel_dir: str = ".") -> list[str]:
+        """Lista arquivos relativos sob `rel_dir` no workspace."""
+        base = (self.resolved_root / rel_dir).resolve()
+        if not base.is_relative_to(self.resolved_root) or not base.is_dir():
+            return []
+        return sorted(
+            path.relative_to(self.resolved_root).as_posix()
+            for path in base.rglob("*")
+            if path.is_file() and ".git" not in path.parts and ".venv" not in path.parts
+        )[:200]
+
+    def write_workspace_file(self, rel_path: str, content: str) -> str:
+        """Grava arquivo dentro do escopo permitido para o papel ativo."""
+        prefixes = ALLOWED_WRITE_PREFIXES.get(self.permission, ())
+        norm = rel_path.replace("\\", "/").lstrip("./")
+        if not any(norm.startswith(pfx) for pfx in prefixes):
+            return f"ERRO: permissão {self.permission.value} permite escrita apenas em {prefixes}."
+        target = (self.resolved_root / norm).resolve()
+        if not target.is_relative_to(self.resolved_root):
+            return "ERRO: caminho fora do workspace."
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        return f"OK: gravado {norm}"
+
+    def call_harness_mcp(self, tool_name: str, arguments_json: str = "{}") -> str:
+        """Invoca uma tool do Control Plane `harness-mcp` in-process."""
+        import json
+
+        if self.mcp_server is None:
+            return "ERRO: harness-mcp não anexado."
+        args = json.loads(arguments_json) if arguments_json.strip() else {}
+        result = self.mcp_server.call_tool(tool_name, args)
+        return json.dumps(result, ensure_ascii=False)
+
+
 class PydanticCoderRunner:
     """Executor nativo Pydantic AI Coder integrado ao harness-state."""
 
@@ -183,10 +246,26 @@ class PydanticCoderRunner:
         self.include_test_engineer = include_test_engineer
         self.enforce_fail_first = enforce_fail_first
         self.pytest_runner = pytest_runner
+        self._last_pipeline_passed: bool = True
 
     def attach_mcp_server(self, mcp_server: Any) -> None:
         """Conecta uma instância de `HarnessMCPServer` in-process ao runner."""
         self.mcp_server = mcp_server
+
+    def _register_role_tools(
+        self,
+        agent: Any,
+        permission: RolePermission,
+        spoke_dir: Path,
+    ) -> None:
+        """Registra tools reais de leitura/escrita (por permissão) e MCP no `Agent`."""
+        adapter = WorkspaceToolAdapter(spoke_dir, permission, self.mcp_server)
+        agent.tool_plain(adapter.read_workspace_file)
+        agent.tool_plain(adapter.list_workspace_files)
+        if permission in ALLOWED_WRITE_PREFIXES:
+            agent.tool_plain(adapter.write_workspace_file)
+        if self.mcp_server is not None:
+            agent.tool_plain(adapter.call_harness_mcp)
 
     def _run_pydantic_ai_role(
         self,
@@ -194,7 +273,7 @@ class PydanticCoderRunner:
         brief: str,
         spoke_dir: Path,
     ) -> str:
-        """Executa o papel usando `pydantic_ai.Agent` real."""
+        """Executa o papel usando `pydantic_ai.Agent` real com tools por permissão."""
         from pydantic_ai import Agent
 
         model = self.model_override or build_pydantic_ai_model(
@@ -207,6 +286,8 @@ class PydanticCoderRunner:
             output_type=str,
             system_prompt=brief,
         )
+        if spoke_dir.is_dir():
+            self._register_role_tools(agent, ROLE_PERMISSIONS[role], spoke_dir)
         user_prompt = (
             f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
             "Follow all rules in the system prompt strictly and return a concise structured result."
@@ -303,15 +384,15 @@ class PydanticCoderRunner:
         target_files: list[Path],
         req_ids: list[str],
         results: list[RoleStepResult],
-    ) -> None:
+    ) -> bool:
         """Executa prova `Red` antes do `CODER` e aciona retry único no `TEST_ENGINEER`."""
         if not self.enforce_fail_first or not req_ids or not spoke_dir.is_dir():
-            return
+            return True
         red_ok, exit_code, output = verify_fail_first_red(
             spoke_dir, req_ids, runner=self.pytest_runner
         )
         if red_ok:
-            return
+            return True
         results.append(
             self._invoke_role(
                 AgentRole.TEST_ENGINEER,
@@ -325,6 +406,10 @@ class PydanticCoderRunner:
                 ),
             )
         )
+        red_ok_after, _, _ = verify_fail_first_red(
+            spoke_dir, req_ids, runner=self.pytest_runner
+        )
+        return red_ok_after
 
     def _run_fail_first_green_gate(
         self,
@@ -334,15 +419,15 @@ class PydanticCoderRunner:
         target_files: list[Path],
         req_ids: list[str],
         results: list[RoleStepResult],
-    ) -> None:
+    ) -> bool:
         """Executa prova `Green` após o `CODER` e aciona retry único se falhar."""
         if not self.enforce_fail_first or not req_ids or not spoke_dir.is_dir():
-            return
+            return True
         green_ok, exit_code, output = verify_fail_first_green(
             spoke_dir, req_ids, runner=self.pytest_runner
         )
         if green_ok:
-            return
+            return True
         results.append(
             self._invoke_role(
                 AgentRole.CODER,
@@ -356,6 +441,10 @@ class PydanticCoderRunner:
                 ),
             )
         )
+        green_ok_after, _, _ = verify_fail_first_green(
+            spoke_dir, req_ids, runner=self.pytest_runner
+        )
+        return green_ok_after
 
     def _run_post_coder_sensors(
         self,
@@ -364,15 +453,15 @@ class PydanticCoderRunner:
         diff: str,
         target_files: list[Path],
         results: list[RoleStepResult],
-    ) -> None:
+    ) -> bool:
         """Executa sensores via MCP após `CODER` e reexecuta `CODER` 1x se falharem."""
         if self.mcp_server is None or not spoke_dir.is_dir():
-            return
+            return True
         sensor_result = self.mcp_server.call_tool(
             "run_sensors", {"repo_dir": str(spoke_dir)}
         )
         if sensor_result.get("passed", True):
-            return
+            return True
         violations = [
             *sensor_result.get("ast_violations", []),
             *sensor_result.get("cicd_violations", []),
@@ -387,6 +476,10 @@ class PydanticCoderRunner:
                 extra_feedback=f"Corrigir violações dos sensores: {violations}",
             )
         )
+        recheck = self.mcp_server.call_tool(
+            "run_sensors", {"repo_dir": str(spoke_dir)}
+        )
+        return bool(recheck.get("passed", True))
 
     def _run_idiom_review_loop(
         self,
@@ -461,17 +554,20 @@ class PydanticCoderRunner:
                     AgentRole.TEST_ENGINEER, change, spoke_dir, diff, target_files
                 )
             )
-        self._run_fail_first_red_gate(
+        red_ok = self._run_fail_first_red_gate(
             change, spoke_dir, diff, target_files, req_ids, results
         )
 
         results.append(
             self._invoke_role(AgentRole.CODER, change, spoke_dir, diff, target_files)
         )
-        self._run_post_coder_sensors(change, spoke_dir, diff, target_files, results)
-        self._run_fail_first_green_gate(
+        sensors_ok = self._run_post_coder_sensors(
+            change, spoke_dir, diff, target_files, results
+        )
+        green_ok = self._run_fail_first_green_gate(
             change, spoke_dir, diff, target_files, req_ids, results
         )
+        self._last_pipeline_passed = red_ok and sensors_ok and green_ok
 
         decision = evaluate_idiom_review_trigger(
             diff, language=self.brief_builder.language
@@ -540,7 +636,8 @@ class PydanticCoderRunner:
             f"[PydanticCoderRunner] Tarefa {task.id} em {task.repo} "
             f"executada via papéis [{executed_roles}]."
         )
-        return 0, summary
+        exit_code = 0 if self._last_pipeline_passed else 1
+        return exit_code, summary
 
     def build_system_prompt(self, feedback: str = "") -> str:
         """Monta o prompt de sistema do coder agent integrando feedbacks anteriores.

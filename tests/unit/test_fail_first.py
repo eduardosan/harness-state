@@ -146,4 +146,4 @@ def test_pydantic_coder_enforce_fail_first_runs_red_retry_and_green(
         AgentRole.CODER,
         AgentRole.VERIFIER,
     ]
-    assert pytest_stub.calls == 2
+    assert pytest_stub.calls == 4
