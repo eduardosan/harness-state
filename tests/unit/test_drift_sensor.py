@@ -234,6 +234,54 @@ def test_verify_contracts_against_ast_validates_methods_and_functions(
 
 
 @pytest.mark.spec("REQ-QG-02")
+def test_verify_contracts_against_ast_checks_param_types_and_pydantic_fields(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: verify_contracts_against_ast valida tipos de parâmetros e campos anotados sem __init__."""
+    write_sample_repo(
+        tmp_path,
+        "from typing import ClassVar\n\n"
+        "class ItemPayload:\n"
+        "    model_config: ClassVar[dict[str, str]] = {}\n"
+        "    item_id: str\n"
+        "    count: int\n\n"
+        "def process_item(item_id: str, limit: int | None = None) -> bool:\n"
+        "    return bool(item_id)\n",
+    )
+
+    ok_res = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::ItemPayload",
+                signature="(item_id: str, count: int)",
+            ),
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::process_item",
+                signature="(item_id: 'str', limit: int|None = None) -> bool",
+            ),
+        ],
+        tmp_path,
+    )
+    assert ok_res.valid is True, ok_res.errors
+
+    bad_type = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::ItemPayload",
+                signature="(item_id: int, count: int)",
+            ),
+            ContractSpec(
+                symbol="sample:src/pkg/service.py::process_item",
+                signature="(item_id: int, limit: int | None = None) -> bool",
+            ),
+        ],
+        tmp_path,
+    )
+    assert bad_type.valid is False
+    assert len(bad_type.errors) == 2
+
+
+@pytest.mark.spec("REQ-QG-02")
 def test_active_change_proposal_allows_governed_contract_evolution(
     tmp_path: Path,
 ) -> None:

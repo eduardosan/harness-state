@@ -922,3 +922,50 @@ def test_workflow_cleanup_zero_legacy_files_and_clean_catalog() -> None:
         validator.validate_file(yaml_path)
         assert validator.violations == [], f"{yaml_path}: {validator.violations}"
 
+
+@pytest.mark.spec("REQ-QG-04")
+@pytest.mark.spec("REQ-BL-02")
+def test_reusable_workflows_chg_006_multi_repo_routing_and_fail_first() -> None:
+    """Business Rule: Workflows reutilizáveis expõem enrich lockfile, hotspots/PRs externos, drift cross-repo e fail-first."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+
+    dispatch_raw = (workflows_dir / "reusable-spec-dispatch.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "enrich_spec_lockfile" in dispatch_raw
+    assert "gh issue create" in dispatch_raw
+    assert "save_change" in dispatch_raw
+
+    learner_raw = (workflows_dir / "reusable-flywheel-learner.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "apply_hotspots" in learner_raw
+    assert "route_external_prs" in learner_raw
+    assert "chore/telemetry-capability-hotspots" in learner_raw
+    assert "learned_reports/*.md" in learner_raw
+
+    sync_raw = (workflows_dir / "reusable-capabilities-sync.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "check_spokes_drift" in sync_raw
+    assert "harness cap verify-contracts" in sync_raw
+    assert "harness cap check-drift" in sync_raw
+
+    agentic_raw = (workflows_dir / "reusable-agentic-harness.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "enforce_fail_first" in agentic_raw
+
+    for wf_name in (
+        "reusable-spec-dispatch.yml",
+        "reusable-flywheel-learner.yml",
+        "reusable-capabilities-sync.yml",
+        "reusable-agentic-harness.yml",
+    ):
+        validator = CICDValidator(repo_root)
+        validator.validate_file(workflows_dir / wf_name)
+        assert validator.violations == [], f"{wf_name}: {validator.violations}"
+

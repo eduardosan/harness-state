@@ -30,6 +30,10 @@ from harness_state.runtimes.roles import (
     RolePermission,
     evaluate_idiom_review_trigger,
 )
+from harness_state.sensors.fail_first import (
+    verify_fail_first_green,
+    verify_fail_first_red,
+)
 from harness_state.spec.lifecycle import (
     extract_yaml_frontmatter,
     load_change_proposal,
@@ -150,6 +154,8 @@ class PydanticCoderRunner:
         live_execution: bool = False,
         model_override: object | None = None,
         include_test_engineer: bool = False,
+        enforce_fail_first: bool = False,
+        pytest_runner: Callable[..., Any] | None = None,
     ) -> None:
         """Inicializa o runner com configuração opcional e executores plugáveis.
 
@@ -163,6 +169,8 @@ class PydanticCoderRunner:
             live_execution: Quando True, invoca `pydantic_ai.Agent` real para papéis sem executor injetado.
             model_override: Modelo Pydantic AI opcional (ex.: `FunctionModel` em testes).
             include_test_engineer: Quando True, executa `AgentRole.TEST_ENGINEER` antes do `CODER`.
+            enforce_fail_first: Quando True, exige prova `Red → Green` para requisitos da mudança.
+            pytest_runner: Executor plugável opcional para testes do gate Fail-First.
         """
         self.config = config or resolve_pydantic_coder_settings()
         self.agent_executor = agent_executor
@@ -173,6 +181,8 @@ class PydanticCoderRunner:
         self.live_execution = live_execution
         self.model_override = model_override
         self.include_test_engineer = include_test_engineer
+        self.enforce_fail_first = enforce_fail_first
+        self.pytest_runner = pytest_runner
 
     def attach_mcp_server(self, mcp_server: Any) -> None:
         """Conecta uma instância de `HarnessMCPServer` in-process ao runner."""
@@ -275,6 +285,78 @@ class PydanticCoderRunner:
             output=output,
         )
 
+    def _extract_change_req_ids(self, change: ChangeProposal) -> list[str]:
+        """Extrai `REQ-IDs` únicos declarados no `ChangeProposal`."""
+        req_ids: list[str] = []
+        for affected in change.affected_capabilities:
+            for req in affected.requirements:
+                cleaned = str(req).strip().strip("[]")
+                if cleaned and cleaned not in req_ids:
+                    req_ids.append(cleaned)
+        return req_ids
+
+    def _run_fail_first_red_gate(
+        self,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+        req_ids: list[str],
+        results: list[RoleStepResult],
+    ) -> None:
+        """Executa prova `Red` antes do `CODER` e aciona retry único no `TEST_ENGINEER`."""
+        if not self.enforce_fail_first or not req_ids or not spoke_dir.is_dir():
+            return
+        red_ok, exit_code, output = verify_fail_first_red(
+            spoke_dir, req_ids, runner=self.pytest_runner
+        )
+        if red_ok:
+            return
+        results.append(
+            self._invoke_role(
+                AgentRole.TEST_ENGINEER,
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                extra_feedback=(
+                    f"Fail-First Red não comprovado (exit={exit_code}): {output}. "
+                    "Escreva um teste @pytest.mark.spec que falhe antes da implementação."
+                ),
+            )
+        )
+
+    def _run_fail_first_green_gate(
+        self,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+        req_ids: list[str],
+        results: list[RoleStepResult],
+    ) -> None:
+        """Executa prova `Green` após o `CODER` e aciona retry único se falhar."""
+        if not self.enforce_fail_first or not req_ids or not spoke_dir.is_dir():
+            return
+        green_ok, exit_code, output = verify_fail_first_green(
+            spoke_dir, req_ids, runner=self.pytest_runner
+        )
+        if green_ok:
+            return
+        results.append(
+            self._invoke_role(
+                AgentRole.CODER,
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                extra_feedback=(
+                    f"Fail-First Green falhou (exit={exit_code}): {output}. "
+                    "Ajuste src/ até que os testes @pytest.mark.spec passem."
+                ),
+            )
+        )
+
     def _run_post_coder_sensors(
         self,
         change: ChangeProposal,
@@ -372,17 +454,24 @@ class PydanticCoderRunner:
                 )
             )
 
-        if self.include_test_engineer:
+        req_ids = self._extract_change_req_ids(change)
+        if self.include_test_engineer or (self.enforce_fail_first and req_ids):
             results.append(
                 self._invoke_role(
                     AgentRole.TEST_ENGINEER, change, spoke_dir, diff, target_files
                 )
             )
+        self._run_fail_first_red_gate(
+            change, spoke_dir, diff, target_files, req_ids, results
+        )
 
         results.append(
             self._invoke_role(AgentRole.CODER, change, spoke_dir, diff, target_files)
         )
         self._run_post_coder_sensors(change, spoke_dir, diff, target_files, results)
+        self._run_fail_first_green_gate(
+            change, spoke_dir, diff, target_files, req_ids, results
+        )
 
         decision = evaluate_idiom_review_trigger(
             diff, language=self.brief_builder.language

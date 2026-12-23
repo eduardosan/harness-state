@@ -450,12 +450,22 @@ jobs:
               echo "Falha ou indisponibilidade no OpenCode (exit code $AGENT_EXIT); executando fallback in-process via PydanticCoderRunner + harness-mcp..."
               flock -w 60 /var/lock/llm.lock uv run --project ../flywheel-hub --frozen python -c '
           import asyncio
+          import json
           from pathlib import Path
           from harness_state.mcp_server import create_mcp_server
           from harness_state.models import SubTask
           from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
 
-          runner = PydanticCoderRunner(live_execution=True)
+          lock_path = Path(".harness/spec-lock.json")
+          lock_data = json.loads(lock_path.read_text(encoding="utf-8")) if lock_path.is_file() else {}
+          change_type = str(lock_data.get("change_type") or "")
+          locked_reqs = list(lock_data.get("req_ids") or lock_data.get("requirements") or [])
+          enforce_ff = bool(locked_reqs and change_type == "feature")
+          runner = PydanticCoderRunner(
+              live_execution=True,
+              include_test_engineer=enforce_ff,
+              enforce_fail_first=enforce_ff,
+          )
           spec_hub = Path("../spec-hub")
           if spec_hub.is_dir():
               runner.attach_mcp_server(create_mcp_server(spec_hub, Path("..")))

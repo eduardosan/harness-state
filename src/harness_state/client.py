@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import TracebackType
@@ -10,7 +11,7 @@ from typing import Any, Protocol, Self, runtime_checkable
 import redis.asyncio as aioredis
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from harness_state.models import SpecRun, TaskState
+from harness_state.models import ChangeProposal, SpecRun, TaskState
 
 
 def parse_spec_reference(raw_spec_id: str) -> tuple[str, str]:
@@ -46,6 +47,46 @@ def redis_spec_key(ecosystem: str, spec_id: str) -> str:
     if ecosystem:
         return f"spec:{ecosystem}:{spec_id}"
     return f"spec:{spec_id}"
+
+
+def redis_change_key(ecosystem: str, change_id: str) -> str:
+    """Constrói a chave Redis `change:<id>` (ou namespaced por ecossistema)."""
+    if ecosystem:
+        return f"change:{ecosystem}:{change_id}"
+    return f"change:{change_id}"
+
+
+def build_change_redis_payload(
+    change: ChangeProposal,
+    spec_hub_sha: str = "",
+    products: list[str] | None = None,
+) -> dict[str, Any]:
+    """Serializa um `ChangeProposal` no esquema canônico do Redis (`§3.5`)."""
+    waves_map: dict[str, dict[str, Any]] = {}
+    for wave in change.execution_waves:
+        branch_slug = f"change/{change.change_id.lower()}-w{wave.wave}-{wave.repo.split('/')[-1]}"
+        waves_map[f"wave-{wave.wave}"] = {
+            "wave": wave.wave,
+            "capability": wave.capability,
+            "repo": wave.repo,
+            "branch": branch_slug,
+            "depends_on": list(wave.depends_on),
+            "release_gate": wave.release_gate,
+            "required_release": wave.required_release,
+            "status": wave.status,
+        }
+    return {
+        "change_id": change.change_id,
+        "change_type": change.change_type,
+        "status": change.status,
+        "spec_hub_sha": spec_hub_sha,
+        "product": list(products or []),
+        "primary_capability": change.primary_capability,
+        "affected_capabilities": [
+            item.capability for item in change.affected_capabilities
+        ],
+        "waves": waves_map,
+    }
 
 
 def derive_hub_ecosystem(hub_dir: Path) -> str:
@@ -153,6 +194,7 @@ class InMemoryStateStore:
     def __init__(self) -> None:
         """Inicializa o repositório em memória vazio."""
         self._specs: dict[str, SpecRun] = {}
+        self._changes: dict[str, dict[str, Any]] = {}
 
     async def save_spec(self, spec: SpecRun) -> None:
         """Salva a especificação no dicionário em memória.
@@ -221,6 +263,61 @@ class InMemoryStateStore:
             issue_url=issue_url,
         )
         return spec.model_copy(deep=True)
+
+    async def save_change(
+        self,
+        change: ChangeProposal,
+        ecosystem: str = "",
+        spec_hub_sha: str = "",
+        products: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Salva um `ChangeProposal` em memória no esquema `change:<id>`."""
+        payload = build_change_redis_payload(
+            change, spec_hub_sha=spec_hub_sha, products=products
+        )
+        self._changes[redis_change_key(ecosystem, change.change_id)] = json.loads(
+            json.dumps(payload)
+        )
+        return payload
+
+    async def get_change(
+        self, change_id: str, ecosystem: str = ""
+    ) -> dict[str, Any] | None:
+        """Recupera um `ChangeProposal` armazenado em memória."""
+        stored = self._changes.get(redis_change_key(ecosystem, change_id))
+        if stored is None:
+            return None
+        return json.loads(json.dumps(stored))
+
+    async def update_change_wave(
+        self,
+        change_id: str,
+        wave_number: int,
+        status: str,
+        ecosystem: str = "",
+        pr_number: int | None = None,
+        pr_url: str | None = None,
+        issue_number: int | None = None,
+        issue_url: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atualiza o status e metadados de uma onda em `change:<id>`."""
+        key = redis_change_key(ecosystem, change_id)
+        stored = self._changes.get(key)
+        if stored is None:
+            return None
+        wave_entry = stored.get("waves", {}).get(f"wave-{wave_number}")
+        if not isinstance(wave_entry, dict):
+            return None
+        wave_entry["status"] = status
+        if pr_number is not None:
+            wave_entry["pr_number"] = pr_number
+        if pr_url is not None:
+            wave_entry["pr_url"] = pr_url
+        if issue_number is not None:
+            wave_entry["issue_number"] = issue_number
+        if issue_url is not None:
+            wave_entry["issue_url"] = issue_url
+        return json.loads(json.dumps(stored))
 
     async def aclose(self) -> None:
         """Operação no-op para descarte do armazenamento em memória."""
@@ -446,3 +543,60 @@ class StateStore:
         )
         await self.save_spec(spec)
         return spec
+
+    async def save_change(
+        self,
+        change: ChangeProposal,
+        ecosystem: str = "",
+        spec_hub_sha: str = "",
+        products: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Persiste um `ChangeProposal` no Redis no esquema `change:<id>`."""
+        payload = build_change_redis_payload(
+            change, spec_hub_sha=spec_hub_sha, products=products
+        )
+        key = redis_change_key(ecosystem, change.change_id)
+        await self._run_command("set", key, json.dumps(payload, ensure_ascii=False))
+        return payload
+
+    async def get_change(
+        self, change_id: str, ecosystem: str = ""
+    ) -> dict[str, Any] | None:
+        """Recupera um `ChangeProposal` persistido em `change:<id>`."""
+        key = redis_change_key(ecosystem, change_id)
+        data = await self._run_command("get", key)
+        if not data:
+            return None
+        parsed = json.loads(data)
+        return parsed if isinstance(parsed, dict) else None
+
+    async def update_change_wave(
+        self,
+        change_id: str,
+        wave_number: int,
+        status: str,
+        ecosystem: str = "",
+        pr_number: int | None = None,
+        pr_url: str | None = None,
+        issue_number: int | None = None,
+        issue_url: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atualiza o status e metadados de uma onda no Redis (`change:<id>`)."""
+        stored = await self.get_change(change_id, ecosystem=ecosystem)
+        if stored is None:
+            return None
+        wave_entry = stored.get("waves", {}).get(f"wave-{wave_number}")
+        if not isinstance(wave_entry, dict):
+            return None
+        wave_entry["status"] = status
+        if pr_number is not None:
+            wave_entry["pr_number"] = pr_number
+        if pr_url is not None:
+            wave_entry["pr_url"] = pr_url
+        if issue_number is not None:
+            wave_entry["issue_number"] = issue_number
+        if issue_url is not None:
+            wave_entry["issue_url"] = issue_url
+        key = redis_change_key(ecosystem, change_id)
+        await self._run_command("set", key, json.dumps(stored, ensure_ascii=False))
+        return stored
