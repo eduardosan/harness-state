@@ -234,7 +234,7 @@ jobs:
 
       - name: Fazer Upload do Prompt de Tarefa
         if: steps.prepare-step.outputs.proceed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: task-prompt
           path: task_artifacts/prompt.md
