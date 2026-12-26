@@ -7,4 +7,5 @@
 4. **Local da Spec (SSOT):** Grave no hub federado (`<project>-spec-hub/changes/active/` ou legado `<project>-spec-hub/specs/SPEC-XXX.md` / `SPEC-XXX-<slug>.md`), nunca em `docs/superpowers/specs/`.
 5. **Infraestrutura Gerenciada (Acesso Remoto Restrito):** Nunca acesse hosts/containers remotos via SSH/`pct`/`qm`/`pvesh` sem autorização explícita pontual do operador.
 6. **Governança e Sincronização Obrigatória de Prompts (Langfuse SSOT):** Declare sempre `prompts:` no frontmatter (ou `prompts: []`), salve `draft` no Langfuse durante a onda e promova para `production` no Langfuse no fechamento.
+7. **Proibido Escrever na `main` & Finalização Obrigatória com PR:** Em hipótese nenhuma escreva/edite arquivos, commite, dê push ou faça merge na `main`. Crie e troque para uma branch dedicada (`feat/...`, `fix/...`, `chore/...`, `docs/...`) **antes** de qualquer alteração e finalize sempre com `just verify` verde, commit, `git push -u origin <branch>` e abertura de PR via `gh pr create` (nunca crie ou envie tags).
 <!-- SUPERPOWERS-HARNESS:END -->

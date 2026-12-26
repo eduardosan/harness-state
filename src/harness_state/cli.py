@@ -512,6 +512,29 @@ def list_available_plugins() -> list[Any]:
     return list(entry_points(group="harness.plugins"))
 
 
+STANDALONE_FALLBACK_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "bug": frozenset({"plan", "finish"}),
+}
+
+
+def merge_plugin_group_commands(
+    target_group: click.Group,
+    plugin_group: click.Group,
+    replaceable_subcommands: frozenset[str] = frozenset(),
+) -> None:
+    """Mescla subcomandos de um grupo providos por um plugin.
+
+    Args:
+        target_group: Grupo público já registrado na CLI.
+        plugin_group: Grupo homônimo fornecido pelo plugin.
+        replaceable_subcommands: Subcomandos de fallback standalone que podem
+            ser promovidos pela implementação completa do plugin.
+    """
+    for sub_name, sub_cmd in plugin_group.commands.items():
+        if sub_name not in target_group.commands or sub_name in replaceable_subcommands:
+            target_group.add_command(sub_cmd, name=sub_name)
+
+
 def merge_plugin_spec_commands(target_group: click.Group, plugin_spec: click.Group) -> None:
     """Mescla subcomandos de spec providos por um plugin sem sobrescrever os públicos.
 
@@ -519,9 +542,7 @@ def merge_plugin_spec_commands(target_group: click.Group, plugin_spec: click.Gro
         target_group: Grupo público `spec`.
         plugin_spec: Grupo `spec` fornecido pelo plugin.
     """
-    for sub_name, sub_cmd in plugin_spec.commands.items():
-        if sub_name not in target_group.commands:
-            target_group.add_command(sub_cmd, name=sub_name)
+    merge_plugin_group_commands(target_group, plugin_spec)
 
 
 def load_plugins_into(group: click.Group) -> None:
@@ -550,12 +571,14 @@ def load_plugins_into(group: click.Group) -> None:
             continue
         for name, command in candidate.commands.items():
             existing = group.commands.get(name)
-            if (
-                name == "spec"
-                and isinstance(existing, click.Group)
-                and isinstance(command, click.Group)
-            ):
-                merge_plugin_spec_commands(existing, command)
+            if isinstance(existing, click.Group) and isinstance(command, click.Group):
+                merge_plugin_group_commands(
+                    existing,
+                    command,
+                    replaceable_subcommands=STANDALONE_FALLBACK_SUBCOMMANDS.get(
+                        name, frozenset()
+                    ),
+                )
                 continue
             if name in group.commands:
                 click.echo(
