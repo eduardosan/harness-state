@@ -199,7 +199,7 @@ jobs:
 
       - name: Upload dos Artefatos de Avaliação da Tag
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tag-evaluation-report-${{ steps.release-info.outputs.tag }}
           path: release_artifacts/evaluation_report.json
