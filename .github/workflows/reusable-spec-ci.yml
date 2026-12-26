@@ -65,7 +65,7 @@ jobs:
 
       - name: Cache de Resultados dos Evals
         id: eval-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .harness/eval_cache_passed
           key: ${{ inputs.cache-prefix || 'evals-guidelines' }}-${{ steps.guideline-hash.outputs.hash }}
