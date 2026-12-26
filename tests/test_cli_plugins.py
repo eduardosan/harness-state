@@ -145,3 +145,76 @@ def test_binario_harness_lista_comandos_de_plugin_na_ajuda(
     result = CliRunner().invoke(main, ["--help"])
     assert result.exit_code == 0
     assert "setup" in result.output
+
+
+def test_load_plugins_merges_bug_group_and_upgrades_standalone_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Business Rule: plugin `bug` mescla subcomandos e promove fallbacks `plan`/`finish` sem avisos."""
+    plugin_plan = click.Command("plan", help="plugin plan")
+    plugin_finish = click.Command("finish", help="plugin finish")
+
+    def register_bug(group: click.Group) -> None:
+        bug_group = click.Group("bug", help="plugin bug")
+        bug_group.add_command(plugin_plan, name="plan")
+        bug_group.add_command(plugin_finish, name="finish")
+        for sub_name in ("logs", "ready", "verify-repro", "run", "rca"):
+            bug_group.add_command(click.Command(sub_name, help=f"plugin {sub_name}"))
+        group.add_command(bug_group, name="bug")
+
+    fake_ep: Any = type(
+        "EP", (), {"name": "flywheel", "load": lambda self: register_bug}
+    )()
+    monkeypatch.setattr(cli_module, "list_available_plugins", lambda: [fake_ep])
+
+    root = click.Group("main")
+    public_bug = click.Group("bug", help="standalone bug")
+    public_bug.add_command(click.Command("plan", help="standalone plan"))
+    public_bug.add_command(click.Command("finish", help="standalone finish"))
+    root.add_command(public_bug, name="bug")
+
+    cli_module.load_plugins_into(root)
+
+    merged_bug = root.commands["bug"]
+    assert isinstance(merged_bug, click.Group)
+    assert {"logs", "ready", "verify-repro", "run", "rca", "plan", "finish"} <= set(
+        merged_bug.commands
+    )
+    assert merged_bug.commands["plan"] is plugin_plan
+    assert merged_bug.commands["finish"] is plugin_finish
+    captured = capsys.readouterr()
+    assert captured.err == ""
+
+
+def test_load_plugins_merges_spec_group_without_overriding_public_subcommands(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Business Rule: plugin `spec` adiciona subcomandos ausentes sem sobrescrever comandos públicos."""
+    public_status = click.Command("status", help="public spec status")
+
+    def register_spec(group: click.Group) -> None:
+        spec_group = click.Group("spec", help="plugin spec")
+        spec_group.add_command(click.Command("status", help="plugin spec status"))
+        spec_group.add_command(click.Command("run", help="plugin spec run"))
+        group.add_command(spec_group, name="spec")
+
+    fake_ep: Any = type(
+        "EP", (), {"name": "flywheel", "load": lambda self: register_spec}
+    )()
+    monkeypatch.setattr(cli_module, "list_available_plugins", lambda: [fake_ep])
+
+    root = click.Group("main")
+    public_spec = click.Group("spec", help="public spec")
+    public_spec.add_command(public_status, name="status")
+    root.add_command(public_spec, name="spec")
+
+    cli_module.load_plugins_into(root)
+
+    merged_spec = root.commands["spec"]
+    assert isinstance(merged_spec, click.Group)
+    assert merged_spec.commands["status"] is public_status
+    assert "run" in merged_spec.commands
+    captured = capsys.readouterr()
+    assert captured.err == ""

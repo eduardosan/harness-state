@@ -15,6 +15,7 @@ SECTION_MARKERS = (
     "4. **Local da Spec (SSOT):**",
     "5. **Infraestrutura Gerenciada (Acesso Remoto Restrito):**",
     "6. **Governança e Sincronização Obrigatória de Prompts (Langfuse SSOT):**",
+    "7. **Proibido Escrever na `main` & Finalização Obrigatória com PR:**",
 )
 
 
@@ -122,3 +123,11 @@ def test_guidelines_block_compact_mcp_first() -> None:
     assert "CODER" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "RCA_INVESTIGATOR" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "IDIOM_REVIEWER" in SUPERPOWERS_GUIDELINES_BLOCK
+
+
+def test_block_proibe_escrever_na_main_e_exige_pr() -> None:
+    """Business Rule: diretrizes proíbem escrever na main e exigem finalizar com PR."""
+    assert "Em hipótese nenhuma escreva/edite arquivos" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "gh pr create" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "git push -u origin" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "branch dedicada" in SUPERPOWERS_GUIDELINES_BLOCK
