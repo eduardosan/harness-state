@@ -817,7 +817,7 @@ def test_agent_runner_continue_session_flags(tmp_path: Path) -> None:
         name="Google Antigravity CLI",
         binary_path="/usr/local/bin/agy",
         description="agy",
-        default_model="gemini-3.8-flash-high",
+        default_model="Gemini Neon (High)",
     )
     runner.run_prompt(
         agent=agy_agent,

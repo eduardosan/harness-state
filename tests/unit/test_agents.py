@@ -904,6 +904,75 @@ def test_agent_detector_prioritizes_gemini_bin_for_agy_cli() -> None:
     )
 
 
+def test_detect_antigravity_leaves_default_model_unset_without_env_var(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Sem ANTIGRAVITY_MODEL definido ou com valor vazio, detect_antigravity não deve forçar modelo hardcoded e _build_antigravity_command deve omitir --model para usar o padrão do próprio CLI agy."""
+    from harness_state.agents import KNOWN_AGENTS
+
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\necho agy\n", encoding="utf-8")
+    fake_agy.chmod(0o755)
+    fake_resolver = MappingResolver({"agy": str(fake_agy)})
+
+    assert KNOWN_AGENTS["antigravity"].default_model is None
+    assert KNOWN_AGENTS["antigravity"].env_vars["ANTIGRAVITY_MODEL"] == ""
+
+    for env_map in ({}, {"ANTIGRAVITY_MODEL": "   "}):
+        detector = AgentDetector(
+            additional_paths=[str(tmp_path)],
+            path_resolver=fake_resolver,
+            environ=env_map,
+        )
+        detected = detector.detect_antigravity()
+        assert detected is not None
+        assert detected.default_model is None
+        assert "padrão do CLI" in detected.description
+
+        runner = AgentRunner(environ=env_map)
+        cmd, _ = runner._build_antigravity_command(
+            agent=detected,
+            prompt_text="teste",
+            task_label="agy-default",
+            continue_session=False,
+            is_agy_cli=True,
+        )
+        assert "--model" not in cmd
+
+
+def test_detect_antigravity_respects_explicit_antigravity_model_env_var(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Quando ANTIGRAVITY_MODEL estiver definido explicitamente, detect_antigravity deve repassá-lo em default_model e _build_antigravity_command deve incluir --model com esse valor."""
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\necho agy\n", encoding="utf-8")
+    fake_agy.chmod(0o755)
+    fake_resolver = MappingResolver({"agy": str(fake_agy)})
+    env_map = {"ANTIGRAVITY_MODEL": "Gemini Neon (High)"}
+
+    detector = AgentDetector(
+        additional_paths=[str(tmp_path)],
+        path_resolver=fake_resolver,
+        environ=env_map,
+    )
+    detected = detector.detect_antigravity()
+    assert detected is not None
+    assert detected.default_model == "Gemini Neon (High)"
+    assert "Gemini Neon (High)" in detected.description
+
+    runner = AgentRunner(environ=env_map)
+    cmd, _ = runner._build_antigravity_command(
+        agent=detected,
+        prompt_text="teste",
+        task_label="agy-explicit",
+        continue_session=False,
+        is_agy_cli=True,
+    )
+    assert "--model" in cmd
+    model_idx = cmd.index("--model")
+    assert cmd[model_idx + 1] == "Gemini Neon (High)"
+
+
 
 
 
