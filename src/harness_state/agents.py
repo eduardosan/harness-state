@@ -53,12 +53,12 @@ KNOWN_AGENTS: dict[str, AgentConfig] = {
     "antigravity": AgentConfig(
         id="antigravity",
         name="Google Antigravity CLI",
-        default_model="gemini-3.8-flash-high",
+        default_model=None,
         supported_modes=["stream-json", "agentapi", "language_server"],
         env_vars={
             "ANTIGRAVITY_LS_ADDRESS": "",
             "ANTIGRAVITY_CSRF_TOKEN": "",
-            "ANTIGRAVITY_MODEL": "gemini-3.8-flash-high",
+            "ANTIGRAVITY_MODEL": "",
         },
         capabilities=["stream-json", "transcript", "tools", "continue"],
     ),
@@ -243,17 +243,18 @@ class AgentDetector:
         for candidate in ["agy", "antigravity-cli"]:
             found = self.resolve_binary(candidate)
             if found is not None:
-                default_model = self.environ.get(
-                    "ANTIGRAVITY_MODEL", "gemini-3.8-flash-high"
+                raw_model = self.environ.get("ANTIGRAVITY_MODEL", "").strip()
+                default_model = raw_model or None
+                description = (
+                    f"Google Antigravity CLI oficial (agy - modelo: {default_model})"
+                    if default_model
+                    else "Google Antigravity CLI oficial (agy - modelo padrão do CLI)"
                 )
                 return DetectedAgent(
                     id="antigravity",
                     name="Google Antigravity CLI",
                     binary_path=found,
-                    description=(
-                        "Google Antigravity CLI oficial "
-                        f"(agy - modelo: {default_model})"
-                    ),
+                    description=description,
                     default_model=default_model,
                 )
 
