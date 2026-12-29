@@ -131,6 +131,8 @@ class RepoMetadata:
         role: Papel arquitetural (ex: shared-library, sdk, ai-agent).
         language: Linguagem do componente (python, ruby, go).
         depends_on: Lista de dependências declaradas.
+        ownership: Propriedade do repositório (`proprietary` ou `upstream-fork`).
+        modification_policy: Política de modificação (`standard` ou restrição explícita).
     """
 
     name: str
@@ -138,6 +140,8 @@ class RepoMetadata:
     role: str
     language: str
     depends_on: list[str] = field(default_factory=list)
+    ownership: str = "proprietary"
+    modification_policy: str = "standard"
 
 
 @dataclass
@@ -254,6 +258,8 @@ def load_manifest(manifest_path: Path) -> ManifestConfig:
 
     repos = []
     for entry in data.get("repositories", []):
+        ownership_raw = str(entry.get("ownership") or "proprietary").strip()
+        policy_raw = str(entry.get("modification_policy") or "standard").strip()
         repos.append(
             RepoMetadata(
                 name=entry.get("name", ""),
@@ -261,6 +267,8 @@ def load_manifest(manifest_path: Path) -> ManifestConfig:
                 role=entry.get("role", "unknown"),
                 language=entry.get("language", "python"),
                 depends_on=entry.get("depends_on", []),
+                ownership=ownership_raw or "proprietary",
+                modification_policy=policy_raw or "standard",
             )
         )
 
@@ -270,6 +278,83 @@ def load_manifest(manifest_path: Path) -> ManifestConfig:
         repositories=repos,
         ecosystem=str(data.get("ecosystem") or "").strip(),
     )
+
+
+def is_restricted_repo(repo_meta: RepoMetadata) -> bool:
+    """Indica se um repositório possui política de preservação upstream/vendor.
+
+    Args:
+        repo_meta: Metadados do repositório carregados do manifest.yaml.
+
+    Returns:
+        True quando `ownership` for upstream/vendor ou `modification_policy`
+        for diferente de `standard`.
+    """
+    ownership = repo_meta.ownership.strip().lower()
+    policy = repo_meta.modification_policy.strip().lower()
+    return ownership in {"upstream-fork", "vendor", "third-party"} or (
+        bool(policy) and policy != "standard"
+    )
+
+
+def find_restricted_repos_in_manifest(
+    manifest: ManifestConfig,
+) -> list[RepoMetadata]:
+    """Lista os repositórios restritos declarados no manifest.yaml.
+
+    Args:
+        manifest: Configuração de manifesto carregada do spec-hub.
+
+    Returns:
+        Lista de `RepoMetadata` que exigem proteção contra alterações arbitrárias.
+    """
+    return [repo for repo in manifest.repositories if is_restricted_repo(repo)]
+
+
+def repo_matches_target(repo_meta: RepoMetadata, target: str) -> bool:
+    """Verifica se um identificador alvo corresponde a um `RepoMetadata`.
+
+    Compara `repo_meta.repo` completo, `repo_meta.name` ou último segmento
+    após `/` em `repo_meta.repo`.
+
+    Args:
+        repo_meta: Metadados do repositório no manifesto.
+        target: Nome curto ou slug `org/repo` alvo.
+
+    Returns:
+        True quando houver correspondência exata com algum identificador do repositório.
+    """
+    cleaned = target.strip()
+    if not cleaned:
+        return False
+    short_repo = repo_meta.repo.split("/")[-1] if repo_meta.repo else ""
+    candidates = {item for item in (repo_meta.repo, repo_meta.name, short_repo) if item}
+    if cleaned in candidates:
+        return True
+    if "/" in cleaned and not repo_meta.repo:
+        return cleaned.split("/")[-1] in candidates
+    return False
+
+
+def find_restricted_wave_repos(
+    target_repos: list[str],
+    manifest: ManifestConfig,
+) -> list[RepoMetadata]:
+    """Filtra repositórios restritos do manifesto correspondentes aos alvos informados.
+
+    Args:
+        target_repos: Lista de repositórios (`org/repo` ou nome) avaliados.
+        manifest: Configuração do manifesto carregada do spec-hub.
+
+    Returns:
+        Lista de `RepoMetadata` restritos que correspondem a `target_repos`.
+    """
+    restricted = find_restricted_repos_in_manifest(manifest)
+    return [
+        repo_meta
+        for repo_meta in restricted
+        if any(repo_matches_target(repo_meta, target) for target in target_repos)
+    ]
 
 
 def load_product(path: Path) -> ProductModel:

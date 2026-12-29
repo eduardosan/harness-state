@@ -393,6 +393,85 @@ def resolve_plan_targets(
     return target_spec_id, target_title, parsed_subtasks
 
 
+def resolve_plan_manifest_path(
+    spec_file: str | None,
+    manifest_file: str | None,
+    specs_dir: Path | None,
+) -> Path | None:
+    """Localiza o arquivo manifest.yaml aplicável ao planejamento de uma spec.
+
+    Args:
+        spec_file: Caminho opcional do arquivo SPEC.md.
+        manifest_file: Caminho opcional do arquivo manifest.yaml.
+        specs_dir: Diretório opcional de especificações.
+
+    Returns:
+        Path para o manifest.yaml encontrado ou None.
+    """
+    if manifest_file:
+        candidate = Path(manifest_file)
+        if candidate.is_file():
+            return candidate
+    if spec_file:
+        spec_path = Path(spec_file)
+        for parent in (spec_path.parent, spec_path.parent.parent):
+            candidate = parent / "manifest.yaml"
+            if candidate.is_file():
+                return candidate
+    if specs_dir is not None:
+        for base in (specs_dir, specs_dir.parent):
+            candidate = base / "manifest.yaml"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def enforce_plan_upstream_fork_guard(
+    parsed_subtasks: dict[str, SubTask],
+    spec_file: str | None,
+    manifest_file: str | None,
+    specs_dir: Path | None,
+    allow_upstream_fork: bool,
+) -> None:
+    """Bloqueia planejamento em repositórios protegidos sem opt-in `--allow-upstream-fork`.
+
+    Args:
+        parsed_subtasks: Subtarefas extraídas da especificação.
+        spec_file: Caminho opcional do arquivo SPEC.md.
+        manifest_file: Caminho opcional do arquivo manifest.yaml.
+        specs_dir: Diretório opcional de especificações.
+        allow_upstream_fork: Flag de opt-in explícito para forks upstream.
+
+    Raises:
+        SystemExit: Com código 1 quando houver repositório restrito bloqueado.
+    """
+    if allow_upstream_fork or not parsed_subtasks:
+        return
+    manifest_path = resolve_plan_manifest_path(spec_file, manifest_file, specs_dir)
+    if manifest_path is None:
+        return
+    from harness_state.change_orchestrator import (
+        check_upstream_fork_guard,
+        describe_restricted_repos,
+    )
+
+    planned_repos = [task.repo for task in parsed_subtasks.values() if task.repo]
+    blocked = check_upstream_fork_guard(
+        planned_repos,
+        manifest_path.parent,
+        allow_upstream_fork=False,
+    )
+    if not blocked:
+        return
+    details = describe_restricted_repos(planned_repos, manifest_path.parent)
+    console.print(
+        f"[bold red]Erro:[/bold red] Planejamento bloqueado para repositório(s) "
+        f"protegido(s) ({details}). Use [bold]--allow-upstream-fork[/bold] "
+        "apenas quando explicitamente autorizado."
+    )
+    raise SystemExit(1)
+
+
 async def run_plan(
     spec_file: str | None = None,
     spec_id: str | None = None,
@@ -402,6 +481,7 @@ async def run_plan(
     store: StateStoreProtocol | None = None,
     specs_dir: Path | None = None,
     force_new: bool = False,
+    allow_upstream_fork: bool = False,
 ) -> None:
     """Planeja ou registra uma especificação a partir de parâmetros ou arquivo markdown.
 
@@ -414,6 +494,7 @@ async def run_plan(
         store: Instância opcional de persistência.
         specs_dir: Diretório opcional de especificações.
         force_new: Se True, ignora sugestão de evolução de spec existente.
+        allow_upstream_fork: Se True, libera planejamento em repositórios upstream-fork.
     """
     if (
         title
@@ -432,6 +513,14 @@ async def run_plan(
     if targets is None:
         return
     target_spec_id, target_title, parsed_subtasks = targets
+
+    enforce_plan_upstream_fork_guard(
+        parsed_subtasks=parsed_subtasks,
+        spec_file=spec_file,
+        manifest_file=manifest_file,
+        specs_dir=specs_dir,
+        allow_upstream_fork=allow_upstream_fork,
+    )
 
     if not target_spec_id:
         console.print("[bold red]Erro:[/bold red] Identificador da spec não informado.")
@@ -725,6 +814,12 @@ def update(
     default=False,
     help="Força criação de nova spec ignorando correspondência existente",
 )
+@click.option(
+    "--allow-upstream-fork",
+    is_flag=True,
+    default=False,
+    help="Permite planejar tarefas em repositórios protegidos por política upstream-fork",
+)
 def plan(
     spec_file: str | None,
     manifest_file: str | None,
@@ -733,6 +828,7 @@ def plan(
     author: str,
     specs_dir: Path | None = None,
     force_new: bool = False,
+    allow_upstream_fork: bool = False,
 ) -> None:
     """Grava ou atualiza uma nova spec e suas sub-tarefas no barramento central."""
     asyncio.run(
@@ -744,6 +840,7 @@ def plan(
             author=author,
             specs_dir=specs_dir,
             force_new=force_new,
+            allow_upstream_fork=allow_upstream_fork,
         )
     )
 
@@ -1138,6 +1235,12 @@ def spec_update_cmd(
     default=False,
     help="Força criação de nova spec ignorando correspondência existente",
 )
+@click.option(
+    "--allow-upstream-fork",
+    is_flag=True,
+    default=False,
+    help="Permite planejar tarefas em repositórios protegidos por política upstream-fork",
+)
 def spec_plan_cmd(
     spec_file: str | None,
     manifest_file: str | None,
@@ -1146,6 +1249,7 @@ def spec_plan_cmd(
     author: str,
     specs_dir: Path | None,
     force_new: bool,
+    allow_upstream_fork: bool,
 ) -> None:
     """Planeja ou registra uma especificação no barramento central."""
     asyncio.run(
@@ -1157,6 +1261,7 @@ def spec_plan_cmd(
             author=author,
             specs_dir=specs_dir,
             force_new=force_new,
+            allow_upstream_fork=allow_upstream_fork,
         )
     )
 
@@ -1664,13 +1769,25 @@ main.add_command(hub_group)
     default=False,
     help="Modo CI não-interativo",
 )
-def install_cmd(project_path: Path, with_superpowers: bool, ci: bool) -> None:
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório opcional do spec-hub para sincronizar regras do ecossistema",
+)
+def install_cmd(
+    project_path: Path,
+    with_superpowers: bool,
+    ci: bool,
+    spec_hub_dir: Path | None,
+) -> None:
     """Instala templates de harness, skills de hub/spoke e Superpowers."""
     from harness_state.installer import install_module_harness
 
     res = install_module_harness(
         project_path,
         with_superpowers=False if ci else with_superpowers,
+        spec_hub_dir=spec_hub_dir,
     )
     console.print(
         f"[bold green]✓ Harness instalado com sucesso em {res.project_root} (linguagem: {res.language})[/bold green]"
@@ -2059,6 +2176,52 @@ def cap_build_catalog_cmd(spec_hub_dir: Path | None, with_dashboard: bool) -> No
         console.print(f"[bold green]✓[/bold green] {base_path.name} gerado.")
 
 
+def warn_restricted_capability_owners(
+    capability_id: str,
+    target_hub: Path,
+    allow_upstream_fork: bool,
+) -> None:
+    """Emite aviso explícito em stderr quando `code_owners` incluir repo restrito.
+
+    Args:
+        capability_id: Identificador da capability alvo.
+        target_hub: Diretório raiz do spec-hub.
+        allow_upstream_fork: Flag de opt-in explícito para forks upstream.
+    """
+    if allow_upstream_fork or not (target_hub / "manifest.yaml").is_file():
+        return
+    from harness_state.capabilities import load_all_capability_nodes
+    from harness_state.change_orchestrator import (
+        check_upstream_fork_guard,
+        describe_restricted_repos,
+    )
+
+    capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
+    target_cap = next(
+        (cap for cap in capabilities if cap.capability_id == capability_id),
+        None,
+    )
+    if target_cap is None:
+        return
+    owner_repos = [owner.repo for owner in target_cap.code_owners if owner.repo]
+    if not owner_repos:
+        return
+    restricted = check_upstream_fork_guard(
+        owner_repos,
+        target_hub,
+        allow_upstream_fork=False,
+    )
+    if not restricted:
+        return
+    details = describe_restricted_repos(owner_repos, target_hub)
+    click.echo(
+        f"Aviso: a capability '{capability_id}' possui code_owners em repositório(s) "
+        f"protegido(s) por política upstream-fork ({details}). "
+        "Priorize alterações na camada proprietária ou use --allow-upstream-fork apenas se autorizado.",
+        err=True,
+    )
+
+
 @cap_group.command(name="change")
 @click.argument("capability_id")
 @click.argument("intent")
@@ -2075,16 +2238,24 @@ def cap_build_catalog_cmd(spec_hub_dir: Path | None, with_dashboard: bool) -> No
     show_default=True,
     help="Tipo do Change Proposal",
 )
+@click.option(
+    "--allow-upstream-fork",
+    is_flag=True,
+    default=False,
+    help="Confirma autorização explícita para mudança envolvendo repositório upstream-fork",
+)
 def cap_change_cmd(
     capability_id: str,
     intent: str,
     spec_hub_dir: Path | None,
     change_type: str,
+    allow_upstream_fork: bool = False,
 ) -> None:
     """Descobre requisitos existentes e cria um Change Proposal em changes/active/."""
     from harness_state.spec.lifecycle import create_change_proposal
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    warn_restricted_capability_owners(capability_id, target_hub, allow_upstream_fork)
     engine = SpecDiscoveryEngine(
         specs_dir=target_hub / "specs",
         capabilities_dir=target_hub / "capabilities",
@@ -2812,6 +2983,12 @@ def change_approve_cmd(
     default=False,
     help="Execução não-interativa para CI/CD",
 )
+@click.option(
+    "--allow-upstream-fork",
+    is_flag=True,
+    default=False,
+    help="Permite executar ondas em repositórios protegidos por política upstream-fork",
+)
 def change_run_cmd(
     change_ref: str,
     spec_hub_dir: Path | None,
@@ -2820,6 +2997,7 @@ def change_run_cmd(
     live: bool,
     no_fail_first: bool,
     ci: bool,
+    allow_upstream_fork: bool,
 ) -> None:
     """Executa uma onda aprovada de `ChangeProposal` via `PydanticCoderRunner`."""
     from harness_state.change_orchestrator import (
@@ -2837,10 +3015,17 @@ def change_run_cmd(
         wave_number=wave,
         live_execution=live or ci,
         enforce_fail_first=not no_fail_first,
+        allow_upstream_fork=allow_upstream_fork,
     )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
     if result.get("blocked"):
-        raise SystemExit(2)
+        error_msg = (
+            result.get("error")
+            or result.get("gate_waiting")
+            or "Execução bloqueada."
+        )
+        click.echo(f"Erro: {error_msg}", err=True)
+        raise SystemExit(1)
 
 
 @change_group.command(name="verify")
