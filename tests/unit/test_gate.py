@@ -1,7 +1,12 @@
 """Testes unitários para o fechamento transacional do Cross-Repo Gate."""
 
+import ast
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from harness_state import gate, gate_trigger
 from harness_state.contracts import ContractValidationResult
 from harness_state.gate import (
     TransactionalGateClosure,
@@ -9,6 +14,7 @@ from harness_state.gate import (
     run_gate_cli,
     trigger_gate_if_ready,
 )
+from harness_state.sensors import config_git_filter, config_sensor
 
 
 class MockGateGitHubClient:
@@ -222,3 +228,23 @@ def test_gate_closure_promotes_prompts_to_production() -> None:
     mock_mgr.promote_to_production.assert_any_call(
         "paralax/support/pipeline_classifier"
     )
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_wave5_facades_preserve_reexports_and_contract_definitions() -> None:
+    """Business Rule: Fachadas da Onda 5 (config_sensor e gate) preservam re-exports e a definição AST de TransactionalGateClosure."""
+    for name in config_git_filter.__all__:
+        assert getattr(config_sensor, name) is getattr(config_git_filter, name)
+
+    for name in gate_trigger.__all__:
+        if name == "trigger_gate_if_ready":
+            continue
+        assert getattr(gate, name) is getattr(gate_trigger, name)
+
+    gate_tree = ast.parse(Path(gate.__file__ or "").read_text(encoding="utf-8"))
+    defined = {
+        node.name
+        for node in gate_tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    assert "TransactionalGateClosure" in defined
