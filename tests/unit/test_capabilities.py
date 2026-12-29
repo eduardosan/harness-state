@@ -1,11 +1,19 @@
 """Testes unitários para o extrator de capacidades da plataforma."""
 
+import ast
 import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
 
+from harness_state import (
+    capabilities,
+    capability_inspector,
+    capability_manifest,
+    judge,
+    judge_local,
+)
 from harness_state.capabilities import (
     BusinessCapability,
     CapabilityExtractor,
@@ -24,6 +32,19 @@ from harness_state.capabilities import (
     save_business_capability,
 )
 from harness_state.models import CapabilityNode, CodeOwnerRef
+from harness_state.sensors import (
+    modularity_ast,
+    modularity_graph,
+    modularity_metrics,
+    modularity_types,
+)
+from harness_state.spec import (
+    fanout,
+    fanout_filter,
+    fanout_merge,
+    fanout_reconcile,
+    fanout_slices,
+)
 
 
 def test_load_manifest_valid() -> None:
@@ -805,3 +826,42 @@ def test_sync_capability_preserves_existing_runtime_contracts_when_no_classes_ex
     assert synced.runtime_contracts == existing_contracts
     reloaded = load_business_capability(cap_file)
     assert reloaded.runtime_contracts == existing_contracts
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_wave3_facades_preserve_reexports_and_contract_definitions() -> None:
+    """Business Rule: Fachadas da Onda 3 (judge, spec.fanout, modularity_graph, capabilities) preservam re-exports e contratos AST."""
+    for name in judge_local.__all__:
+        if name == "evaluate_local_diff":
+            continue
+        assert getattr(judge, name) is getattr(judge_local, name)
+
+    for source_mod in (fanout_merge, fanout_filter, fanout_reconcile, fanout_slices):
+        for name in source_mod.__all__:
+            assert getattr(fanout, name) is getattr(source_mod, name)
+
+    for source_mod in (modularity_types, modularity_metrics, modularity_ast):
+        for name in source_mod.__all__:
+            assert getattr(modularity_graph, name) is getattr(source_mod, name)
+
+    for source_mod in (capability_manifest, capability_inspector):
+        for name in source_mod.__all__:
+            assert getattr(capabilities, name) is getattr(source_mod, name)
+
+    expected_defs = {
+        judge: {"evaluate_requirement_diff", "evaluate_language_diff"},
+        modularity_graph: {"GraphExtractor", "TreeSitterGraphExtractor"},
+        capabilities: {
+            "load_capability_markdown",
+            "build_catalog",
+            "generate_obsidian_base",
+        },
+    }
+    for facade_mod, required in expected_defs.items():
+        tree = ast.parse(Path(facade_mod.__file__ or "").read_text(encoding="utf-8"))
+        defined = {
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        }
+        assert required.issubset(defined)

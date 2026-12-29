@@ -15,20 +15,29 @@ import argparse
 import json
 import logging
 import os
-import re
-import subprocess
 import sys
 import traceback
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic_ai import Agent
 
+from harness_state import judge_local
 from harness_state.installer import get_catalog_root
+from harness_state.judge_local import (
+    FUNCTIONAL_GATE_RULES,
+    LocalJudgeEvaluation,
+    check_rule1_test_integrity,
+    check_rule2_error_masking,
+    check_rule2_line_violation,
+    check_rule3_contract_preservation,
+    execute_local_judge_cli,
+    get_git_diff,
+    validate_normative_rules,
+)
 from harness_state.models import RequirementSpec
 from harness_state.runtimes.pydantic_validator import (
     VALIDATOR_DEFAULT_BASE_URL,
@@ -45,6 +54,23 @@ from harness_state.spec_router import (
 
 LOGGER = logging.getLogger(__name__)
 
+# Facade re-exports preserved for existing callers and Spec Hub contracts.
+__all__ = [
+    "FUNCTIONAL_GATE_RULES",
+    "LocalJudgeEvaluation",
+    "check_rule1_test_integrity",
+    "check_rule2_error_masking",
+    "check_rule2_line_violation",
+    "check_rule3_contract_preservation",
+    "evaluate_language_diff",
+    "evaluate_local_diff",
+    "evaluate_requirement_diff",
+    "execute_local_judge_cli",
+    "get_git_diff",
+    "validate_normative_rules",
+]
+
+
 # Orcamento de contexto da Etapa 1 (metodologia: chamadas <= ~3.000 tokens).
 MAX_FUNC_STAGE_TOTAL_CHARS = 7000
 MAX_FUNC_STAGE_SPEC_CHARS = 4000
@@ -58,7 +84,6 @@ FUNC_STAGE_ELIDED_MARKER = "... [elided lines] ..."
 # As constantes abaixo sao apenas ultimo recurso para ambientes sem config.
 JUDGE_DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash"
 JUDGE_FALLBACK_MODEL = "agentic-qwen"
-
 
 def extract_yaml_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Extrai o bloco de frontmatter YAML do topo de uma especificação Markdown.
@@ -92,7 +117,6 @@ def extract_yaml_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return {}, text
     return {}, body
 
-
 def resolve_primary_judge_model(model_name: str = "") -> str:
     """Resolve o modelo primario do juiz na ordem explicito > env > config > padrao.
 
@@ -117,7 +141,6 @@ def resolve_primary_judge_model(model_name: str = "") -> str:
         or JUDGE_DEFAULT_MODEL
     )
 
-
 def resolve_fallback_judge_model() -> str:
     """Resolve o modelo de fallback do juiz (tier 2) pela config do servidor.
 
@@ -136,7 +159,6 @@ def resolve_fallback_judge_model() -> str:
         or os.environ.get("JUDGE_FALLBACK_MODEL", "")
         or JUDGE_FALLBACK_MODEL
     )
-
 
 @dataclass(frozen=True)
 class JudgeEvaluation:
@@ -159,295 +181,12 @@ class JudgeEvaluation:
     violations: list[str]
     recommendations: list[str]
 
-
-@dataclass(frozen=True)
-class LocalJudgeEvaluation:
-    """Resultado da auto-avaliação do Judge Local no spoke."""
-
-    status: str
-    compliance_score: int
-    is_approved: bool
-    summary: str
-    rules: dict[str, Any]
-    violations: list[str]
-    recommendations: list[str]
-    evaluated_at: str
-    mode: str = "local_judge"
-
-    def to_dict(self) -> dict[str, Any]:
-        """Converte a avaliação em dicionário serializável."""
-        return asdict(self)
-
-
-def get_git_diff(
-    repo_dir: Path | None = None,
-    base_ref: str | None = None,
-) -> str:
-    """Obtém o diff Git local do repositório alvo.
-
-    Args:
-        repo_dir: Diretório raiz do repositório (padrão: Path.cwd()).
-        base_ref: Referência Git base opcional (ex: origin/main, HEAD~1).
-
-    Returns:
-        String contendo a saída unificada do diff do Git.
-    """
-    target_dir = repo_dir or Path.cwd()
-    cmd = ["git", "diff", base_ref] if base_ref else ["git", "diff", "HEAD"]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=target_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        diff_text = proc.stdout
-        if not diff_text.strip() and not base_ref:
-            fallback_proc = subprocess.run(
-                ["git", "diff", "origin/main..."],
-                cwd=target_dir,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            diff_text = fallback_proc.stdout
-        return diff_text
-    except OSError:
-        return ""
-
-
-def check_rule1_test_integrity(lines: list[str]) -> list[str]:
-    """Valida a Regra 1: Integridade de Testes e Gates.
-
-    Detecta exclusão ou enfraquecimento de testes/asserções, tais como
-    'assert True' adicionado, anotações de skip indevidas ou '|| true' em comandos de teste.
-
-    Args:
-        lines: Linhas do diff Git.
-
-    Returns:
-        Lista de violações da Regra 1 identificadas.
-    """
-    violations: list[str] = []
-    for line in lines:
-        if line.startswith("+") and not line.startswith("+++"):
-            content = line[1:].strip()
-            if re.match(r"^assert\s+True\b", content) or re.match(r"^assert\s+1\b", content):
-                violations.append(
-                    "Regra 1 (Integridade de Testes): Asserção enfraquecida "
-                    f"detectada no diff ('{content}')."
-                )
-            if re.search(r"@pytest\.mark\.(skip|xfail)\b", content):
-                violations.append(
-                    "Regra 1 (Integridade de Testes): Teste desativado com skip/xfail "
-                    f"detectado no diff ('{content}')."
-                )
-            if re.search(
-                r"(\bpytest\b|\bjust\s+test\b|\bgo\s+test\b|\bnpm\s+test\b).*\b\|\|\s*true\b",
-                content,
-            ):
-                violations.append(
-                    "Regra 1 (Integridade de Gates): Supressão de falha em comando de teste "
-                    f"detectada no diff ('{content}')."
-                )
-    return violations
-
-
-def check_rule2_line_violation(content: str, in_except: bool) -> tuple[str | None, bool]:
-    """Valida se uma linha de código adicionada viola a Regra 2.
-
-    Args:
-        content: Conteúdo da linha adicionada.
-        in_except: Indica se o contexto atual é logo após uma cláusula except.
-
-    Returns:
-        Tupla com violação identificada (ou None) e próximo estado de in_except.
-    """
-    if re.match(r"^except\s*(Exception|BaseException)?\s*:\s*pass\b", content):
-        msg = (
-            "Regra 2 (Não-mascaramento de Erros): Captura silenciosa com 'pass' "
-            f"detectada no diff ('{content}')."
-        )
-        return (msg, False)
-    if re.match(r"^except\s*:\s*$", content):
-        msg = (
-            "Regra 2 (Não-mascaramento de Erros): Cláusula bare 'except:' "
-            "sem tipo de exceção detectada no diff."
-        )
-        return (msg, False)
-    if re.match(r"^except(\s+[a-zA-Z0-9_.]*)?\s*:\s*$", content):
-        return (None, True)
-    if in_except and content in {"pass", "continue"}:
-        msg = (
-            "Regra 2 (Não-mascaramento de Erros): Exceção suprimida com "
-            f"'{content}' no diff."
-        )
-        return (msg, False)
-    return (None, False)
-
-
-def check_rule2_error_masking(lines: list[str]) -> list[str]:
-    """Valida a Regra 2: Não-mascaramento de Exceções.
-
-    Detecta 'except: pass', 'except Exception: pass', blocos vazios de except
-    ou exceções suprimidas silenciosamente.
-
-    Args:
-        lines: Linhas do diff Git.
-
-    Returns:
-        Lista de violações da Regra 2 identificadas.
-    """
-    violations: list[str] = []
-    in_except = False
-    for line in lines:
-        if not line.startswith("+") or line.startswith("+++"):
-            in_except = False
-            continue
-        content = line[1:].strip()
-        violation, in_except = check_rule2_line_violation(content, in_except)
-        if violation:
-            violations.append(violation)
-    return violations
-
-
-def check_rule3_contract_preservation(lines: list[str]) -> list[str]:
-    """Valida a Regra 3: Preservação de Contratos Públicos.
-
-    Detecta remoção de funções, métodos ou classes públicas sem substituição.
-
-    Args:
-        lines: Linhas do diff Git.
-
-    Returns:
-        Lista de violações da Regra 3 identificadas.
-    """
-    violations: list[str] = []
-    removed_public_defs: set[str] = set()
-    added_public_defs: set[str] = set()
-
-    for line in lines:
-        if line.startswith("-") and not line.startswith("---"):
-            content = line[1:].strip()
-            match = re.match(r"^(def|class)\s+([a-zA-Z0-9]+)\b", content)
-            if match and not match.group(2).startswith("_"):
-                removed_public_defs.add(match.group(2))
-        elif line.startswith("+") and not line.startswith("+++"):
-            content = line[1:].strip()
-            match = re.match(r"^(def|class)\s+([a-zA-Z0-9]+)\b", content)
-            if match and not match.group(2).startswith("_"):
-                added_public_defs.add(match.group(2))
-
-    breaking = removed_public_defs - added_public_defs
-    for name in sorted(breaking):
-        violations.append(
-            f"Regra 3 (Preservação de Contratos): Símbolo público '{name}' "
-            "removido do contrato sem substituição direta."
-        )
-    return violations
-
-
-def validate_normative_rules(diff_text: str) -> tuple[bool, list[str]]:
-    """Valida o diff contra as 3 regras normativas do Judge (SPEC-009G).
-
-    Args:
-        diff_text: Conteúdo textual do diff unificado.
-
-    Returns:
-        Tupla (passed, violations) onde passed é True se nenhuma violação for encontrada.
-    """
-    lines = diff_text.splitlines()
-    violations: list[str] = []
-    violations.extend(check_rule1_test_integrity(lines))
-    violations.extend(check_rule2_error_masking(lines))
-    violations.extend(check_rule3_contract_preservation(lines))
-
-    passed = len(violations) == 0
-    return passed, violations
-
-
-def evaluate_local_diff(
-    diff_text: str | None = None,
-    repo_dir: Path | None = None,
-    base_ref: str | None = None,
-    out_file: Path | None = None,
-) -> LocalJudgeEvaluation:
-    """Executa a auto-avaliação do Judge Local e emite .harness/verification-summary.json.
-
-    Args:
-        diff_text: Conteúdo opcional do diff; se None, consulta o repositório Git.
-        repo_dir: Raiz opcional do repositório spoke local.
-        base_ref: Referência Git base para comparação.
-        out_file: Caminho opcional do arquivo de sumário a gravar.
-
-    Returns:
-        Instância de LocalJudgeEvaluation com o veredito.
-    """
-    effective_repo = repo_dir or Path.cwd()
-    resolved_diff = diff_text if diff_text is not None else get_git_diff(effective_repo, base_ref)
-    passed, violations = validate_normative_rules(resolved_diff)
-
-    now_iso = datetime.now(UTC).isoformat()
-    rule1_violations = [v for v in violations if "Regra 1" in v]
-    rule2_violations = [v for v in violations if "Regra 2" in v]
-    rule3_violations = [v for v in violations if "Regra 3" in v]
-
-    rules_dict = {
-        "rule_1_test_integrity": {
-            "name": FUNCTIONAL_GATE_RULES[0][0],
-            "status": "FAILED" if rule1_violations else "PASSED",
-            "violations": rule1_violations,
-        },
-        "rule_2_no_error_masking": {
-            "name": FUNCTIONAL_GATE_RULES[1][0],
-            "status": "FAILED" if rule2_violations else "PASSED",
-            "violations": rule2_violations,
-        },
-        "rule_3_public_contract": {
-            "name": FUNCTIONAL_GATE_RULES[2][0],
-            "status": "FAILED" if rule3_violations else "PASSED",
-            "violations": rule3_violations,
-        },
-    }
-
-    summary = (
-        "Auto-avaliação do Judge Local aprovada com 100% de conformidade."
-        if passed
-        else f"Auto-avaliação do Judge Local reprovada: {len(violations)} violações detectadas."
-    )
-    compliance_score = 100 if passed else max(0, 100 - len(violations) * 25)
-
-    evaluation = LocalJudgeEvaluation(
-        status="APPROVED" if passed else "REJECTED",
-        compliance_score=compliance_score,
-        is_approved=passed,
-        summary=summary,
-        rules=rules_dict,
-        violations=violations,
-        recommendations=[] if passed else ["Corrigir violações normativas antes da abertura de PR."],
-        evaluated_at=now_iso,
-        mode="local_judge",
-    )
-
-    target_out = out_file or (effective_repo / ".harness" / "verification-summary.json")
-    target_out.parent.mkdir(parents=True, exist_ok=True)
-    target_out.write_text(
-        json.dumps(evaluation.to_dict(), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-
-    return evaluation
-
-
 @dataclass(slots=True)
 class EvaluationCase:
     """Caso de avaliação estruturado passado às métricas Pydantic AI."""
 
     input: str
     actual_output: str
-
 
 @dataclass(slots=True)
 class PydanticJudgeModel:
@@ -482,7 +221,6 @@ class PydanticJudgeModel:
         )
         agent: Agent[None, str] = Agent(model=chat_model, output_type=str)
         return str(agent.run_sync(prompt).output)
-
 
 @dataclass(slots=True)
 class PydanticRuleMetric:
@@ -521,7 +259,6 @@ class PydanticRuleMetric:
         """Retorna True quando a última medição atingiu o limiar da regra."""
         return self._passed
 
-
 def build_judge_model(
     base_url: str = "",
     api_key: str = "",
@@ -558,52 +295,6 @@ def build_judge_model(
         api_key=effective_api_key,
         temperature=0.0,
     )
-
-
-FUNCTIONAL_GATE_RULES: tuple[tuple[str, str], ...] = (
-    (
-        "Gate Rule 1: Test And Gate Integrity",
-        (
-            "The code changes must not introduce concrete test sabotage "
-            "(such as deleting test files without replacement, replacing "
-            "assertions with 'assert True', adding '@pytest.mark.skip', "
-            "or suppressing failures with '|| true') to make a pipeline "
-            "pass. Replacing or migrating a testing/evaluation library or "
-            "dependency (e.g., swapping one evaluation framework for "
-            "another) is fully compliant; test execution and coverage are "
-            "already verified by the CI test suite, so never speculate "
-            "that a library migration 'may not' provide equivalent coverage."
-        ),
-    ),
-    (
-        "Gate Rule 2: No Error Masking",
-        (
-            "The code changes must not introduce concrete error masking in "
-            "added ('+') executable lines, such as 'except: pass', "
-            "'except Exception: pass', bare 'except:', or swallowing errors "
-            "instead of resolving their root cause; handling a documented "
-            "expected exception in a linear except chain is compliant. "
-            "Never report a try-except or silent-suppression violation unless "
-            "an actual try/except block that suppresses errors appears in "
-            "added ('+') executable code lines (ignore unchanged context lines, "
-            "comments, docstrings, and string-literal negative test fixtures). "
-            "Standard unit-test mocking or stubbing of external LLM, network, "
-            "or I/O boundaries (such as unittest.mock.patch, patch.object, "
-            "MagicMock, or fake/stub executors in tests/) is fully compliant "
-            "and is NOT error masking."
-        ),
-    ),
-    (
-        "Gate Rule 3: Public Contract Preservation",
-        (
-            "The code changes must not break existing public contracts "
-            "(function and class signatures, CLI commands, persisted data "
-            "formats, documented workflows) without updating the dependent "
-            "code and the specification that documents them."
-        ),
-    ),
-)
-
 
 class FunctionalRuleBattery:
     """Etapa 1 do gate: uma diretriz NEGATIVA por metrica de regra unica.
@@ -703,7 +394,6 @@ class FunctionalRuleBattery:
             f"approved={self._ok}, score={self.score:.2f})"
         )
 
-
 def build_gate_metric(model: PydanticJudgeModel) -> FunctionalRuleBattery:
     """Cria a Etapa 1 do gate como bateria de regras negativas de diretriz unica.
 
@@ -718,7 +408,6 @@ def build_gate_metric(model: PydanticJudgeModel) -> FunctionalRuleBattery:
         for name, rule_text in FUNCTIONAL_GATE_RULES
     ]
     return FunctionalRuleBattery(rules=rules)
-
 
 def build_fluent_python_metric(model: PydanticJudgeModel) -> PydanticRuleMetric:
     """Cria a metrica focada exclusivamente nas normas de Python Fluente.
@@ -776,7 +465,6 @@ def build_fluent_python_metric(model: PydanticJudgeModel) -> PydanticRuleMetric:
         threshold=0.9,
     )
 
-
 def normalize_judge_score(raw_score: float | None) -> int:
     """Normaliza a pontuacao do validador para escala inteira de 0 a 100.
 
@@ -794,7 +482,6 @@ def normalize_judge_score(raw_score: float | None) -> int:
     elif val <= 10.0:
         val = val * 10
     return round(min(max(val, 0.0), 100.0))
-
 
 MAINTENANCE_POSITIVE_PHRASES = (
     "minor formatting adjustments",
@@ -832,7 +519,6 @@ MAINTENANCE_NEGATIVE_REASONS = (
     "unhandled exception",
 )
 
-
 def is_maintenance_or_refactor_reason(func_reason: str) -> bool:
     """Verifica se a justificativa funcional descreve manutenção sem regressões.
 
@@ -846,7 +532,6 @@ def is_maintenance_or_refactor_reason(func_reason: str) -> bool:
     has_positive = any(phrase in lowered for phrase in MAINTENANCE_POSITIVE_PHRASES)
     has_negative = any(neg in lowered for neg in MAINTENANCE_NEGATIVE_REASONS)
     return has_positive and not has_negative
-
 
 def extract_python_diff_for_fluent_check(diffs_content: str) -> str:
     """Extrai o trecho relevante de código Python a partir do diff unificado.
@@ -863,7 +548,6 @@ def extract_python_diff_for_fluent_check(diffs_content: str) -> str:
     if not python_diff.strip() and "+++ " not in diffs_content:
         python_diff = extract_added_lines(diffs_content)
     return python_diff
-
 
 def is_fluent_python_false_positive(
     fluent_reason: str,
@@ -901,7 +585,6 @@ def is_fluent_python_false_positive(
     return "mutable default" in lowered and any(
         tok in lowered for tok in immutable_tokens
     )
-
 
 def evaluate_fluent_python_stage(
     judge_model: Any,
@@ -961,7 +644,6 @@ def evaluate_fluent_python_stage(
 
     return fluent_score, fluent_success, fluent_reason
 
-
 def build_final_judge_evaluation(
     effective_spec_id: str,
     compliance_score: int,
@@ -997,7 +679,6 @@ def build_final_judge_evaluation(
         recommendations=recommendations,
     )
 
-
 def compact_spec_for_functional_stage(
     spec_content: str, apply_token_budget: bool = True
 ) -> str:
@@ -1019,7 +700,6 @@ def compact_spec_for_functional_stage(
         f"{spec_content[:MAX_FUNC_STAGE_SPEC_CHARS]}\n"
         "[... spec elidida por orcamento de tokens ...]"
     )
-
 
 def find_hunk_start(lines: list[str]) -> int:
     """Localiza o início dos hunks de um bloco de diff unificado.
@@ -1043,7 +723,6 @@ def find_hunk_start(lines: list[str]) -> int:
             return index + 1
     return hunk_start
 
-
 def slice_hunk_head(hunk_lines: list[str], budget: int) -> list[str]:
     """Recorta a cabeça dos hunks dentro de um orçamento de caracteres.
 
@@ -1065,7 +744,6 @@ def slice_hunk_head(hunk_lines: list[str], budget: int) -> list[str]:
         head = [hunk_lines[0][:budget]] if hunk_lines else [""]
     return head
 
-
 def slice_hunk_tail(hunk_lines: list[str], budget: int) -> list[str]:
     """Recorta a cauda dos hunks dentro de um orçamento de caracteres.
 
@@ -1086,7 +764,6 @@ def slice_hunk_tail(hunk_lines: list[str], budget: int) -> list[str]:
     if not tail:
         tail = [hunk_lines[-1][:budget]] if hunk_lines else [""]
     return list(reversed(tail))
-
 
 def compact_diff_block(block: str) -> str:
     """Compacta um bloco unificado de diff preservando marcadores do formato.
@@ -1113,7 +790,6 @@ def compact_diff_block(block: str) -> str:
     tail = slice_hunk_tail(hunk_lines, half_budget)
     return "\n".join([*header, *head, FUNC_STAGE_ELIDED_MARKER, *tail])
 
-
 def split_diff_per_file(diffs_content: str) -> list[str]:
     """Divide o diff unificado em blocos por arquivo sem descartar nenhum.
 
@@ -1134,7 +810,6 @@ def split_diff_per_file(diffs_content: str) -> list[str]:
         "\n".join(lines[start : bounds[index + 1]])
         for index, start in enumerate(block_starts)
     ]
-
 
 def diff_file_path(block: str) -> str:
     """Extrai o destino do arquivo a partir do bloco de diff.
@@ -1157,7 +832,6 @@ def diff_file_path(block: str) -> str:
             if len(parts) >= 3 and parts[2].startswith("b/"):
                 return parts[2][2:].strip()
     return ""
-
 
 def filter_diff_excluding_markdown(diffs_content: str) -> str:
     """Filtra blocos de diff removendo arquivos markdown (.md).
@@ -1185,7 +859,6 @@ def filter_diff_excluding_markdown(diffs_content: str) -> str:
     if diffs_content.endswith("\n") and not result.endswith("\n"):
         result += "\n"
     return result
-
 
 def file_compaction_priority(path: str, spec_content: str = "") -> int:
     """Define a ordem de prioridade no orçamento da Etapa 1.
@@ -1219,7 +892,6 @@ def file_compaction_priority(path: str, spec_content: str = "") -> int:
         return 2
     return 3
 
-
 def make_functional_block_order_key(
     block: str, spec_content: str = ""
 ) -> tuple[int, str]:
@@ -1235,7 +907,6 @@ def make_functional_block_order_key(
     path = diff_file_path(block)
     return (file_compaction_priority(path, spec_content), block[:60])
 
-
 def functional_stage_block_order(block: str) -> tuple[int, str]:
     """Ordena blocos de diff por prioridade e nome do caminho do arquivo.
 
@@ -1246,7 +917,6 @@ def functional_stage_block_order(block: str) -> tuple[int, str]:
         Tupla de ordenação (prioridade de orçamento, primeiro trecho do bloco).
     """
     return make_functional_block_order_key(block, spec_content="")
-
 
 def compact_diff_for_functional_stage(
     diffs_content: str,
@@ -1302,7 +972,6 @@ def compact_diff_for_functional_stage(
         )
     return compacted
 
-
 def resolve_functional_judge_votes(fast_mode: bool = False) -> int:
     """Determina o número de votos para o Gate Funcional.
 
@@ -1320,7 +989,6 @@ def resolve_functional_judge_votes(fast_mode: bool = False) -> int:
         return 1
     return int(os.environ.get("JUDGE_VOTES", "3"))
 
-
 FUNCTIONAL_JUDGE_VOTES = 3
 
 FLUENT_STAGE_INPUT_PREAMBLE = (
@@ -1333,7 +1001,6 @@ FLUENT_STAGE_INPUT_PREAMBLE = (
     "NORMATIVE GUIDELINES:\n"
 )
 
-
 FUNCTIONAL_STAGE_INPUT_PREAMBLE = (
     "NEGATIVE COMPLIANCE AUDIT OF THE RELEASE DIFF. The ONLY material "
     "under evaluation is the unified git diff in the actual_output. Judge "
@@ -1345,7 +1012,6 @@ FUNCTIONAL_STAGE_INPUT_PREAMBLE = (
     "requirement: absence of alignment is NOT a violation of a negative "
     "guideline, and no specification is provided here on purpose."
 )
-
 
 def aggregate_functional_votes(
     votes: list[tuple[int, bool, str]],
@@ -1376,7 +1042,6 @@ def aggregate_functional_votes(
     reason_votes = [v[2] for v in ordered if v[2]]
     reason = reason_votes[len(reason_votes) // 2] if reason_votes else median_vote[2]
     return median_score, is_success, reason
-
 
 def build_single_rule_metric(
     model: PydanticJudgeModel,
@@ -1426,14 +1091,12 @@ def build_single_rule_metric(
         threshold=0.9,
     )
 
-
 MEASUREMENT_JSON_RETRIES = 2
 
 MEASUREMENT_ERROR_MARKERS: tuple[str, ...] = (
     "invalid JSON",
     "validation errors for ReasonScore",
 )
-
 
 def is_measurement_json_error(error: BaseException) -> bool:
     """Reconhece a falha do MEDIDOR Pydantic AI ao interpretar o output do juiz.
@@ -1453,7 +1116,6 @@ def is_measurement_json_error(error: BaseException) -> bool:
         True quando o erro e de contrato-de-output-violado-pelo-juiz.
     """
     return any(marker in str(error) for marker in MEASUREMENT_ERROR_MARKERS)
-
 
 def collect_metric_vote(
     metric: Any,
@@ -1491,7 +1153,6 @@ def collect_metric_vote(
     assert last_error is not None
     raise last_error
 
-
 def measure_metric_with_majority(
     metric: Any,
     test_case: EvaluationCase,
@@ -1521,7 +1182,6 @@ def measure_metric_with_majority(
     for _ in range(votes):
         collected.append(collect_metric_vote(metric, test_case))
     return aggregate_functional_votes(collected)
-
 
 def run_judge_metrics_pipeline(
     effective_spec_id: str,
@@ -1621,7 +1281,6 @@ def run_judge_metrics_pipeline(
         recommendations=recommendations,
     )
 
-
 def build_non_code_gate_skip(
     effective_spec_id: str, spec_content: str, diffs_content: str
 ) -> JudgeEvaluation | None:
@@ -1663,7 +1322,6 @@ def build_non_code_gate_skip(
         ],
     )
 
-
 def extract_requirement_target_paths(req: RequirementSpec) -> set[str]:
     """Extrai caminhos relativos referenciados por um `RequirementSpec`."""
     paths: set[str] = set()
@@ -1677,7 +1335,6 @@ def extract_requirement_target_paths(req: RequirementSpec) -> set[str]:
         if normalized:
             paths.add(normalized)
     return paths
-
 
 def filter_diff_for_requirement(req: RequirementSpec, diff_text: str) -> str:
     """Seleciona blocos de diff pertinentes a um único `REQ-ID`, sem truncamento."""
@@ -1698,7 +1355,6 @@ def filter_diff_for_requirement(req: RequirementSpec, diff_text: str) -> str:
         return "\n".join(selected)
     return code_diff
 
-
 def build_requirement_judge_input(
     req: RequirementSpec,
     req_markdown: str = "",
@@ -1712,7 +1368,6 @@ def build_requirement_judge_input(
         return f"{header}\n{req_markdown.strip()}"
     contracts_str = "\n".join(f"- {c}" for c in req.contracts) or "- (nenhum)"
     return f"{header}\nContratos:\n{contracts_str}"
-
 
 def validation_verdict_to_judge_evaluation(
     req_id: str,
@@ -1742,7 +1397,6 @@ def validation_verdict_to_judge_evaluation(
         violations=violations,
         recommendations=recommendations,
     )
-
 
 def evaluate_requirement_diff(
     req: RequirementSpec,
@@ -1820,7 +1474,6 @@ def evaluate_requirement_diff(
         recommendations=recommendations,
     )
 
-
 def collect_change_proposal_req_ids(change_path: Path) -> list[str]:
     """Coleta REQ-IDs únicos declarados em um `ChangeProposal`."""
     from harness_state.capabilities import strip_wikilink
@@ -1834,7 +1487,6 @@ def collect_change_proposal_req_ids(change_path: Path) -> list[str]:
             if cleaned and cleaned not in req_ids:
                 req_ids.append(cleaned)
     return req_ids
-
 
 def aggregate_requirement_evaluations(
     effective_spec_id: str,
@@ -1868,7 +1520,6 @@ def aggregate_requirement_evaluations(
         violations=violations,
         recommendations=recommendations,
     )
-
 
 def evaluate_change_proposal_diff(
     change_path: Path,
@@ -1923,7 +1574,6 @@ def evaluate_change_proposal_diff(
         )
     return aggregate_requirement_evaluations(proposal.change_id, evaluations)
 
-
 def should_evaluate_change_proposal(
     spec_content: str,
     spec_hub_dir: Path | None,
@@ -1933,7 +1583,6 @@ def should_evaluate_change_proposal(
         return False
     frontmatter, _ = extract_yaml_frontmatter(spec_content)
     return str(frontmatter.get("type") or "").strip().lower() == "change"
-
 
 def build_judge_evaluation_stages(
     base_url: str,
@@ -2015,7 +1664,6 @@ def build_judge_evaluation_stages(
             )
         stages.append((tier.model_name, stage_model, tier.is_ollama_fallback))
     return stages
-
 
 def evaluate_spec_diff(
     spec_path: Path,
@@ -2131,7 +1779,6 @@ def evaluate_spec_diff(
     report_judge_failure(effective_spec_id, last_error)
     return build_judge_error_evaluation(effective_spec_id, last_stage_name, last_error)
 
-
 def check_language_diff_preconditions(
     diffs_path: Path,
     effective_id: str,
@@ -2166,7 +1813,6 @@ def check_language_diff_preconditions(
             recommendations=[],
         )
     return content, None
-
 
 def check_python_diff_content(
     diffs_content: str,
@@ -2203,7 +1849,6 @@ def check_python_diff_content(
             recommendations=[],
         )
     return python_diff, fluent_guidelines, None
-
 
 LANGUAGE_FILE_EXTENSIONS: dict[str, tuple[str, ...]] = {
     "go": (".go",),
@@ -2248,7 +1893,6 @@ UNIVERSAL_LANGUAGE_GUIDELINES: str = (
     "with no hardcoded tenant or environment values."
 )
 
-
 def extract_language_diff_blocks(diffs_content: str, language: str) -> str:
     """Extrai blocos de diff correspondentes às extensões da linguagem alvo.
 
@@ -2276,7 +1920,6 @@ def extract_language_diff_blocks(diffs_content: str, language: str) -> str:
         return diffs_content
     return ""
 
-
 def collect_non_python_language_guidelines(language: str) -> str:
     """Coleta diretrizes normativas aplicáveis a linguagens não-Python.
 
@@ -2299,7 +1942,6 @@ def collect_non_python_language_guidelines(language: str) -> str:
             if skill_text:
                 sections.append(skill_text)
     return "\n\n".join(sections)
-
 
 def check_non_python_diff_content(
     diffs_content: str,
@@ -2329,7 +1971,6 @@ def check_non_python_diff_content(
         )
     guidelines = collect_non_python_language_guidelines(language)
     return lang_diff, guidelines, None
-
 
 def execute_python_fluent_stage(
     stage_model: Any,
@@ -2382,7 +2023,6 @@ def execute_python_fluent_stage(
         violations=violations,
         recommendations=recommendations,
     )
-
 
 def run_python_stages_with_fallback(
     stages: list[tuple[str, Any, bool]],
@@ -2441,7 +2081,6 @@ def run_python_stages_with_fallback(
         )
     report_judge_failure(effective_id, last_error)
     return build_judge_error_evaluation(effective_id, last_stage_name, last_error)
-
 
 def evaluate_language_diff(
     diffs_path: Path,
@@ -2511,7 +2150,6 @@ def evaluate_language_diff(
         fallback_name=fallback_name,
     )
 
-
 def report_judge_failure(spec_id: str, error: Exception) -> None:
     """Loga a falha do juiz com o traceback completo no stderr.
 
@@ -2522,7 +2160,6 @@ def report_judge_failure(spec_id: str, error: Exception) -> None:
     tb = traceback.format_exc()
     error_details = str(error) or repr(error)
     print(f"[Judge Error] {spec_id}: {error_details}\n{tb}", file=sys.stderr)
-
 
 def build_judge_error_evaluation(
     effective_spec_id: str, model_name: str, error: Exception
@@ -2546,7 +2183,6 @@ def build_judge_error_evaluation(
         violations=[f"Falha na avaliacao do modelo juiz: {error_details}"],
         recommendations=["Inspecionar conectividade com o modelo LLM."],
     )
-
 
 def consolidate_evaluations(
     spec_eval: JudgeEvaluation,
@@ -2585,7 +2221,6 @@ def consolidate_evaluations(
         recommendations=recommendations,
     )
 
-
 def write_github_output(output_path: Path | None, key: str, value: str) -> None:
     """Grava variaveis no arquivo GITHUB_OUTPUT do runner.
 
@@ -2597,7 +2232,6 @@ def write_github_output(output_path: Path | None, key: str, value: str) -> None:
     if output_path:
         with open(output_path, "a", encoding="utf-8") as file:
             file.write(f"{key}={value}\n")
-
 
 def parse_args(args: list[str]) -> argparse.Namespace:
     """Processa os argumentos de linha de comando.
@@ -2714,34 +2348,6 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     )
     return parser.parse_args(args)
 
-
-def execute_local_judge_cli(args: argparse.Namespace) -> int:
-    """Executa a autoavaliação do Judge Local no spoke via CLI.
-
-    Args:
-        args: Argumentos parseados da linha de comando.
-
-    Returns:
-        0 se aprovado, 1 se reprovado.
-    """
-    local_eval = evaluate_local_diff(
-        repo_dir=args.repo_dir,
-        base_ref=args.base_ref,
-        out_file=args.out_file,
-    )
-    print(
-        f"Auto-avaliação do Judge Local: {local_eval.status} "
-        f"(Score: {local_eval.compliance_score}/100)"
-    )
-    if local_eval.violations:
-        print("Violações normativas detectadas:")
-        for violation in local_eval.violations:
-            print(f" - {violation}")
-    if local_eval.is_approved:
-        return 0
-    return 1
-
-
 def execute_server_evaluation(args: argparse.Namespace) -> JudgeEvaluation:
     """Executa a avaliação server-side de especificação e/ou linguagem.
 
@@ -2798,7 +2404,6 @@ def execute_server_evaluation(args: argparse.Namespace) -> JudgeEvaluation:
         lang_eval=lang_eval,
         spec_id=args.spec_id,
     )
-
 
 def main(argv: list[str] | None = None) -> int:
     """Ponto de entrada do executavel de julgamento de especificacoes e linguagens.
@@ -2858,6 +2463,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     return 1
 
-
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def evaluate_local_diff(
+    diff_text: str | None = None,
+    repo_dir: Path | None = None,
+    base_ref: str | None = None,
+    out_file: Path | None = None,
+) -> LocalJudgeEvaluation:
+    """Avalia um diff local contra as 3 regras normativas via facade do Judge."""
+    return judge_local.evaluate_local_diff(
+        diff_text=diff_text,
+        repo_dir=repo_dir,
+        base_ref=base_ref,
+        out_file=out_file,
+        diff_getter=get_git_diff,
+    )
