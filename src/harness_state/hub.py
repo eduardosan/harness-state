@@ -17,6 +17,7 @@ from harness_state.installer import (
     ensure_gitignore_isolation,
     get_catalog_root,
     install_agent_guidelines,
+    install_claude_agents,
     install_pre_commit_hook,
     install_sensors,
 )
@@ -135,6 +136,7 @@ def sync_hub_skills_and_sensors(
     target_skills_dir.mkdir(parents=True, exist_ok=True)
     copy_skill_group(catalog_root / "skills" / "common", target_skills_dir, hub_root)
     copy_skill_group(catalog_root / "skills" / "hub", target_skills_dir, hub_root)
+    install_claude_agents(hub_root)
     install_agent_guidelines(hub_root)
 
     if with_superpowers:

@@ -267,8 +267,8 @@ def test_install_agent_guidelines_redireciona_spec_para_pasta_specs(
 
     result = install_agent_guidelines(tmp_path)
 
-    assert set(result) == {"AGENTS.md", "CLAUDE.md"}
-    for name in ("AGENTS.md", "CLAUDE.md"):
+    assert set(result) == {"AGENTS.md", "CLAUDE.md", "GEMINI.md"}
+    for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
         content = (tmp_path / name).read_text(encoding="utf-8")
         assert "docs/superpowers/specs/" in content
         assert "<project>-spec-hub/specs/SPEC-XXX.md" in content

@@ -86,19 +86,31 @@ class ElasticsearchEndpointsConfig(BaseModel):
 
 
 class LLMEndpointsConfig(BaseModel):
-    """Endereços internos e externos do servidor LLM.
+    """Endereços internos e externos dos provedores LLM (`opencode → openrouter → ollama`).
 
     Attributes:
-        internal_base_url: Endpoint interno na rede privada da Cloud.
-        external_base_url: Endpoint público HTTPS para acesso externo.
+        internal_base_url: Endpoint interno do Ollama na rede privada da Cloud.
+        external_base_url: Endpoint público HTTPS do Ollama para acesso externo.
         default_model: Modelo configurado para codificação autônoma.
-        judge_model: Modelo utilizado pelo LLM-as-a-Judge (DeepEval).
+        judge_model: Modelo utilizado pelo LLM-as-a-Judge (`PydanticValidatorRunner`).
+        judge_fallback_model: Modelo de fallback Ollama do LLM-as-a-Judge.
+        opencode_base_url: Endpoint OpenAI-compatible do OpenCode Go.
+        opencode_model: Modelo padrão no OpenCode Go.
+        openrouter_base_url: Endpoint OpenAI-compatible do OpenRouter.
+        openrouter_model: Modelo padrão no OpenRouter (ex.: `openrouter/free`).
+        ollama_model: Modelo padrão no fallback local Ollama.
     """
 
     internal_base_url: str = ""
     external_base_url: str = ""
     default_model: str = ""
     judge_model: str = ""
+    judge_fallback_model: str = ""
+    opencode_base_url: str = ""
+    opencode_model: str = ""
+    openrouter_base_url: str = ""
+    openrouter_model: str = ""
+    ollama_model: str = ""
 
 
 class SpecHubConfig(BaseModel):

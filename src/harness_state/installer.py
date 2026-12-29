@@ -115,8 +115,32 @@ def upsert_guidelines_file(file_path: Path, block: str) -> bool:
     return False
 
 
+def install_claude_agents(project_root: Path) -> list[str]:
+    """Instala definições nativas de subagentes Claude Code em `.claude/agents/`.
+
+    Args:
+        project_root: Raiz do módulo local.
+
+    Returns:
+        Lista de caminhos relativos dos arquivos de agente instalados.
+    """
+    catalog_agents_dir = get_catalog_root() / "agents"
+    if not catalog_agents_dir.is_dir():
+        return []
+    target_agents_dir = project_root / ".claude" / "agents"
+    target_agents_dir.mkdir(parents=True, exist_ok=True)
+    installed: list[str] = []
+    for agent_file in sorted(catalog_agents_dir.glob("harness-*.md")):
+        if not agent_file.is_file():
+            continue
+        dest_file = target_agents_dir / agent_file.name
+        shutil.copy2(agent_file, dest_file)
+        installed.append(str(dest_file.relative_to(project_root)))
+    return installed
+
+
 def install_agent_guidelines(project_root: Path) -> list[str]:
-    """Garante a presença das diretrizes do Superpowers e SDD em AGENTS.md e CLAUDE.md.
+    """Garante as diretrizes do Superpowers e SDD em AGENTS.md, CLAUDE.md e GEMINI.md.
 
     Args:
         project_root: Raiz do módulo local.
@@ -125,13 +149,10 @@ def install_agent_guidelines(project_root: Path) -> list[str]:
         Lista de caminhos relativos atualizados ou criados.
     """
     updated_files: list[str] = []
-    agents_md = project_root / "AGENTS.md"
-    if upsert_guidelines_file(agents_md, SUPERPOWERS_GUIDELINES_BLOCK):
-        updated_files.append("AGENTS.md")
-
-    claude_md = project_root / "CLAUDE.md"
-    if upsert_guidelines_file(claude_md, SUPERPOWERS_GUIDELINES_BLOCK):
-        updated_files.append("CLAUDE.md")
+    for filename in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        doc_path = project_root / filename
+        if upsert_guidelines_file(doc_path, SUPERPOWERS_GUIDELINES_BLOCK):
+            updated_files.append(filename)
 
     return updated_files
 
@@ -332,6 +353,7 @@ def install_module_harness(
         installed_skills.extend(
             copy_skill_group(hub_skills_dir, target_skills_dir, resolved_root)
         )
+    installed_skills.extend(install_claude_agents(resolved_root))
     install_agent_guidelines(resolved_root)
 
     if with_superpowers:

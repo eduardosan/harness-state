@@ -9,6 +9,7 @@ from harness_state.installer import (
     copy_skill_group,
     get_catalog_root,
     install_agent_guidelines,
+    install_claude_agents,
     is_spec_hub_root,
 )
 
@@ -145,6 +146,7 @@ def install_superpowers_from_upstream(
             )
         )
 
+    installed_files.extend(install_claude_agents(resolved_root))
     guidelines_files = install_agent_guidelines(resolved_root)
     installed_files.extend(guidelines_files)
 

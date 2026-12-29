@@ -911,7 +911,7 @@ def evaluate_fluent_python_stage(
     """Executa a etapa de avaliação focada em Python Fluente via LLM.
 
     Args:
-        judge_model: Instância do modelo juiz DeepEval.
+        judge_model: Instância do modelo juiz Pydantic AI.
         fluent_guidelines: Diretrizes normativas coletadas.
         python_diff: Diff filtrado para código Python.
         func_score: Score funcional opcional de referência.
@@ -990,21 +990,22 @@ def build_final_judge_evaluation(
     )
 
 
-def compact_spec_for_functional_stage(spec_content: str) -> str:
-    """Compacta a especificacao para respeitar o orcamento da chamada da Etapa 1.
+def compact_spec_for_functional_stage(
+    spec_content: str, apply_token_budget: bool = True
+) -> str:
+    """Compacta a especificacao somente quando o orçamento de tokens está ativo (Ollama).
 
-    A documentação metodológica (§4.1) compromete cada chamada ao LLM em menos
-    de ~3.000 tokens. Especificações longas são truncadas de forma determinística
-    no início, mantendo as seções de requisitos canônicas: conteúdo completo
-    quando dentro do orçamento, prefixo [`... spec elidida ...`] caso contrário.
+    Quando `apply_token_budget=False` (OpenCode / OpenRouter), a especificação é
+    preservada integralmente sem truncamento.
 
     Args:
         spec_content: Conteúdo Markdown da especificação.
+        apply_token_budget: Quando True, aplica `MAX_FUNC_STAGE_SPEC_CHARS`.
 
     Returns:
-        String da especificação dentro do orçamento de tokens.
+        String da especificação (compactada apenas quando `apply_token_budget=True`).
     """
-    if len(spec_content) <= MAX_FUNC_STAGE_SPEC_CHARS:
+    if not apply_token_budget or len(spec_content) <= MAX_FUNC_STAGE_SPEC_CHARS:
         return spec_content
     return (
         f"{spec_content[:MAX_FUNC_STAGE_SPEC_CHARS]}\n"
@@ -1240,30 +1241,29 @@ def functional_stage_block_order(block: str) -> tuple[int, str]:
 
 
 def compact_diff_for_functional_stage(
-    diffs_content: str, spec_content: str = ""
+    diffs_content: str,
+    spec_content: str = "",
+    apply_token_budget: bool = True,
 ) -> str:
     """Compacta o diff consolidado para a Etapa 1 funcional (partição cirúrgica).
 
-    Diffs pequenos seguem íntegros. Para diffs multi-arquivo maiores que o
-    orçamento da metodologia, cada arquivo fornece seu bloco unificado
-    compactado (início/fim dos hunks), priorizando código-fonte e testes
-    referenciados na especificação, depois código geral `src/**.py`, testes
-    e documentação por último; todos os caminhos de arquivo permanecem visíveis
-    ao juiz, assim como os caminhos omitidos por orçamento. Arquivos markdown (.md)
-    são desconsiderados para não poluir nem confundir a avaliação de código do Gate.
+    Quando `apply_token_budget=False` (OpenCode / OpenRouter), o diff de código
+    segue integral sem truncamento. Para o fallback Ollama (`apply_token_budget=True`),
+    aplica compactação dentro de `MAX_FUNC_STAGE_TOTAL_CHARS`.
 
     Args:
         diffs_content: Texto integral do patch unificado.
         spec_content: Conteúdo opcional da especificação markdown para relevância.
+        apply_token_budget: Quando True, aplica limite de caracteres (fallback Ollama).
 
     Returns:
-        String compactada respeitando o orçamento de tokens da metodologia.
+        String do diff de código (compactada apenas quando `apply_token_budget=True`).
     """
     code_diff = filter_diff_excluding_markdown(diffs_content)
     if not code_diff:
         return ""
 
-    if len(code_diff) <= MAX_FUNC_STAGE_TOTAL_CHARS:
+    if not apply_token_budget or len(code_diff) <= MAX_FUNC_STAGE_TOTAL_CHARS:
         return code_diff
 
     blocks = split_diff_per_file(code_diff)
@@ -1428,7 +1428,7 @@ MEASUREMENT_ERROR_MARKERS: tuple[str, ...] = (
 
 
 def is_measurement_json_error(error: BaseException) -> bool:
-    """Reconhece a falha do MEDIDOR DeepEval ao interpretar o output do juiz.
+    """Reconhece a falha do MEDIDOR Pydantic AI ao interpretar o output do juiz.
 
     O juiz local (gemma4:e2b) provou-se instavel exatamente aqui: nas suites
     (snippets curtos) e 100% disciplina de schema; na Etapa 1 (input longo
@@ -1494,7 +1494,7 @@ def measure_metric_with_majority(
     Chamada única em juiz 7B é variável demais para um gate: a mediana do
     score normalizado e a maioria simples de sucesso filtram votos ruidosos
     sem alterar o limiar da métrica. É o primitivo compartilhado entre a
-    Etapa 1 do juiz e as suítes de avaliação DeepEval (`tests/evals/`).
+    Etapa 1 do juiz e as suítes de avaliação Pydantic AI (`tests/evals/`).
 
     Args:
         metric: Instância GEval configurada com o modelo do endpoint.
@@ -1522,6 +1522,7 @@ def run_judge_metrics_pipeline(
     judge_model: Any,
     functional_metric: Any,
     fluent_guidelines: str = "",
+    apply_token_budget: bool = False,
 ) -> JudgeEvaluation:
     """Executa a avaliação funcional do Gate e consolida o veredito.
 
@@ -1534,15 +1535,18 @@ def run_judge_metrics_pipeline(
         effective_spec_id: Identificador da especificação avaliada.
         spec_content: Conteúdo Markdown da especificação.
         diffs_content: Conteúdo integral dos diffs.
-        judge_model: Instância do modelo juiz DeepEval.
-        functional_metric: Métrica GEval funcional.
+        judge_model: Instância do modelo juiz Pydantic AI.
+        functional_metric: Métrica de regra funcional.
         fluent_guidelines: Diretrizes normativas legadas mantidas por compatibilidade.
+        apply_token_budget: Quando True (fallback Ollama), compacta diff por budget.
 
     Returns:
         Instância de `JudgeEvaluation` populada com o veredito funcional.
     """
     compacted_diff = compact_diff_for_functional_stage(
-        diffs_content, spec_content=spec_content
+        diffs_content,
+        spec_content=spec_content,
+        apply_token_budget=apply_token_budget,
     )
     if not compacted_diff.strip():
         return build_final_judge_evaluation(
@@ -1923,6 +1927,80 @@ def should_evaluate_change_proposal(
     return str(frontmatter.get("type") or "").strip().lower() == "change"
 
 
+def build_judge_evaluation_stages(
+    base_url: str,
+    api_key: str,
+    model: str,
+    fallback_model: str,
+) -> list[tuple[str, Any, bool]]:
+    """Monta a sequência deduplicada de estágios do Judge (`opencode → openrouter → ollama`)."""
+    from harness_state.runtimes.llm_tiers import (
+        LLMTierKind,
+        build_tier_pydantic_model,
+        is_opencode_model_name,
+        is_openrouter_model_name,
+        resolve_llm_tier_chain,
+    )
+
+    if (
+        model
+        and fallback_model
+        and not is_opencode_model_name(model)
+        and not is_openrouter_model_name(model)
+        and not is_opencode_model_name(fallback_model)
+        and not is_openrouter_model_name(fallback_model)
+    ):
+        primary_stage = (
+            model,
+            build_judge_model(
+                base_url=base_url,
+                api_key=api_key,
+                model_name=model,
+            ),
+            model == fallback_model,
+        )
+        if model == fallback_model:
+            return [primary_stage]
+        return [
+            primary_stage,
+            (
+                fallback_model,
+                build_judge_model(
+                    base_url=base_url,
+                    api_key=api_key,
+                    model_name=fallback_model,
+                ),
+                True,
+            ),
+        ]
+
+    tiers = resolve_llm_tier_chain(
+        for_judge=True,
+        primary_model_override=model,
+        fallback_model_override=fallback_model,
+        base_url_override=base_url,
+        api_key_override=api_key,
+    )
+    stages: list[tuple[str, Any, bool]] = []
+    seen_stages: set[tuple[LLMTierKind, str]] = set()
+    for tier in tiers:
+        dedup_key = (tier.kind, tier.model_name)
+        if dedup_key in seen_stages:
+            continue
+        seen_stages.add(dedup_key)
+        stage_model: Any = (
+            build_judge_model(
+                base_url=base_url,
+                api_key=api_key,
+                model_name=tier.model_name,
+            )
+            if tier.kind == LLMTierKind.OLLAMA
+            else build_tier_pydantic_model(tier)
+        )
+        stages.append((tier.model_name, stage_model, tier.is_ollama_fallback))
+    return stages
+
+
 def evaluate_spec_diff(
     spec_path: Path,
     diffs_path: Path,
@@ -1997,30 +2075,15 @@ def evaluate_spec_diff(
             model=model,
         )
 
-    judge_model = build_judge_model(
-        base_url=base_url,
-        api_key=api_key,
-        model_name=model,
-    )
     fluent_guidelines = collect_fluent_python_guidelines(diffs_content)
-
     primary_name = resolve_primary_judge_model(model)
     fallback_name = fallback_model or resolve_fallback_judge_model()
-    stages: list[tuple[str, Any]] = [(primary_name, judge_model)]
-    if fallback_name != primary_name:
-        stages.append(
-            (
-                fallback_name,
-                build_judge_model(
-                    base_url=base_url,
-                    api_key=api_key,
-                    model_name=fallback_name,
-                ),
-            )
-        )
+    stages = build_judge_evaluation_stages(base_url, api_key, model, fallback_model)
 
     last_error: Exception | None = None
-    for stage_index, (stage_name, stage_model) in enumerate(stages):
+    last_stage_name = primary_name
+    for stage_index, (stage_name, stage_model, is_ollama) in enumerate(stages):
+        last_stage_name = stage_name
         try:
             return run_judge_metrics_pipeline(
                 effective_spec_id=effective_spec_id,
@@ -2029,16 +2092,18 @@ def evaluate_spec_diff(
                 judge_model=stage_model,
                 functional_metric=build_gate_metric(model=stage_model),
                 fluent_guidelines=fluent_guidelines,
+                apply_token_budget=is_ollama,
             )
         except Exception as stage_error:
             LOGGER.warning("Estagio do juiz falhou; tentando proximo tier")
             LOGGER.debug("Detalhe da falha", exc_info=True)
             last_error = stage_error
             if stage_index < len(stages) - 1:
+                next_name = stages[stage_index + 1][0]
                 print(
-                    f"[Judge Fallback] Recursos esgotados no tier padrao "
-                    f"({primary_name}): {stage_error}. "
-                    f"Reavaliando com {fallback_name}...",
+                    f"[Judge Fallback] Recursos esgotados no tier "
+                    f"({stage_name}): {stage_error}. "
+                    f"Reavaliando com {next_name}...",
                     file=sys.stderr,
                 )
 
@@ -2048,7 +2113,7 @@ def evaluate_spec_diff(
             "sem erro capturado."
         )
     report_judge_failure(effective_spec_id, last_error)
-    return build_judge_error_evaluation(effective_spec_id, fallback_name, last_error)
+    return build_judge_error_evaluation(effective_spec_id, last_stage_name, last_error)
 
 
 def check_language_diff_preconditions(
@@ -2318,7 +2383,7 @@ def build_judge_error_evaluation(
         spec_id=effective_spec_id,
         compliance_score=0,
         status="REJECTED",
-        summary=(f"Falha durante execucao do DeepEval ({model_name}): {error_details}"),
+        summary=(f"Falha durante execucao do Judge Pydantic AI ({model_name}): {error_details}"),
         violations=[f"Falha na avaliacao do modelo juiz: {error_details}"],
         recommendations=["Inspecionar conectividade com o modelo LLM."],
     )
@@ -2386,7 +2451,7 @@ def parse_args(args: list[str]) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         description=(
-            "Avaliador LLM-as-a-Judge para o Cross-Repo Harness Gate via DeepEval."
+            "Avaliador LLM-as-a-Judge para o Cross-Repo Harness Gate via Pydantic AI."
         )
     )
     parser.add_argument(

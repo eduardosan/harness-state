@@ -20,10 +20,7 @@ from harness_state.runtimes.coder_prompts import (
     CODER_SYSTEM_INSTRUCTION,
     RCA_SUBAGENT_INSTRUCTION,
 )
-from harness_state.runtimes.pydantic_validator import (
-    PydanticValidatorRunner,
-    build_pydantic_ai_model,
-)
+from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 from harness_state.runtimes.roles import (
     ROLE_PERMISSIONS,
     AgentRole,
@@ -280,27 +277,75 @@ class PydanticCoderRunner:
         role: AgentRole,
         brief: str,
         spoke_dir: Path,
+        change: ChangeProposal | None = None,
+        diff: str = "",
+        target_files: list[Path] | None = None,
+        extra_feedback: str = "",
     ) -> str:
-        """Executa o papel usando `pydantic_ai.Agent` real com tools por permissão."""
+        """Executa o papel usando `pydantic_ai.Agent` com failover `opencode → openrouter → ollama`.
+
+        O orçamento de tokens (`ROLE_TOKEN_BUDGETS`) é ativado exclusivamente
+        quando a execução cai no fallback `ollama`.
+        """
         from pydantic_ai import Agent
 
-        model = self.model_override or build_pydantic_ai_model(
-            model_name=self.config.model_name or "agentic-qwen:7b",
-            base_url=self.config.base_url or "http://127.0.0.1:11434/v1",
-            api_key=self.config.api_key or "ollama",
+        from harness_state.runtimes.llm_tiers import (
+            build_tier_pydantic_model,
+            resolve_llm_tier_chain,
         )
-        agent: Agent[None, str] = Agent(
-            model=model,  # type: ignore[arg-type]
-            output_type=str,
-            system_prompt=brief,
+
+        if self.model_override is not None:
+            agent: Agent[None, str] = Agent(
+                model=self.model_override,  # type: ignore[arg-type]
+                output_type=str,
+                system_prompt=brief,
+            )
+            if spoke_dir.is_dir():
+                self._register_role_tools(agent, ROLE_PERMISSIONS[role], spoke_dir)
+            user_prompt = (
+                f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
+                "Follow all rules in the system prompt strictly and return a concise structured result."
+            )
+            return str(agent.run_sync(user_prompt).output)
+
+        tiers = resolve_llm_tier_chain(
+            primary_model_override=self.config.model_name or "",
+            base_url_override=self.config.base_url or "",
+            api_key_override=self.config.api_key or "",
         )
-        if spoke_dir.is_dir():
-            self._register_role_tools(agent, ROLE_PERMISSIONS[role], spoke_dir)
-        user_prompt = (
-            f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
-            "Follow all rules in the system prompt strictly and return a concise structured result."
-        )
-        return str(agent.run_sync(user_prompt).output)
+        last_error: Exception | None = None
+        for tier in tiers:
+            tier_brief = brief
+            if tier.is_ollama_fallback and change is not None:
+                tier_brief = self._build_role_brief(
+                    role,
+                    change,
+                    diff,
+                    target_files or [],
+                    extra_feedback=extra_feedback,
+                    active_provider="ollama",
+                )
+            try:
+                model = build_tier_pydantic_model(tier)
+                tier_agent: Agent[None, str] = Agent(
+                    model=model,  # type: ignore[arg-type]
+                    output_type=str,
+                    system_prompt=tier_brief,
+                )
+                if spoke_dir.is_dir():
+                    self._register_role_tools(
+                        tier_agent, ROLE_PERMISSIONS[role], spoke_dir
+                    )
+                user_prompt = (
+                    f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
+                    "Follow all rules in the system prompt strictly and return a concise structured result."
+                )
+                return str(tier_agent.run_sync(user_prompt).output)
+            except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
+                last_error = exc
+        raise RuntimeError(
+            f"Todos os tiers LLM falharam para o papel {role.value}: {last_error}"
+        ) from last_error
 
     def _build_role_brief(
         self,
@@ -309,9 +354,16 @@ class PydanticCoderRunner:
         diff: str,
         target_files: list[Path],
         extra_feedback: str = "",
+        active_provider: str | None = None,
     ) -> str:
         """Monta brief isolado acrescido de ferramentas MCP e feedback opcional."""
-        brief = self.brief_builder.build(role, change, target_files, diff=diff)
+        brief = self.brief_builder.build(
+            role,
+            change,
+            target_files,
+            diff=diff,
+            active_provider=active_provider,
+        )
         if extra_feedback.strip():
             brief = f"{brief}\n\n## Feedback da Rodada Anterior\n{extra_feedback.strip()}"
         if self.mcp_server is not None:
@@ -359,7 +411,15 @@ class PydanticCoderRunner:
         elif (self.live_execution or self.model_override is not None) and (
             self.model_override is not None or self.is_pydantic_ai_available()
         ):
-            output = self._run_pydantic_ai_role(role, brief, spoke_dir)
+            output = self._run_pydantic_ai_role(
+                role,
+                brief,
+                spoke_dir,
+                change=change,
+                diff=diff,
+                target_files=target_files,
+                extra_feedback=extra_feedback,
+            )
         elif not self.is_pydantic_ai_available():
             output = (
                 f"[PydanticCoderRunner] Papel {role.value} simulado "

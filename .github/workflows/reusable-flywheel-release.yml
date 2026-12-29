@@ -41,6 +41,12 @@ on:
       OPENAI_API_KEY:
         description: "Chave opcional OpenAI-compatible para o Judge"
         required: false
+      OPENCODE_API_KEY:
+        description: "Chave opcional do provedor OpenCode para o Judge"
+        required: false
+      OPENROUTER_API_KEY:
+        description: "Chave opcional do provedor OpenRouter para o Judge"
+        required: false
       BOT_APP_ID:
         description: "App ID da GitHub App para repository_dispatch cross-repo ao Slack Bot"
         required: false
@@ -121,6 +127,8 @@ jobs:
       token: ${{ secrets.GITHUB_TOKEN }}
       OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
   build-and-release:
     name: "Build, Tag e Release (SHA pós-squash da main)"

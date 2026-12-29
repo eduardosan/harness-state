@@ -1,0 +1,398 @@
+"""Heurística canônica de failover LLM em 3 tiers (`opencode → openrouter → ollama`).
+
+Centraliza a resolução de provedores e modelos para todos os agentes e para o
+LLM-as-a-Judge (`PydanticValidatorRunner` / `judge.py`), garantindo que:
+
+1. A ordem de prioridade seja sempre ``opencode -> openrouter -> ollama``.
+2. O orçamento/compactação de tokens (``token_budget_enabled``) seja aplicado
+   exclusivamente quando o provedor ativo for o fallback ``ollama``.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+
+from openai import AsyncOpenAI
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.ollama import OllamaProvider
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+DEFAULT_OPENCODE_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+DEFAULT_OPENCODE_MODEL = "deepseek-v4.1-flash"
+DEFAULT_OPENCODE_USER_AGENT = "opencode/2.2.5"
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_OLLAMA_API_KEY = "ollama"
+DEFAULT_OLLAMA_MODEL = "agentic-qwen"
+DEFAULT_OLLAMA_SECONDARY_MODEL = "qwen2.5-coder:14b"
+
+
+class LLMTierKind(StrEnum):
+    """Tipos canônicos de provedor na cadeia de failover LLM."""
+
+    OPENCODE = "opencode"
+    OPENROUTER = "openrouter"
+    OLLAMA = "ollama"
+
+
+@dataclass(frozen=True, slots=True)
+class LLMTierSpec:
+    """Especificação imutável de um tier LLM resolvido.
+
+    Attributes:
+        kind: Categoria canônica do provedor (`opencode`, `openrouter` ou `ollama`).
+        provider_name: Identificador descritivo do provedor.
+        model_name: Nome do modelo sem prefixo redundante do provedor quando aplicável.
+        base_url: URL base OpenAI-compatible do provedor.
+        api_key: Chave de autenticação (ou placeholder quando não configurada).
+        headers: Cabeçalhos HTTP adicionais imutáveis exigidos pelo provedor.
+    """
+
+    kind: LLMTierKind
+    provider_name: str
+    model_name: str
+    base_url: str
+    api_key: str
+    headers: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def is_ollama_fallback(self) -> bool:
+        """Indica se este tier corresponde ao fallback local Ollama."""
+        return self.kind == LLMTierKind.OLLAMA
+
+    @property
+    def token_budget_enabled(self) -> bool:
+        """Indica se o orçamento de tokens deve ser aplicado (somente Ollama)."""
+        return self.kind == LLMTierKind.OLLAMA
+
+
+def is_ollama_provider_name(provider: str | None) -> bool:
+    """Verifica se o nome de provedor informado refere-se ao fallback Ollama.
+
+    Args:
+        provider: Nome opcional do provedor ativo (ex.: `opencode`, `openrouter`, `ollama`).
+
+    Returns:
+        True somente quando o provedor normalizado for `ollama`.
+    """
+    if not provider:
+        return False
+    return provider.strip().lower() == LLMTierKind.OLLAMA.value
+
+
+def strip_opencode_prefix(model_name: str) -> str:
+    """Remove prefixos `opencode-go/` ou `opencode/` do nome do modelo."""
+    cleaned = model_name.strip()
+    if cleaned.startswith("opencode-go/"):
+        return cleaned[len("opencode-go/") :]
+    if cleaned.startswith("opencode/"):
+        return cleaned[len("opencode/") :]
+    return cleaned
+
+
+def is_opencode_model_name(model_name: str) -> bool:
+    """Indica se o identificador do modelo pertence explicitamente ao OpenCode."""
+    lowered = model_name.strip().lower()
+    return lowered.startswith(("opencode/", "opencode-go/"))
+
+
+def is_openrouter_model_name(model_name: str) -> bool:
+    """Indica se o identificador do modelo pertence explicitamente ao OpenRouter."""
+    return model_name.strip().lower().startswith("openrouter/")
+
+
+def is_local_or_ollama_base_url(base_url: str, api_key: str) -> bool:
+    """Detecta se `base_url`/`api_key` apontam para um endpoint Ollama."""
+    lowered_url = base_url.strip().lower()
+    return (
+        api_key.strip().lower() == DEFAULT_OLLAMA_API_KEY
+        or ":1143" in lowered_url
+        or "ollama" in lowered_url
+    )
+
+
+def build_opencode_headers(env_map: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    """Constrói os cabeçalhos padrão para chamadas ao endpoint OpenCode."""
+    headers: list[tuple[str, str]] = [
+        ("x-opencode-session", str(uuid.uuid4())),
+        ("User-Agent", DEFAULT_OPENCODE_USER_AGENT),
+    ]
+    org_id = env_map.get("OPENCODE_ORG_ID", "").strip()
+    if org_id:
+        headers.append(("x-opencode-org-id", org_id))
+    return tuple(headers)
+
+
+def resolve_opencode_model(
+    env_map: Mapping[str, str],
+    for_judge: bool,
+    primary_model_override: str,
+) -> str:
+    """Resolve o nome do modelo OpenCode sem prefixos redundantes."""
+    if primary_model_override and is_opencode_model_name(primary_model_override):
+        return strip_opencode_prefix(primary_model_override)
+    if for_judge:
+        judge_specific = env_map.get("OPENCODE_JUDGE_MODEL", "").strip()
+        if judge_specific:
+            return strip_opencode_prefix(judge_specific)
+        llm_judge = env_map.get("LLM_JUDGE_MODEL", "").strip() or env_map.get(
+            "JUDGE_MODEL", ""
+        ).strip()
+        if is_opencode_model_name(llm_judge):
+            return strip_opencode_prefix(llm_judge)
+    explicit = env_map.get("OPENCODE_MODEL", "").strip()
+    if explicit:
+        return strip_opencode_prefix(explicit)
+    default_llm = env_map.get("LLM_DEFAULT_MODEL", "").strip()
+    if is_opencode_model_name(default_llm):
+        return strip_opencode_prefix(default_llm)
+    return DEFAULT_OPENCODE_MODEL
+
+
+def resolve_openrouter_model(
+    env_map: Mapping[str, str],
+    for_judge: bool,
+    primary_model_override: str,
+) -> str:
+    """Resolve o nome do modelo OpenRouter."""
+    if primary_model_override and is_openrouter_model_name(primary_model_override):
+        return primary_model_override.strip()
+    if for_judge:
+        judge_specific = env_map.get("OPENROUTER_JUDGE_MODEL", "").strip()
+        if judge_specific:
+            return judge_specific
+        llm_judge = env_map.get("LLM_JUDGE_MODEL", "").strip() or env_map.get(
+            "JUDGE_MODEL", ""
+        ).strip()
+        if is_openrouter_model_name(llm_judge):
+            return llm_judge
+    explicit = env_map.get("OPENROUTER_MODEL", "").strip()
+    if explicit:
+        return explicit
+    return DEFAULT_OPENROUTER_MODEL
+
+
+def resolve_ollama_model(
+    env_map: Mapping[str, str],
+    for_judge: bool,
+    primary_model_override: str,
+    fallback_model_override: str,
+) -> str:
+    """Resolve o nome do modelo Ollama para o fallback local."""
+    if fallback_model_override.strip():
+        return fallback_model_override.strip()
+    if for_judge:
+        judge_fb = (
+            env_map.get("LLM_JUDGE_FALLBACK_MODEL", "").strip()
+            or env_map.get("JUDGE_FALLBACK_MODEL", "").strip()
+        )
+        if judge_fb:
+            return judge_fb
+        judge_primary = (
+            env_map.get("JUDGE_MODEL", "").strip()
+            or env_map.get("LLM_JUDGE_MODEL", "").strip()
+            or env_map.get("HARNESS_JUDGE_MODEL", "").strip()
+        )
+        if (
+            judge_primary
+            and not is_opencode_model_name(judge_primary)
+            and not is_openrouter_model_name(judge_primary)
+        ):
+            return judge_primary
+    if (
+        primary_model_override.strip()
+        and not is_opencode_model_name(primary_model_override)
+        and not is_openrouter_model_name(primary_model_override)
+    ):
+        return primary_model_override.strip()
+    return (
+        env_map.get("OLLAMA_MODEL", "").strip()
+        or env_map.get("AIDER_MODEL", "").replace("openai/", "").strip()
+        or DEFAULT_OLLAMA_MODEL
+    )
+
+
+def resolve_ollama_endpoint(
+    env_map: Mapping[str, str],
+    base_url_override: str,
+    api_key_override: str,
+) -> tuple[str, str]:
+    """Resolve URL base e API key do endpoint Ollama."""
+    base_url = (
+        base_url_override.strip()
+        or env_map.get("OLLAMA_PROXY_URL", "").strip()
+        or env_map.get("OPENAI_BASE_URL", "").strip()
+        or env_map.get("OPENAI_API_BASE", "").strip()
+        or env_map.get("LLM_INTERNAL_BASE_URL", "").strip()
+        or env_map.get("LLM_BASE_URL", "").strip()
+        or env_map.get("LLM_EXTERNAL_BASE_URL", "").strip()
+        or env_map.get("OLLAMA_BASE_URL", "").strip()
+        or DEFAULT_OLLAMA_BASE_URL
+    )
+    api_key = (
+        api_key_override.strip()
+        or env_map.get("OLLAMA_API_KEY", "").strip()
+        or env_map.get("OPENAI_API_KEY", "").strip()
+        or env_map.get("LLM_API_KEY", "").strip()
+        or DEFAULT_OLLAMA_API_KEY
+    )
+    return base_url, api_key
+
+
+def resolve_llm_tier_chain(
+    environ: Mapping[str, str] | None = None,
+    *,
+    for_judge: bool = False,
+    primary_model_override: str = "",
+    fallback_model_override: str = "",
+    base_url_override: str = "",
+    api_key_override: str = "",
+    include_unconfigured: bool = False,
+    include_secondary_ollama: bool = False,
+) -> list[LLMTierSpec]:
+    """Constrói a cadeia ordenada de failover `opencode → openrouter → ollama`.
+
+    Args:
+        environ: Mapa opcional de variáveis de ambiente (default: `os.environ`).
+        for_judge: Quando True, prioriza variáveis específicas do Judge.
+        primary_model_override: Modelo primário explícito informado pelo chamador.
+        fallback_model_override: Modelo de fallback Ollama explícito.
+        base_url_override: Endpoint explícito (ex.: override de teste/CLI).
+        api_key_override: Chave explícita (ex.: override de teste/CLI).
+        include_unconfigured: Inclui OpenCode/OpenRouter mesmo sem chave configurada.
+        include_secondary_ollama: Adiciona tier secundário Ollama se distinto.
+
+    Returns:
+        Lista ordenada de `LLMTierSpec` respeitando `opencode → openrouter → ollama`.
+    """
+    env_map = environ if environ is not None else os.environ
+    tiers: list[LLMTierSpec] = []
+
+    opencode_key = env_map.get("OPENCODE_API_KEY", "").strip()
+    opencode_explicit = bool(
+        is_opencode_model_name(primary_model_override)
+        or env_map.get("OPENCODE_BASE_URL", "").strip()
+    )
+    if opencode_key or opencode_explicit or include_unconfigured:
+        tiers.append(
+            LLMTierSpec(
+                kind=LLMTierKind.OPENCODE,
+                provider_name="opencode-go",
+                model_name=resolve_opencode_model(
+                    env_map, for_judge, primary_model_override
+                ),
+                base_url=(
+                    env_map.get("OPENCODE_BASE_URL", "").strip()
+                    or DEFAULT_OPENCODE_BASE_URL
+                ),
+                api_key=opencode_key or "unconfigured",
+                headers=build_opencode_headers(env_map),
+            )
+        )
+
+    openrouter_key = (
+        env_map.get("OPENROUTER_API_KEY", "").strip()
+        or env_map.get("OPEN_ROUTER_API_KEY", "").strip()
+    )
+    openrouter_explicit = is_openrouter_model_name(primary_model_override)
+    if openrouter_key or openrouter_explicit or include_unconfigured:
+        tiers.append(
+            LLMTierSpec(
+                kind=LLMTierKind.OPENROUTER,
+                provider_name="openrouter",
+                model_name=resolve_openrouter_model(
+                    env_map, for_judge, primary_model_override
+                ),
+                base_url=(
+                    env_map.get("OPENROUTER_BASE_URL", "").strip()
+                    or DEFAULT_OPENROUTER_BASE_URL
+                ),
+                api_key=openrouter_key or "unconfigured",
+            )
+        )
+
+    ollama_url, ollama_key = resolve_ollama_endpoint(
+        env_map, base_url_override, api_key_override
+    )
+    ollama_model = resolve_ollama_model(
+        env_map, for_judge, primary_model_override, fallback_model_override
+    )
+    tiers.append(
+        LLMTierSpec(
+            kind=LLMTierKind.OLLAMA,
+            provider_name="ollama",
+            model_name=ollama_model,
+            base_url=ollama_url,
+            api_key=ollama_key,
+        )
+    )
+
+    if include_secondary_ollama:
+        secondary_model = (
+            env_map.get("OLLAMA_SECONDARY_MODEL", "").strip()
+            or DEFAULT_OLLAMA_SECONDARY_MODEL
+        )
+        if secondary_model != ollama_model:
+            tiers.append(
+                LLMTierSpec(
+                    kind=LLMTierKind.OLLAMA,
+                    provider_name="ollama",
+                    model_name=secondary_model,
+                    base_url=ollama_url,
+                    api_key=ollama_key,
+                )
+            )
+
+    return tiers
+
+
+def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
+    """Instancia `OpenAIChatModel` do Pydantic AI correspondente ao `tier`.
+
+    Args:
+        tier: Especificação do tier LLM resolvido.
+
+    Returns:
+        Instância de `OpenAIChatModel` pronta para uso no `Agent`.
+    """
+    if tier.kind == LLMTierKind.OPENCODE:
+        client = AsyncOpenAI(
+            base_url=tier.base_url,
+            api_key=tier.api_key or "unconfigured",
+            default_headers=dict(tier.headers) if tier.headers else None,
+        )
+        return OpenAIChatModel(
+            tier.model_name,
+            provider=OpenAICompatibleProvider(
+                tier.provider_name or "opencode-go",
+                openai_client=client,
+            ),
+        )
+    if tier.kind == LLMTierKind.OPENROUTER:
+        custom_base = tier.base_url.rstrip("/")
+        if custom_base and custom_base != DEFAULT_OPENROUTER_BASE_URL.rstrip("/"):
+            return OpenAIChatModel(
+                tier.model_name,
+                provider=OpenAIProvider(
+                    base_url=tier.base_url,
+                    api_key=tier.api_key or "unconfigured",
+                ),
+            )
+        return OpenAIChatModel(
+            tier.model_name,
+            provider=OpenRouterProvider(api_key=tier.api_key or "unconfigured"),
+        )
+    return OpenAIChatModel(
+        tier.model_name,
+        provider=OllamaProvider(
+            base_url=tier.base_url,
+            api_key=tier.api_key or DEFAULT_OLLAMA_API_KEY,
+        ),
+    )

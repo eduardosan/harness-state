@@ -1,13 +1,54 @@
-"""Bootstrap idempotente de labels de execução da esteira federada."""
+"""Bootstrap idempotente de labels de execução e ciclo de bugs da esteira federada."""
 
 import subprocess
 from collections.abc import Callable
+
+BUG_STATUS_LABELS: tuple[str, ...] = (
+    "bug:planned",
+    "bug:triage-needed",
+    "bug:ready",
+    "bug:reproducing",
+    "bug:reproduced",
+    "bug:repro-failed",
+    "bug:spec-approval-needed",
+    "bug:fixing",
+    "bug:wave-merged",
+    "bug:frozen",
+    "bug:resolved",
+)
 
 LABEL_COLORS = {
     "agent-run": "1D76DB",
     "agent-spec": "0E8A16",
     "agent-local": "BFDADC",
+    "bug:planned": "C5DEF5",
+    "bug:triage-needed": "FBCA04",
+    "bug:ready": "0E8A16",
+    "bug:reproducing": "5319E7",
+    "bug:reproduced": "D93F0B",
+    "bug:repro-failed": "B60205",
+    "bug:spec-approval-needed": "E99695",
+    "bug:fixing": "1D76DB",
+    "bug:wave-merged": "006B75",
+    "bug:frozen": "BFD4F2",
+    "bug:resolved": "0E8A16",
 }
+
+
+def normalize_bug_label(status: str) -> str:
+    """Normaliza um status de bug para a convenção canônica `bug:<status>`.
+
+    Args:
+        status: Nome do status com ou sem prefixo legado `status:bug/` ou `bug:`.
+
+    Returns:
+        Label canônica no formato `bug:<status>`.
+    """
+    cleaned = status.strip()
+    if cleaned.startswith("bug:"):
+        return cleaned
+    cleaned = cleaned.removeprefix("status:bug/")
+    return f"bug:{cleaned}"
 
 
 def ensure_labels_exist(

@@ -1,10 +1,10 @@
 ---
 name: fluent-python
 description: >
-  Diretrizes avançadas e regras de engenharia idiomática baseadas no livro Python Fluente (2ª ed.).
-  Contempla as 13 especificações canônicas (SPEC-PY-01 a SPEC-PY-13) agrupadas nos 5 eixos temáticos (A a E):
-  Data Model, Coleções, Funções/Decoradores, Tipagem Estrita, Protocolos/ABCs, Concorrência/Async e Metaprogramação.
-  Use esta skill para projetar classes, estruturas de dados, métodos especiais, decoradores e fluxos assíncronos.
+  MANDATÓRIO ANTES de escrever, refatorar ou abrir PR de qualquer código Python.
+  Diretrizes avançadas e regras de engenharia idiomática baseadas no livro Python Fluente (2ª ed.),
+  contemplando as 13 especificações canônicas (SPEC-PY-01 a SPEC-PY-13): Data Model, Coleções,
+  Funções/Decoradores, Tipagem Estrita, Protocolos/ABCs, Concorrência/Async e Metaprogramação.
 ---
 
 # Fluent Python Engineering Standards (SPEC-PY-00 a SPEC-PY-13)
