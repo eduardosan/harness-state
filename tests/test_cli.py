@@ -1,10 +1,21 @@
 """Testes unitários da interface de linha de comando (CLI) e suas operações."""
 
+import ast
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
+from harness_state import (
+    bug,
+    bug_classification,
+    bug_parser,
+    bug_topology,
+    cli,
+    cli_bug,
+    cli_ops,
+    cli_spec_hub,
+)
 from harness_state.cli import (
     main,
     parse_spec_markdown,
@@ -246,3 +257,55 @@ def test_cli_audit_command_passes_when_clean(tmp_path: Path) -> None:
     result = runner.invoke(main, ["audit", "--path", str(clean_repo)])
     assert result.exit_code == 0
     assert "mask-sensitive-data: Nenhuma violação detectada" in result.output
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_bug_facade_preserves_reexports_and_contract_definitions() -> None:
+    """Business Rule: Fachada harness_state.bug preserva re-exports dos módulos extraídos e mantém definições AST dos contratos."""
+    for source_mod in (bug_parser, bug_topology):
+        for name in source_mod.__all__:
+            assert getattr(bug, name) is getattr(source_mod, name)
+
+    for name in bug_classification.__all__:
+        if name == "classify_bug_against_capability":
+            continue
+        assert getattr(bug, name) is getattr(bug_classification, name)
+
+    bug_path = Path(bug.__file__ or "")
+    tree = ast.parse(bug_path.read_text(encoding="utf-8"))
+    defined_names = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    assert {"classify_bug_against_capability", "finish_bug_proposal"}.issubset(
+        defined_names
+    )
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_cli_facade_registers_all_extracted_groups_and_commands() -> None:
+    """Business Rule: Composição raiz cli.main registra todos os grupos e comandos extraídos e preserva re-exports públicos."""
+    expected_commands = {
+        "cap",
+        "sync",
+        "mcp",
+        "learn",
+        "change",
+        "hub",
+        "bug",
+        "flywheel",
+        "install",
+        "map-all",
+        "judge",
+        "setup",
+        "config",
+        "release",
+        "audit",
+        "verify",
+    }
+    assert expected_commands.issubset(set(main.commands))
+
+    for source_mod in (cli_spec_hub, cli_bug, cli_ops):
+        for name in source_mod.__all__:
+            assert getattr(cli, name) is getattr(source_mod, name)
