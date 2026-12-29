@@ -46,13 +46,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Sincronizar Dependências com uv
-        run: uv sync
-
       - name: Calcular Hash das Diretrizes e Evals
         id: guideline-hash
         run: |
           set -eo pipefail
+          # Business Rule: Spokes sem diretório tests/evals/ dispensam evals de diretrizes mantendo o gate LLM-as-a-Judge ativo.
+          if [ -d "tests/evals" ]; then
+            echo "has_evals=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_evals=false" >> "$GITHUB_OUTPUT"
+          fi
           # Business Rule: Ausência de specs/ ou tests/evals/ é tratada de forma determinística produzindo hash vazio controlado.
           FILES=$(find specs/ tests/evals/ -type f 2>/dev/null | sort || true)
           if [ -n "$FILES" ]; then
@@ -63,15 +66,20 @@ jobs:
           echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
           echo "Guideline & Eval hash: ${HASH}"
 
+      - name: Sincronizar Dependências com uv
+        if: steps.guideline-hash.outputs.has_evals == 'true'
+        run: uv sync
+
       - name: Cache de Resultados dos Evals
         id: eval-cache
+        if: steps.guideline-hash.outputs.has_evals == 'true'
         uses: actions/cache@v6
         with:
           path: .harness/eval_cache_passed
           key: ${{ inputs.cache-prefix || 'evals-guidelines' }}-${{ steps.guideline-hash.outputs.hash }}
 
       - name: Executar Avaliação de Diretrizes (Pydantic AI)
-        if: steps.eval-cache.outputs.cache-hit != 'true'
+        if: steps.guideline-hash.outputs.has_evals == 'true' && steps.eval-cache.outputs.cache-hit != 'true'
         env:
           OPENAI_BASE_URL: ${{ inputs.llm_internal_base_url || vars.LLM_INTERNAL_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
@@ -86,5 +94,9 @@ jobs:
           touch .harness/eval_cache_passed
 
       - name: Confirmar Evals (Cache Hit)
-        if: steps.eval-cache.outputs.cache-hit == 'true'
+        if: steps.guideline-hash.outputs.has_evals == 'true' && steps.eval-cache.outputs.cache-hit == 'true'
         run: echo "Evals de diretrizes reutilizados via cache de hash válido (${{ steps.guideline-hash.outputs.hash }})."
+
+      - name: Confirmar Ausência de Suíte Local de Evals
+        if: steps.guideline-hash.outputs.has_evals != 'true'
+        run: echo "Diretório tests/evals/ ausente neste repositório; evals de diretrizes dispensados (gate LLM-as-a-Judge mantido ativo)."
