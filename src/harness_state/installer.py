@@ -4,7 +4,15 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from harness_state.capabilities import (
+    RepoMetadata,
+    find_restricted_repos_in_manifest,
+    load_manifest,
+)
 from harness_state.guidelines import SUPERPOWERS_GUIDELINES_BLOCK
+
+SPEC_HUB_RULES_START_TAG = "<!-- SPEC-HUB-RULES:START -->"
+SPEC_HUB_RULES_END_TAG = "<!-- SPEC-HUB-RULES:END -->"
 
 
 @dataclass(slots=True)
@@ -84,35 +92,124 @@ def detect_project_language(project_root: Path) -> str:
     return "python"
 
 
-def upsert_guidelines_file(file_path: Path, block: str) -> bool:
+def upsert_guidelines_file(
+    file_path: Path,
+    block: str,
+    *,
+    start_tag: str = "<!-- SUPERPOWERS-HARNESS:START -->",
+    end_tag: str = "<!-- SUPERPOWERS-HARNESS:END -->",
+) -> bool:
     """Insere ou atualiza o bloco de diretrizes em um arquivo markdown.
 
     Args:
         file_path: Caminho para o arquivo markdown.
         block: Conteúdo do bloco formatado com marcadores de início e fim.
+        start_tag: Marcador inicial do bloco gerenciado.
+        end_tag: Marcador final do bloco gerenciado.
 
     Returns:
         True se o arquivo foi modificado ou criado; False caso contrário.
     """
-    start_tag = "<!-- SUPERPOWERS-HARNESS:START -->"
-    end_tag = "<!-- SUPERPOWERS-HARNESS:END -->"
-
     if not file_path.exists():
         file_path.write_text(block.strip() + "\n", encoding="utf-8")
         return True
 
     existing_content = file_path.read_text(encoding="utf-8")
     if start_tag in existing_content and end_tag in existing_content:
-        before = existing_content.split(start_tag)[0]
-        after = existing_content.split(end_tag)[1]
+        before = existing_content.split(start_tag, 1)[0]
+        after = existing_content.split(end_tag, 1)[1]
         new_content = before + block.strip() + after
-    else:
+    elif existing_content.strip():
         new_content = existing_content.rstrip() + "\n\n" + block.strip() + "\n"
+    else:
+        new_content = block.strip() + "\n"
 
     if new_content != existing_content:
         file_path.write_text(new_content, encoding="utf-8")
         return True
     return False
+
+
+def discover_spec_hub_dir(project_root: Path) -> Path | None:
+    """Localiza o spec-hub próximo ao projeto sem subir indefinidamente na árvore.
+
+    Verifica apenas `project_root/manifest.yaml`, `project_root/*spec-hub*/manifest.yaml`
+    e `project_root.parent/*spec-hub*/manifest.yaml`.
+
+    Args:
+        project_root: Diretório raiz do módulo local.
+
+    Returns:
+        Caminho do diretório do spec-hub encontrado, ou None.
+    """
+    resolved = project_root.resolve()
+    if (resolved / "manifest.yaml").is_file():
+        return resolved
+
+    for base_dir in (resolved, resolved.parent):
+        if not base_dir.is_dir():
+            continue
+        for child in sorted(base_dir.iterdir()):
+            if (
+                child.is_dir()
+                and "spec-hub" in child.name
+                and (child / "manifest.yaml").is_file()
+            ):
+                return child
+    return None
+
+
+def build_spec_hub_rules_block(spec_hub_dir: Path) -> str:
+    """Monta o bloco Markdown `SPEC-HUB-RULES` a partir do spec-hub.
+
+    Args:
+        spec_hub_dir: Diretório raiz do `<project>-spec-hub`.
+
+    Returns:
+        Bloco encapsulado por `SPEC_HUB_RULES_START_TAG`/`SPEC_HUB_RULES_END_TAG`,
+        ou string vazia quando não houver repositórios restritos nem `agent-rules.md`.
+    """
+    manifest_path = spec_hub_dir / "manifest.yaml"
+    restricted_repos: list[RepoMetadata] = []
+    if manifest_path.is_file():
+        manifest = load_manifest(manifest_path)
+        restricted_repos = find_restricted_repos_in_manifest(manifest)
+
+    rules_file = spec_hub_dir / "guidelines" / "agent-rules.md"
+    rules_text = (
+        rules_file.read_text(encoding="utf-8").strip()
+        if rules_file.is_file()
+        else ""
+    )
+
+    if not restricted_repos and not rules_text:
+        return ""
+
+    lines: list[str] = [
+        SPEC_HUB_RULES_START_TAG,
+        "# Regras do Ecossistema (Spec Hub)",
+    ]
+    if restricted_repos:
+        lines.extend(
+            [
+                "",
+                "## Repositórios Protegidos (Política Upstream / Vendor)",
+                "",
+                "| Repositório | Ownership | Política de Modificação |",
+                "| --- | --- | --- |",
+            ]
+        )
+        for repo_meta in restricted_repos:
+            repo_label = repo_meta.repo or repo_meta.name
+            lines.append(
+                f"| `{repo_label}` | `{repo_meta.ownership}` | `{repo_meta.modification_policy}` |"
+            )
+
+    if rules_text:
+        lines.extend(["", rules_text])
+
+    lines.append(SPEC_HUB_RULES_END_TAG)
+    return "\n".join(lines)
 
 
 def install_claude_agents(project_root: Path) -> list[str]:
@@ -139,19 +236,43 @@ def install_claude_agents(project_root: Path) -> list[str]:
     return installed
 
 
-def install_agent_guidelines(project_root: Path) -> list[str]:
-    """Garante as diretrizes do Superpowers e SDD em AGENTS.md, CLAUDE.md e GEMINI.md.
+def install_agent_guidelines(
+    project_root: Path,
+    spec_hub_dir: Path | None = None,
+) -> list[str]:
+    """Garante as diretrizes do Superpowers, SDD e Spec Hub em AGENTS.md, CLAUDE.md e GEMINI.md.
 
     Args:
         project_root: Raiz do módulo local.
+        spec_hub_dir: Diretório opcional do spec-hub para sincronizar regras específicas.
 
     Returns:
         Lista de caminhos relativos atualizados ou criados.
     """
+    resolved_hub = (
+        spec_hub_dir
+        if spec_hub_dir is not None
+        else discover_spec_hub_dir(project_root)
+    )
+    spec_hub_rules_block = (
+        build_spec_hub_rules_block(resolved_hub) if resolved_hub is not None else ""
+    )
+
     updated_files: list[str] = []
     for filename in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
         doc_path = project_root / filename
-        if upsert_guidelines_file(doc_path, SUPERPOWERS_GUIDELINES_BLOCK):
+        superpowers_changed = upsert_guidelines_file(
+            doc_path, SUPERPOWERS_GUIDELINES_BLOCK
+        )
+        rules_changed = False
+        if spec_hub_rules_block:
+            rules_changed = upsert_guidelines_file(
+                doc_path,
+                spec_hub_rules_block,
+                start_tag=SPEC_HUB_RULES_START_TAG,
+                end_tag=SPEC_HUB_RULES_END_TAG,
+            )
+        if superpowers_changed or rules_changed:
             updated_files.append(filename)
 
     return updated_files
@@ -313,6 +434,7 @@ def install_module_harness(
     ci_mode: bool = False,
     force: bool = False,
     with_superpowers: bool = False,
+    spec_hub_dir: Path | None = None,
 ) -> HarnessInitResult:
     """Instala o harness no módulo local.
 
@@ -322,6 +444,7 @@ def install_module_harness(
         ci_mode: Se True, instala apenas pipeline de verificação para CI.
         force: Se True, sobrescreve arquivos de pipeline existentes.
         with_superpowers: Se True, baixa as skills do upstream do Superpowers.
+        spec_hub_dir: Diretório opcional do spec-hub para sincronizar regras do ecossistema.
 
     Returns:
         HarnessInitResult detalhando os artefatos instalados.
@@ -354,7 +477,7 @@ def install_module_harness(
             copy_skill_group(hub_skills_dir, target_skills_dir, resolved_root)
         )
     installed_skills.extend(install_claude_agents(resolved_root))
-    install_agent_guidelines(resolved_root)
+    install_agent_guidelines(resolved_root, spec_hub_dir=spec_hub_dir)
 
     if with_superpowers:
         from harness_state.superpowers import install_superpowers_from_upstream

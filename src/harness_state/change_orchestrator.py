@@ -7,7 +7,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from harness_state.capabilities import load_all_capability_nodes
+from harness_state.capabilities import (
+    find_restricted_wave_repos,
+    load_all_capability_nodes,
+    load_manifest,
+)
 from harness_state.client import resolve_hub_ecosystem
 from harness_state.contracts import verify_contracts_against_ast
 from harness_state.mcp_server import create_mcp_server
@@ -353,6 +357,58 @@ def sync_prompts_from_langfuse_before_wave(
     return {"synced": synced, "skipped": [], "error": ""}
 
 
+def check_upstream_fork_guard(
+    target_repos: list[str],
+    spec_hub_dir: Path,
+    allow_upstream_fork: bool = False,
+) -> list[str]:
+    """Verifica repositórios protegidos por política upstream/vendor sem opt-in.
+
+    Args:
+        target_repos: Lista de identificadores de repositórios alvo.
+        spec_hub_dir: Diretório raiz do spec-hub.
+        allow_upstream_fork: Quando True, libera explicitamente a execução.
+
+    Returns:
+        Lista de identificadores (`repo` ou `name`) dos repositórios bloqueados.
+    """
+    if allow_upstream_fork:
+        return []
+    manifest_path = spec_hub_dir / "manifest.yaml"
+    if not manifest_path.is_file():
+        return []
+    manifest = load_manifest(manifest_path)
+    restricted = find_restricted_wave_repos(target_repos, manifest)
+    return [repo.repo or repo.name for repo in restricted]
+
+
+def describe_restricted_repos(
+    target_repos: list[str],
+    spec_hub_dir: Path,
+) -> str:
+    """Formata detalhes de ownership e modification_policy de repositórios bloqueados.
+
+    Args:
+        target_repos: Lista de identificadores de repositórios alvo.
+        spec_hub_dir: Diretório raiz do spec-hub.
+
+    Returns:
+        Descrição resumida da política de preservação aplicável.
+    """
+    manifest_path = spec_hub_dir / "manifest.yaml"
+    if not manifest_path.is_file():
+        return "upstream-fork"
+    manifest = load_manifest(manifest_path)
+    restricted = find_restricted_wave_repos(target_repos, manifest)
+    if not restricted:
+        return "upstream-fork"
+    return "; ".join(
+        f"{repo.repo or repo.name}: ownership={repo.ownership}, "
+        f"modification_policy={repo.modification_policy}"
+        for repo in restricted
+    )
+
+
 def run_change_wave(
     change_path: Path,
     spec_hub_dir: Path,
@@ -364,6 +420,7 @@ def run_change_wave(
     state_store: Any | None = None,
     latest_release_resolver: Callable[[str], str | None] | None = None,
     prompt_fetcher: Callable[[str], tuple[str, int]] | None = None,
+    allow_upstream_fork: bool = False,
 ) -> dict[str, Any]:
     """Executa uma onda aprovada de `ChangeProposal` com lockfile, release_gate e runner MCP."""
     proposal = load_change_proposal(change_path)
@@ -380,6 +437,26 @@ def run_change_wave(
             "change_id": proposal.change_id,
             "blocked": False,
             "all_waves_complete": True,
+        }
+
+    blocked_repos = check_upstream_fork_guard(
+        [wave.repo],
+        spec_hub_dir,
+        allow_upstream_fork=allow_upstream_fork,
+    )
+    if blocked_repos:
+        details = describe_restricted_repos([wave.repo], spec_hub_dir)
+        return {
+            "change_id": proposal.change_id,
+            "status": "blocked",
+            "blocked": True,
+            "wave": wave.wave,
+            "repo": wave.repo,
+            "error": (
+                f"Execução bloqueada: o repositório '{wave.repo}' está protegido pela "
+                f"política de preservação ({details}). Use --allow-upstream-fork apenas "
+                "quando explicitamente autorizado pelo operador ou inevitável."
+            ),
         }
 
     release_ok, release_reason = check_wave_release_gate(
@@ -463,6 +540,7 @@ def continue_change_proposal(
     live_execution: bool = False,
     enforce_fail_first: bool = True,
     runner: PydanticCoderRunner | None = None,
+    allow_upstream_fork: bool = False,
 ) -> dict[str, Any]:
     """Desbloqueia ondas prontas após predecessores `FROZEN` e retoma execução."""
     frontmatter, body = extract_yaml_frontmatter(change_path.read_text(encoding="utf-8"))
@@ -479,6 +557,7 @@ def continue_change_proposal(
         live_execution=live_execution,
         enforce_fail_first=enforce_fail_first,
         runner=runner,
+        allow_upstream_fork=allow_upstream_fork,
     )
 
 

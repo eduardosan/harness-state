@@ -9,8 +9,10 @@ from typing import Any, TextIO
 
 from harness_state.capabilities import (
     build_catalog,
+    find_restricted_repos_in_manifest,
     load_all_capability_nodes,
     load_all_requirements,
+    load_manifest,
 )
 from harness_state.contracts import verify_contracts_against_ast
 from harness_state.models import RequirementSpec
@@ -464,11 +466,34 @@ class HarnessMCPServer:
             enforce_token_budget=enforce_budget,
             active_provider=provider,
         )
-        return {
+        result: dict[str, Any] = {
             "role": role.value,
             "permission": ROLE_PERMISSIONS[role].value,
             "brief": brief,
         }
+        manifest_path = self.spec_hub_dir / "manifest.yaml"
+        if manifest_path.is_file():
+            manifest = load_manifest(manifest_path)
+            restricted_repos = find_restricted_repos_in_manifest(manifest)
+            if restricted_repos:
+                result["restricted_repositories"] = [
+                    {
+                        "name": repo_meta.name,
+                        "repo": repo_meta.repo,
+                        "ownership": repo_meta.ownership,
+                        "modification_policy": repo_meta.modification_policy,
+                    }
+                    for repo_meta in restricted_repos
+                ]
+                repo_labels = ", ".join(
+                    repo_meta.repo or repo_meta.name for repo_meta in restricted_repos
+                )
+                result["upstream_fork_warning"] = (
+                    "Política de preservação upstream/vendor ativa: evite alterações nos "
+                    f"repositórios restritos ({repo_labels}) a menos que haja solicitação "
+                    "explícita ou impossibilidade de resolver na camada proprietária."
+                )
+        return result
 
     def _tool_get_language_rules(self, args: dict[str, Any]) -> dict[str, Any]:
         """Carrega regras core e specs roteadas do Language Pack."""
