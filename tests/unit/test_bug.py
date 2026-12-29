@@ -243,10 +243,10 @@ def test_load_cloud_environment_config_from_manifest(tmp_path: Path) -> None:
         "cloud_environments:\n"
         "  production:\n"
         "    provider: gcp\n"
-        "    project_id: paralax-prod\n"
+        "    project_id: example-prod\n"
         "    project_number: '847291039482'\n"
         "    kubernetes:\n"
-        "      cluster_name: prod-gke-cluster\n"
+        "      cluster_name: example-gke-cluster\n"
         "      location: us-east1\n"
         "      namespace: production\n"
     )
@@ -255,8 +255,8 @@ def test_load_cloud_environment_config_from_manifest(tmp_path: Path) -> None:
 
     config = load_cloud_environment_config(manifest_file, environment="production")
     assert config["provider"] == "gcp"
-    assert config["project_id"] == "paralax-prod"
-    assert config["kubernetes"]["cluster_name"] == "prod-gke-cluster"
+    assert config["project_id"] == "example-prod"
+    assert config["kubernetes"]["cluster_name"] == "example-gke-cluster"
 
 
 def test_load_cloud_env_config_missing_environment_raises(
@@ -278,9 +278,9 @@ def test_load_cloud_env_config_missing_environment_raises(
 def test_build_gcloud_logging_command_with_relative_since() -> None:
     """Business Rule: Consulta de logs com tempo relativo gera timestamp válido."""
     cloud_config = {
-        "project_id": "paralax-prod",
+        "project_id": "example-prod",
         "kubernetes": {
-            "cluster_name": "prod-gke-cluster",
+            "cluster_name": "example-gke-cluster",
             "namespace": "production",
         },
     }
@@ -296,10 +296,10 @@ def test_build_gcloud_logging_command_with_relative_since() -> None:
     cmd_string = " ".join(cmd)
     assert "gcloud logging read" in cmd_string
     assert 'resource.labels.container_name="evo-ai-crm-community"' in cmd_string
-    assert 'resource.labels.cluster_name="prod-gke-cluster"' in cmd_string
+    assert 'resource.labels.cluster_name="example-gke-cluster"' in cmd_string
     assert "severity>=ERROR" in cmd_string
     assert "--freshness=2h" in cmd_string
-    assert "--project=paralax-prod" in cmd_string
+    assert "--project=example-prod" in cmd_string
     assert "--limit=50" in cmd_string
     assert "--format=json" in cmd_string
 
@@ -307,9 +307,9 @@ def test_build_gcloud_logging_command_with_relative_since() -> None:
 def test_build_gcloud_logging_command_with_absolute_time_range() -> None:
     """Business Rule: Consulta com intervalo absoluto deve combinar start e end."""
     cloud_config = {
-        "project_id": "paralax-prod",
+        "project_id": "example-prod",
         "kubernetes": {
-            "cluster_name": "prod-gke-cluster",
+            "cluster_name": "example-gke-cluster",
             "namespace": "production",
         },
     }
@@ -352,24 +352,24 @@ def test_resolve_most_probable_spoke_exact_and_substring() -> None:
 
 
 def test_infer_spoke_from_prompt_heuristic() -> None:
-    """Business Rule: Inferir spoke por palavras-chave do domínio de negócio."""
+    """Business Rule: Inferir spoke genericamente pelo nome/tokens do repositório no manifest."""
     repos = [
-        {"name": "customer-support-vehicles", "role": "ai-agent"},
-        {"name": "google-calendar-agent", "role": "ai-agent"},
+        {"name": "billing-api-service", "role": "ai-agent"},
+        {"name": "calendar-sync-agent", "role": "ai-agent"},
     ]
-    prompt_cars = "erro na busca de carros do agente de veículos"
+    prompt_billing = "erro na cobranca do servico billing api"
     assert (
-        infer_spoke_from_prompt_heuristic(prompt_cars, repos)
-        == "customer-support-vehicles"
+        infer_spoke_from_prompt_heuristic(prompt_billing, repos)
+        == "billing-api-service"
     )
 
-    prompt_agenda = "falha ao sincronizar agenda médica do doutor"
+    prompt_agenda = "falha no agente calendar sync"
     assert (
         infer_spoke_from_prompt_heuristic(prompt_agenda, repos)
-        == "google-calendar-agent"
+        == "calendar-sync-agent"
     )
 
-    prompt_generic = "erro genérico sem palavras chave conhecidas"
+    prompt_generic = "erro genérico sem correspondência conhecida"
     assert infer_spoke_from_prompt_heuristic(prompt_generic, repos) == "unknown"
 
 
@@ -639,14 +639,18 @@ def test_refine_bug_plan_with_llm() -> None:
 
 
 def test_resolve_container_name_for_spoke() -> None:
-    """Business Rule: O resolvedor deve mapear spokes para containers do GKE."""
+    """Business Rule: O resolvedor deve mapear spokes para containers via container_map."""
+    cmap = {
+        "billing-service": "prod-billing-service",
+        "calendar-service": "prod-calendar-service",
+    }
     assert (
-        resolve_container_name_for_spoke("customer-support-vehicles")
-        == "prod-customer-support-v2-vehicles"
+        resolve_container_name_for_spoke("billing-service", container_map=cmap)
+        == "prod-billing-service"
     )
     assert (
-        resolve_container_name_for_spoke("google-calendar-agent")
-        == "prod-paralax-calendar"
+        resolve_container_name_for_spoke("calendar-service", container_map=cmap)
+        == "prod-calendar-service"
     )
     assert resolve_container_name_for_spoke("custom-app") == "custom-app"
 
@@ -676,14 +680,32 @@ def test_compile_bug_issue_markdown_prevents_duplicate_business_rule() -> None:
 
 
 def test_resolve_flow_containers_for_spoke() -> None:
-    """Business Rule: O fluxo de qualquer agente deve incluir o evo-bot-runtime."""
-    containers = resolve_flow_containers_for_spoke("customer-support-vehicles")
-    assert "prod-customer-support-v2-vehicles" in containers
-    assert "evo-bot-runtime" in containers
+    """Business Rule: O fluxo inclui o container primário e os companions declarados."""
+    containers = resolve_flow_containers_for_spoke(
+        "billing-service",
+        container_map={"billing-service": "prod-billing-service"},
+        companion_containers=["bot-runtime"],
+    )
+    assert "prod-billing-service" in containers
+    assert "bot-runtime" in containers
 
 
-def test_interactive_fetch_cloud_logs_auto_found() -> None:
+def test_interactive_fetch_cloud_logs_auto_found(tmp_path: Path) -> None:
     """Business Rule: Busca no fluxo roda sem perguntas se encontrar logs."""
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        "cloud_environments:\n"
+        "  production:\n"
+        "    project_id: example-prod\n"
+        "    kubernetes:\n"
+        "      cluster_name: example-gke-cluster\n"
+        "      namespace: prod\n"
+        "    containers:\n"
+        "      billing-service: prod-billing-service\n"
+        "    companion_containers:\n"
+        "      - bot-runtime\n",
+        encoding="utf-8",
+    )
     fake_json = (
         '[{"timestamp": "2026-10-24T14:00:00Z", '
         '"textPayload": "Timeout no runtime do bot"}]'
@@ -693,14 +715,29 @@ def test_interactive_fetch_cloud_logs_auto_found() -> None:
     with patch("harness_state.bug.subprocess.run", return_value=mock_proc):
         # Nenhuma pergunta deve ser feita se o log for encontrado direto
         res = interactive_fetch_cloud_logs(
-            spoke="customer-support-vehicles",
+            spoke="billing-service",
+            manifest_path=manifest,
             prompt_fn=lambda _: pytest.fail("Nenhuma pergunta deveria ser feita"),
         )
         assert res == fake_json
 
 
-def test_interactive_fetch_cloud_logs_needs_more_info_and_llm_mapping() -> None:
+def test_interactive_fetch_cloud_logs_needs_more_info_and_llm_mapping(
+    tmp_path: Path,
+) -> None:
     """Business Rule: Se nada for achado, pede info e remapeia via LLM."""
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        "cloud_environments:\n"
+        "  production:\n"
+        "    project_id: example-prod\n"
+        "    kubernetes:\n"
+        "      cluster_name: example-gke-cluster\n"
+        "      namespace: prod\n"
+        "    containers:\n"
+        "      billing-service: prod-billing-service\n",
+        encoding="utf-8",
+    )
     empty_proc = MagicMock(returncode=0, stdout="[]", stderr="")
     found_json = (
         '[{"timestamp": "2026-10-24T14:30:00Z", "textPayload": "Erro 500 no evo-crm"}]'
@@ -710,8 +747,8 @@ def test_interactive_fetch_cloud_logs_needs_more_info_and_llm_mapping() -> None:
     responses = ["aconteceu por volta das 14h30 envolvendo o evo-crm"]
     mock_llm_data = {
         "containers": [
-            "prod-customer-support-v2-vehicles",
-            "evo-bot-runtime",
+            "prod-billing-service",
+            "bot-runtime",
             "evo-crm",
         ],
         "since": "2h",
@@ -728,7 +765,8 @@ def test_interactive_fetch_cloud_logs_needs_more_info_and_llm_mapping() -> None:
         patch("harness_state.bug.call_llm_json_completion", return_value=mock_llm_data),
     ):
         res = interactive_fetch_cloud_logs(
-            spoke="customer-support-vehicles",
+            spoke="billing-service",
+            manifest_path=manifest,
             prompt_fn=lambda _: responses.pop(0),
         )
         assert res == found_json
@@ -736,7 +774,7 @@ def test_interactive_fetch_cloud_logs_needs_more_info_and_llm_mapping() -> None:
 
 def test_extract_log_query_context_with_llm_fallback() -> None:
     """Business Rule: Fallback determinístico deve identificar evo-crm pelo texto."""
-    base = ["prod-customer-support-v2-vehicles", "evo-bot-runtime"]
+    base = ["prod-billing-service", "bot-runtime"]
     with patch("harness_state.bug.call_llm_json_completion", return_value=None):
         ctx = extract_log_query_context_with_llm(
             user_response="deu erro no evo-crm ontem à tarde",

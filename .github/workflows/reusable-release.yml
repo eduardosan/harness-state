@@ -117,7 +117,7 @@ jobs:
   pre-release-eval:
     name: "Autoavaliação Rápida ANTES do corte (Pydantic AI + Fast Judge)"
     needs: release-candidate
-    if: needs.release-candidate.outputs.exists == 'false' && inputs.judge_override_reason == ''
+    if: needs.release-candidate.outputs.exists == 'false' && (github.event_name != 'workflow_dispatch' || inputs.judge_override_reason == '')
     uses: ./.github/workflows/reusable-tag-evaluation.yml
     with:
       tag: ${{ needs.release-candidate.outputs.tag }}
@@ -133,7 +133,7 @@ jobs:
       needs.release-candidate.outputs.exists == 'false' &&
       (
         needs.pre-release-eval.result == 'success' ||
-        (needs.pre-release-eval.result == 'skipped' && inputs.judge_override_reason != '')
+        (needs.pre-release-eval.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.judge_override_reason != '')
       )
     runs-on: ubuntu-latest
     steps:

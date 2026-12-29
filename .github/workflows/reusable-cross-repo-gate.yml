@@ -135,7 +135,6 @@ jobs:
       LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
       LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
       LANGFUSE_HOST: ${{ inputs.langfuse_host }}
-      PYTHONPATH: src
     steps:
       - name: Checkout Flywheel Hub
         uses: actions/checkout@v7
@@ -209,6 +208,8 @@ jobs:
 
       - name: Executar Quality Gates Determinísticos (Traceability, AST Contracts, Drift)
         id: quality-gates-step
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -eo pipefail
           SPEC_TYPE="$(uv run python -c '
@@ -230,12 +231,30 @@ jobs:
               reqs.extend(aff.requirements)
           print(" ".join(f"--req {r}" for r in dict.fromkeys(reqs) if r))
           ')"
-          if [ -n "$REQ_ARGS" ]; then
-            # shellcheck disable=SC2086
-            uv run harness cap check-traceability $REQ_ARGS --repo-dir .
+          mkdir -p gate_artifacts/spokes
+          if [ ! -s gate_artifacts/tasks.txt ]; then
+            echo "AVISO: gate_artifacts/tasks.txt vazio; nenhum spoke para validar."
+            exit 0
           fi
-          uv run harness cap verify-contracts --repo-dir . --spec-hub-dir spec-hub
-          uv run harness cap check-drift --repo-dir . --spec-hub-dir spec-hub --change gate_artifacts/spec.md --diff-only
+          while IFS=: read -r repo_slug pr_num _task_id; do
+            [ -z "$repo_slug" ] && continue
+            repo_name="${repo_slug##*/}"
+            spoke_dir="gate_artifacts/spokes/${repo_name}"
+            if [ ! -d "$spoke_dir" ]; then
+              git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${repo_slug}.git" "$spoke_dir"
+              if [ -n "$pr_num" ]; then
+                git -C "$spoke_dir" fetch --depth 1 origin "pull/${pr_num}/head:pr-${pr_num}"
+                git -C "$spoke_dir" checkout "pr-${pr_num}"
+              fi
+            fi
+            echo "Executando quality gates determinísticos em ${repo_slug} (${spoke_dir})..."
+            if [ -n "$REQ_ARGS" ]; then
+              # shellcheck disable=SC2086
+              uv run harness cap check-traceability $REQ_ARGS --repo-dir "$spoke_dir"
+            fi
+            uv run harness cap verify-contracts --repo-dir "$spoke_dir" --spec-hub-dir spec-hub
+            uv run harness cap check-drift --repo-dir "$spoke_dir" --spec-hub-dir spec-hub --change gate_artifacts/spec.md --diff-only
+          done < gate_artifacts/tasks.txt
 
       - name: Executar Avaliação LLM-as-a-Judge (Pydantic AI)
         id: judge-step

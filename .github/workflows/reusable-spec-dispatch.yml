@@ -212,7 +212,7 @@ jobs:
           from pathlib import Path
           from harness_state.spec.lifecycle import load_change_proposal
           proposal = load_change_proposal(Path(sys.argv[1]))
-          active = [w for w in proposal.execution_waves if w.status.upper() in ("PENDING", "IN_PROGRESS")]
+          active = [w for w in proposal.execution_waves if w.status.upper() in ("PENDING", "IN_PROGRESS", "BLOCKED")]
           if not active and proposal.execution_waves:
               active = [proposal.execution_waves[0]]
           print(json.dumps([w.model_dump() for w in active]))

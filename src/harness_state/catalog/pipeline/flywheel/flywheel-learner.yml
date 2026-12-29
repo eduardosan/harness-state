@@ -34,7 +34,6 @@ jobs:
       spec_hub_org: ${{ vars.SPEC_HUB_ORG }}
       spec_hub_repo: ${{ vars.SPEC_HUB_REPO }}
       flywheel_repo: ${{ vars.FLYWHEEL_REPO || github.repository }}
-      target_guide: ".harness/guides/architecture.md"
       runs_on: self-hosted
     secrets:
       BOT_APP_ID: ${{ secrets.BOT_APP_ID }}

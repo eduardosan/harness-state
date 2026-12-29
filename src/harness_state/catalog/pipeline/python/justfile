@@ -39,7 +39,7 @@ drift:
     set -euo pipefail
     SPEC_HUB_DIR="${HARNESS_SPEC_HUB_DIR:-}"
     if [[ -z "$SPEC_HUB_DIR" && -d "../harness-spec-hub/capabilities" ]]; then SPEC_HUB_DIR="../harness-spec-hub"; fi
-    if [[ -z "$SPEC_HUB_DIR" && -d "../paralax-spec-hub/capabilities" ]]; then SPEC_HUB_DIR="../paralax-spec-hub"; fi
+    if [[ -z "$SPEC_HUB_DIR" ]]; then for c in ../*-spec-hub; do if [[ -d "$c/capabilities" ]]; then SPEC_HUB_DIR="$c"; break; fi; done; fi
     if [[ -n "$SPEC_HUB_DIR" ]]; then
         uv run harness cap check-drift --diff-only --repo-dir . --spec-hub-dir "$SPEC_HUB_DIR"
     else

@@ -9,6 +9,7 @@ on:
     paths:
       - 'specs/**'
       - 'changes/active/**'
+      - 'capabilities/**'
   workflow_dispatch:
     inputs:
       spec_path:

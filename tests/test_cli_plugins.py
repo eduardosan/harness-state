@@ -151,7 +151,7 @@ def test_load_plugins_merges_bug_group_and_upgrades_standalone_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Business Rule: plugin `bug` mescla subcomandos e promove fallbacks `plan`/`finish` sem avisos."""
+    """Business Rule: plugin `bug` mescla subcomandos novos sem sobrescrever comandos canônicos do núcleo."""
     plugin_plan = click.Command("plan", help="plugin plan")
     plugin_finish = click.Command("finish", help="plugin finish")
 
@@ -170,8 +170,10 @@ def test_load_plugins_merges_bug_group_and_upgrades_standalone_fallbacks(
 
     root = click.Group("main")
     public_bug = click.Group("bug", help="standalone bug")
-    public_bug.add_command(click.Command("plan", help="standalone plan"))
-    public_bug.add_command(click.Command("finish", help="standalone finish"))
+    public_plan = click.Command("plan", help="standalone plan")
+    public_finish = click.Command("finish", help="standalone finish")
+    public_bug.add_command(public_plan, name="plan")
+    public_bug.add_command(public_finish, name="finish")
     root.add_command(public_bug, name="bug")
 
     cli_module.load_plugins_into(root)
@@ -181,8 +183,8 @@ def test_load_plugins_merges_bug_group_and_upgrades_standalone_fallbacks(
     assert {"logs", "ready", "verify-repro", "run", "rca", "plan", "finish"} <= set(
         merged_bug.commands
     )
-    assert merged_bug.commands["plan"] is plugin_plan
-    assert merged_bug.commands["finish"] is plugin_finish
+    assert merged_bug.commands["plan"] is public_plan
+    assert merged_bug.commands["finish"] is public_finish
     captured = capsys.readouterr()
     assert captured.err == ""
 

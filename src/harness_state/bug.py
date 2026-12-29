@@ -44,6 +44,7 @@ from harness_state.spec.lifecycle import (
     extract_yaml_frontmatter,
     load_change_proposal,
     locate_repo_dir,
+    record_wave_completion,
     render_markdown_with_frontmatter,
 )
 from harness_state.workspace import find_manifest_path
@@ -822,69 +823,80 @@ def build_gcloud_logging_command(
     return cmd
 
 
-def resolve_container_name_for_spoke(spoke: str) -> str:
-    """Mapeia um spoke para o nome provável do container no Kubernetes/GKE.
+def resolve_container_name_for_spoke(
+    spoke: str,
+    container_map: dict[str, str] | None = None,
+) -> str:
+    """Mapeia um spoke para o nome do container usando o mapa declarativo do manifest.
 
     Args:
         spoke: Identificador ou nome do repositório/spoke.
+        container_map: Mapeamento opcional `{spoke_substr: container_name}` vindo de
+            `manifest.yaml::cloud_environments.<env>.containers`.
 
     Returns:
-        Nome do container provável no cluster GKE.
+        Nome do container resolvido ou o próprio `spoke` normalizado.
     """
-    mapping = {
-        "customer-support-vehicles": "prod-customer-support-v2-vehicles",
-        "duo-dermato-support": "prod-duo-dermato-support",
-        "google-calendar-agent": "prod-paralax-calendar",
-        "paralax-support": "prod-paralax-support",
-        "anero-cafe-support": "prod-anero-cafe-support",
-        "evo-bot-runtime": "evo-bot-runtime",
-        "evo-ai-crm-community": "evo-crm",
-        "evolution-api": "prod-evolution-api-customer-support-v2",
-    }
     clean_spoke = spoke.strip().lower()
-    for key, val in mapping.items():
-        if key in clean_spoke or clean_spoke in key:
-            return val
-    return spoke or "prod-customer-support-v2-vehicles"
+    if container_map:
+        for key, val in container_map.items():
+            clean_key = key.strip().lower()
+            if clean_key and (clean_key in clean_spoke or clean_spoke in clean_key):
+                return val
+    return spoke.strip() or "unknown"
 
 
-def resolve_flow_containers_for_spoke(spoke: str) -> list[str]:
-    """Resolve os containers do fluxo do agente e do evo-bot-runtime.
+def resolve_flow_containers_for_spoke(
+    spoke: str,
+    container_map: dict[str, str] | None = None,
+    companion_containers: list[str] | None = None,
+) -> list[str]:
+    """Resolve o container primário do spoke e containers auxiliares declarados.
 
     Args:
         spoke: Nome do spoke afetado.
+        container_map: Mapeamento opcional de spoke para container.
+        companion_containers: Containers auxiliares declarados no ambiente.
 
     Returns:
-        Lista de nomes de containers envolvidos no fluxo do agente.
+        Lista deduplicada de nomes de containers envolvidos no fluxo.
     """
-    primary = resolve_container_name_for_spoke(spoke)
-    containers = [primary]
-    if "evo-bot-runtime" not in containers:
-        containers.append("evo-bot-runtime")
+    primary = resolve_container_name_for_spoke(spoke, container_map=container_map)
+    containers: list[str] = [primary] if primary else []
+    for companion in companion_containers or []:
+        clean = companion.strip()
+        if clean and clean not in containers:
+            containers.append(clean)
     return containers
 
 
 def build_fallback_log_query_context(
     user_response: str,
     base_containers: list[str],
+    container_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Constrói parâmetros de busca de logs por heurística quando o LLM falha.
 
     Args:
         user_response: Texto livre informado pelo usuário.
         base_containers: Lista base de containers já em análise.
+        container_map: Mapeamento opcional de alias -> container.
 
     Returns:
         Dicionário estruturado de parâmetros de busca.
     """
     containers = list(base_containers)
     lower_resp = user_response.lower()
-    if "crm" in lower_resp and "evo-crm" not in containers:
-        containers.append("evo-crm")
-    if "evolution" in lower_resp or "whatsapp" in lower_resp:
-        evolution_svc = "prod-evolution-api-customer-support-v2"
-        if evolution_svc not in containers:
-            containers.append(evolution_svc)
+    for alias, container_name in (container_map or {}).items():
+        if alias.lower() in lower_resp and container_name not in containers:
+            containers.append(container_name)
+    for token in re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z0-9]+)+\b", lower_resp):
+        if token not in containers and any(
+            token in base or base in token for base in base_containers
+        ) or token not in containers and (
+            "crm" in token or "api" in token or "runtime" in token or "worker" in token
+        ):
+            containers.append(token)
     return {
         "containers": containers,
         "since": "6h" if "ontem" in lower_resp else "2h",
@@ -901,6 +913,7 @@ def extract_log_query_context_with_llm(
     base_url: str = "",
     api_key: str = "",
     model_name: str = "",
+    container_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Mapeia o contexto livre do usuário para parâmetros estruturados de log via LLM.
 
@@ -910,24 +923,25 @@ def extract_log_query_context_with_llm(
         base_url: URL base opcional da API OpenAI.
         api_key: Chave opcional da API.
         model_name: Nome do modelo LLM.
+        container_map: Mapeamento opcional de aliases declarados no manifest.
 
     Returns:
         Dicionário com containers, since, start_time, end_time e severidade.
     """
+    mapping_lines = [
+        f"- '{alias}' -> {cname}" for alias, cname in (container_map or {}).items()
+    ]
+    mapping_block = (
+        "\n\nMAPEAMENTO DECLARADO DE SERVIÇOS:\n" + "\n".join(mapping_lines)
+        if mapping_lines
+        else ""
+    )
     system_instruction = (
         "Você é um Engenheiro de SRE e Observabilidade especialista em GCP "
         "Cloud Logging e Kubernetes.\n"
         "Sua missão é extrair parâmetros estruturados de busca de logs a partir "
-        "do relato livre do usuário.\n\n"
-        "MAPEAMENTO DE SERVIÇOS DO ECOSSISTEMA:\n"
-        "- 'veiculos' / 'carros' -> prod-customer-support-v2-vehicles\n"
-        "- 'bot' / 'runtime' -> evo-bot-runtime\n"
-        "- 'evolution' / 'whatsapp' -> prod-evolution-api-customer-support-v2\n"
-        "- 'crm' / 'evo-crm' -> evo-crm\n"
-        "- 'calendar' / 'agenda' -> prod-paralax-calendar\n"
-        "- 'duo' / 'dermato' -> prod-duo-dermato-support\n"
-        "- 'support' / 'paralax-support' -> prod-paralax-support\n"
-        "- 'anero' / 'cafe' -> prod-anero-cafe-support\n\n"
+        "do relato livre do usuário."
+        f"{mapping_block}\n\n"
         "Responda EXCLUSIVAMENTE em formato JSON com as chaves:\n"
         "{\n"
         '  "containers": ["container1", "container2"],\n'
@@ -1042,13 +1056,33 @@ def print_discovered_log_entries(
     sys.stdout.flush()
 
 
+def load_production_cloud_config(manifest_path: Path | None) -> dict[str, Any] | None:
+    """Carrega `cloud_environments.production` do manifest ou reporta ausência."""
+    if not (manifest_path and manifest_path.is_file()):
+        sys.stdout.write(
+            "  ⚠ manifest.yaml com `cloud_environments.production` não informado; "
+            "consulta automática de logs pulada.\n"
+        )
+        sys.stdout.flush()
+        return None
+    try:
+        return load_cloud_environment_config(manifest_path, "production")
+    except (KeyError, OSError, yaml.YAMLError) as exc:
+        sys.stdout.write(
+            f"  ⚠ Configuração `cloud_environments.production` indisponível "
+            f"em {manifest_path}: {exc}\n"
+        )
+        sys.stdout.flush()
+        return None
+
+
 def interactive_fetch_cloud_logs(
     spoke: str = "",
     manifest_path: Path | None = None,
     prompt_fn: Callable[[str], str] | None = None,
     default_window: str = "2h",
 ) -> str | None:
-    """Investiga automaticamente logs no fluxo do agente e do evo-bot-runtime.
+    """Investiga automaticamente logs no fluxo do agente e do runtime auxiliar.
 
     Elimina perguntas iniciais. Se nada for localizado automaticamente, solicita
     mais informações ao usuário e mapeia via LLM novos serviços e janelas.
@@ -1063,7 +1097,27 @@ def interactive_fetch_cloud_logs(
         String contendo os logs JSON curados ou None.
     """
     active_prompt_fn = prompt_fn or input
-    flow_containers = resolve_flow_containers_for_spoke(spoke)
+    cloud_config = load_production_cloud_config(manifest_path)
+    if cloud_config is None:
+        return None
+
+    raw_container_map = cloud_config.get("containers")
+    container_map = (
+        {str(k): str(v) for k, v in raw_container_map.items()}
+        if isinstance(raw_container_map, dict)
+        else {}
+    )
+    raw_companions = cloud_config.get("companion_containers")
+    companions = (
+        [str(item) for item in raw_companions]
+        if isinstance(raw_companions, list)
+        else []
+    )
+    flow_containers = resolve_flow_containers_for_spoke(
+        spoke,
+        container_map=container_map,
+        companion_containers=companions,
+    )
     containers_label = ", ".join(flow_containers)
 
     sys.stdout.write(
@@ -1071,19 +1125,6 @@ def interactive_fetch_cloud_logs(
         "GCP Cloud Logging...\n"
     )
     sys.stdout.flush()
-
-    cloud_config: dict[str, Any] = {
-        "project_id": "paralax-prod",
-        "kubernetes": {
-            "cluster_name": "prod-gke-cluster",
-            "namespace": "crm",
-        },
-    }
-    if manifest_path and manifest_path.is_file():
-        try:
-            cloud_config = load_cloud_environment_config(manifest_path, "production")
-        except Exception:  # noqa: BLE001, S110
-            pass
 
     cmd = build_gcloud_logging_command(
         cloud_config=cloud_config,
@@ -1225,31 +1266,17 @@ def infer_spoke_from_prompt_heuristic(
         Nome do spoke mais provável ou 'unknown'.
     """
     clean_p = prompt.lower()
-    keywords_map: dict[str, list[str]] = {
-        "customer-support-vehicles": [
-            "veicul",
-            "carro",
-            "automov",
-            "concessionari",
-            "veículos",
-            "carros",
-        ],
-        "duo-dermato-support": ["dermat", "pele", "clinica", "duo"],
-        "google-calendar-agent": ["agenda", "calendar", "consulta", "horario"],
-        "paralax-evo-crm": ["sdk", "client crm"],
-        "evo-ai-crm-community": ["crm", "conversa", "contato", "inbox", "lead"],
-        "evo-bot-runtime": ["whatsapp", "runtime", "debounce", "webhook"],
-        "anero-cafe-support": ["cafe", "cafeteria", "anero", "cardapio"],
-    }
-    for repo_name, keywords in keywords_map.items():
-        if any(kw in clean_p for kw in keywords):
-            return repo_name
-
     repo_names: list[str] = []
     for r in repos_context:
         name = r.get("name") if isinstance(r, dict) else str(r).split()[0].strip()
-        if name:
-            repo_names.append(name)
+        if not name:
+            continue
+        repo_names.append(name)
+        name_tokens = [tok for tok in re.split(r"[-_]", name.lower()) if len(tok) > 2]
+        if name.lower() in clean_p or (
+            name_tokens and sum(1 for tok in name_tokens if tok in clean_p) >= 2
+        ):
+            return name
 
     if len(repo_names) == 1:
         return repo_names[0]
@@ -1732,6 +1759,22 @@ def extract_git_remote_slug(repo_dir: Path) -> str | None:
     return cleaned_repo if "/" in cleaned_repo else None
 
 
+def collect_manifest_repos(workspace_root: Path) -> list[str]:
+    """Coleta slugs de repositórios declarados em manifestos do workspace."""
+    manifest_paths: list[Path] = [workspace_root / "manifest.yaml"]
+    if workspace_root.is_dir():
+        manifest_paths.extend(
+            hub_dir / "manifest.yaml"
+            for hub_dir in sorted(workspace_root.glob("*-spec-hub"))
+        )
+    repos: list[str] = []
+    for m_path in manifest_paths:
+        for repo_id in extract_repos_from_manifest_file(m_path):
+            if repo_id not in repos:
+                repos.append(repo_id)
+    return repos
+
+
 def discover_candidate_repositories(
     workspace_root: Path = Path("."),
 ) -> list[str]:
@@ -1743,21 +1786,15 @@ def discover_candidate_repositories(
     Returns:
         Lista de strings no formato 'owner/repo'.
     """
-    candidates: list[str] = []
-    manifest_paths = [
-        workspace_root / "manifest.yaml",
-        workspace_root / "paralax-spec-hub" / "manifest.yaml",
-    ]
-    for m_path in manifest_paths:
-        for repo_id in extract_repos_from_manifest_file(m_path):
-            if repo_id not in candidates:
-                candidates.append(repo_id)
+    candidates = collect_manifest_repos(workspace_root)
+    if not workspace_root.is_dir():
+        return candidates
 
-    if workspace_root.is_dir():
-        for child in workspace_root.iterdir():
-            slug = extract_git_remote_slug(child)
-            if slug and slug not in candidates:
-                candidates.append(slug)
+    for child in workspace_root.iterdir():
+        slug = extract_git_remote_slug(child)
+        if not slug or slug in candidates:
+            continue
+        candidates.append(slug)
 
     return candidates
 
@@ -2251,17 +2288,17 @@ def build_refined_bug_plan_from_dict(
 def resolve_github_repo_for_spoke(
     spoke_name: str,
     manifest_repos: list[Any] | None = None,
-    default_org: str = "paralax-ia",
+    default_org: str = "",
 ) -> str:
     """Resolve o repositório remoto no formato org/repo para o spoke informado.
 
     Args:
         spoke_name: Nome do spoke ou repositório.
         manifest_repos: Metadados dos repositórios conhecidos no manifest.yaml.
-        default_org: Organização padrão no GitHub.
+        default_org: Organização padrão no GitHub (fallback: config ativa).
 
     Returns:
-        String no formato 'org/repo' (ex: 'paralax-ia/customer-support-vehicles').
+        String no formato 'org/repo' quando houver org resolvida.
     """
     if not isinstance(spoke_name, str):
         return ""
@@ -2273,8 +2310,9 @@ def resolve_github_repo_for_spoke(
         if isinstance(r, dict) and r.get("name") == clean and r.get("repo"):
             return r["repo"]
 
-    if clean and clean != "unknown":
-        return f"{default_org}/{clean}"
+    org = default_org or get_active_config().spec_hub.github_org
+    if clean and clean != "unknown" and org:
+        return f"{org}/{clean}"
     return clean
 
 
@@ -3145,6 +3183,145 @@ def persist_bug_rca_and_freeze_waves(
     )
 
 
+def promote_bug_prompts_atomically(
+    proposal_prompts: list[str],
+    extra_prompts: list[str] | None,
+    change_id: str,
+) -> tuple[list[str], list[str]]:
+    """Promove prompts declarados no Langfuse de forma atômica."""
+    active_prompts: list[str] = list(
+        dict.fromkeys([*proposal_prompts, *(extra_prompts or [])])
+    )
+    if not active_prompts:
+        return active_prompts, []
+    from harness_state.prompt_promotion import promote_prompts_to_production
+
+    promo_outcome = promote_prompts_to_production(active_prompts)
+    if promo_outcome.blocked:
+        details = "; ".join(promo_outcome.errors) or "erro na promoção atômica"
+        raise BugGateBlockedError(
+            f"Promoção atômica de prompts no Langfuse bloqueou fechamento de "
+            f"{change_id}: {details}"
+        )
+    return active_prompts, list(promo_outcome.promoted)
+
+
+def emit_bug_finish_es_telemetry(
+    change_id: str,
+    primary_capability: str,
+    origin_spoke: str,
+    issue_id: int | None,
+    pr_number: int | None,
+    bug_classification: str,
+    escape_stage: EscapeStage,
+    ishikawa_axis: str,
+    root_cause_category: str,
+    proposed_prevention: str,
+    active_prompts: list[str],
+) -> None:
+    """Despacha telemetria estruturada do fechamento do bug ao Elasticsearch."""
+    es_plan = BugPlan(
+        title=change_id,
+        summary=proposed_prevention,
+        observed_behavior="",
+        expected_behavior="",
+        affected_spoke=origin_spoke,
+        affected_capability=primary_capability,
+        runtime_contract="",
+        issue_id=issue_id,
+        linked_spec=change_id,
+        prompts=active_prompts,
+    )
+    send_bug_telemetry_to_es(
+        plan=es_plan,
+        stage="CLOSED",
+        pr_number=pr_number,
+        bug_classification=bug_classification,
+        escape_stage=escape_stage.value,
+        ishikawa_axis=ishikawa_axis,
+        root_cause_category=root_cause_category,
+        proposed_prevention=proposed_prevention,
+    )
+
+
+def handle_multi_wave_bug_completion(
+    bug_path: Path,
+    spec_hub_dir: Path,
+    wave_number: int,
+    escape_stage: EscapeStage,
+    ishikawa_axis: str,
+    root_cause_category: str,
+    proposed_prevention: str,
+) -> tuple[dict[str, Any] | None, list[Path]]:
+    """Avança onda em bugs multi-onda preservando FROZEN em ondas intermediárias."""
+    outcome = record_wave_completion(bug_path, wave_number, spec_hub_dir)
+    if not outcome.consolidated:
+        return (
+            {
+                "consolidated": False,
+                "should_close_origin_issue": False,
+                "wave": wave_number,
+                "wave_status": outcome.wave_status,
+                "lifecycle_event": outcome.lifecycle_event,
+                "archived_path": None,
+                "updated_paths": [str(path) for path in outcome.updated_paths],
+                "prompts_promoted": [],
+                "telemetry_event": None,
+            },
+            [],
+        )
+    archived_candidate = spec_hub_dir / "changes" / "archive" / bug_path.name
+    rca_target = archived_candidate if archived_candidate.is_file() else bug_path
+    persist_bug_rca_and_freeze_waves(
+        bug_path=rca_target,
+        escape_stage=escape_stage,
+        ishikawa_axis=ishikawa_axis,
+        root_cause_category=root_cause_category,
+        proposed_prevention=proposed_prevention,
+    )
+    return None, list(outcome.updated_paths)
+
+
+def apply_bug_regression_scenario(
+    spec_hub_dir: Path,
+    primary_capability: str,
+    change_id: str,
+    req_ids: list[str],
+    regression_scenario: str,
+) -> None:
+    """Acrescenta cenário de regressão aos REQs vinculados em bugs Tipo A."""
+    cap_dir = spec_hub_dir / "capabilities" / primary_capability
+    for req_id in req_ids:
+        append_regression_scenario_to_req(
+            cap_dir / f"{req_id}.md",
+            change_id,
+            regression_scenario,
+        )
+
+
+def validate_bug_finish_gates(
+    bug_path: Path,
+    spec_hub_dir: Path,
+    repo_dir: Path,
+) -> list[str]:
+    """Valida gates anti-drift, Gate 2 e rastreabilidade antes de finalizar bug."""
+    capabilities = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
+    allowed, reason = validate_bug_proposal_gate(bug_path, repo_dir, capabilities)
+    if not allowed:
+        raise BugGateBlockedError(reason)
+
+    req_ids = collect_bug_req_ids(bug_path)
+    if not req_ids:
+        return req_ids
+    trace_report = check_traceability(req_ids, repo_dir)
+    if not trace_report.passed:
+        raise BugGateBlockedError(
+            "Traceability Gate reprovado ao finalizar bug: "
+            f"faltam testes @pytest.mark.spec para {', '.join(trace_report.missing_reqs)}."
+        )
+    return req_ids
+
+
 def finish_bug_proposal(
     bug_path: Path,
     spec_hub_dir: Path,
@@ -3156,8 +3333,13 @@ def finish_bug_proposal(
     regression_scenario: str = "",
     issue_id: int | None = None,
     telemetry_sink: Callable[[dict[str, Any]], None] | None = None,
+    wave_number: int | None = None,
+    prompts: list[str] | None = None,
+    promote_prompts: bool = True,
+    emit_es_telemetry: bool = True,
+    pr_number: int | None = None,
 ) -> dict[str, Any]:
-    """Finaliza um `BUG-XXX.md` com anti-drift, RCA `escape_stage`, consolidação e telemetria.
+    """Finaliza um `BUG-XXX.md` com proteção multi-onda, Langfuse, consolidação e ES.
 
     Args:
         bug_path: Caminho do arquivo `changes/active/BUG-XXX-*.md`.
@@ -3170,69 +3352,109 @@ def finish_bug_proposal(
         regression_scenario: Cenário Gherkin de regressão (Tipo A).
         issue_id: Número opcional da Issue vinculada.
         telemetry_sink: Callback opcional para receber o evento estruturado.
+        wave_number: Número da onda concluída em bugs multi-onda.
+        prompts: Lista explícita de prompts a promover (somada a `proposal.prompts`).
+        promote_prompts: Promove prompts declarados no Langfuse na onda final.
+        emit_es_telemetry: Envia evento estruturado ao Elasticsearch na onda final.
+        pr_number: Número opcional do Pull Request mesclado.
 
     Returns:
-        Dicionário com `archived_path`, `updated_paths` e `telemetry_event`.
+        Dicionário com `consolidated`, `should_close_origin_issue`, `archived_path`,
+        `updated_paths`, `prompts_promoted` e `telemetry_event`.
 
     Raises:
-        BugGateBlockedError: Se anti-drift, Gate 2 ou rastreabilidade falharem.
+        BugGateBlockedError: Se anti-drift, Gate 2, rastreabilidade ou Langfuse falharem.
     """
-    capabilities = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
-    allowed, reason = validate_bug_proposal_gate(bug_path, repo_dir, capabilities)
-    if not allowed:
-        raise BugGateBlockedError(reason)
-
-    req_ids = collect_bug_req_ids(bug_path)
-    if req_ids:
-        trace_report = check_traceability(req_ids, repo_dir)
-        if not trace_report.passed:
-            raise BugGateBlockedError(
-                "Traceability Gate reprovado ao finalizar bug: "
-                f"faltam testes @pytest.mark.spec para {', '.join(trace_report.missing_reqs)}."
-            )
+    req_ids = validate_bug_finish_gates(bug_path, spec_hub_dir, repo_dir)
 
     proposal = load_change_proposal(bug_path)
     if (
         proposal.bug_classification == BugClassification.TYPE_A_VIOLATION
         and regression_scenario.strip()
     ):
-        cap_dir = spec_hub_dir / "capabilities" / proposal.primary_capability
-        for req_id in req_ids:
-            append_regression_scenario_to_req(
-                cap_dir / f"{req_id}.md",
-                proposal.change_id,
-                regression_scenario,
-            )
+        apply_bug_regression_scenario(
+            spec_hub_dir,
+            proposal.primary_capability,
+            proposal.change_id,
+            req_ids,
+            regression_scenario,
+        )
 
-    persist_bug_rca_and_freeze_waves(
-        bug_path=bug_path,
-        escape_stage=escape_stage,
-        ishikawa_axis=ishikawa_axis,
-        root_cause_category=root_cause_category,
-        proposed_prevention=proposed_prevention,
+    final_updated_paths: list[Path] = []
+    if wave_number is not None and len(proposal.execution_waves) > 1:
+        intermediate, final_updated_paths = handle_multi_wave_bug_completion(
+            bug_path,
+            spec_hub_dir,
+            wave_number,
+            escape_stage,
+            ishikawa_axis,
+            root_cause_category,
+            proposed_prevention,
+        )
+        if intermediate is not None:
+            return intermediate
+
+    active_prompts: list[str] = list(
+        dict.fromkeys([*proposal.prompts, *(prompts or [])])
     )
+    promoted_prompts: list[str] = []
+    if promote_prompts:
+        active_prompts, promoted_prompts = promote_bug_prompts_atomically(
+            proposal.prompts, prompts, proposal.change_id
+        )
 
-    updated_paths = consolidate_change_proposal(bug_path, spec_hub_dir)
-    archived_path = spec_hub_dir / "changes" / "archive" / bug_path.name
+    if not final_updated_paths:
+        persist_bug_rca_and_freeze_waves(
+            bug_path=bug_path,
+            escape_stage=escape_stage,
+            ishikawa_axis=ishikawa_axis,
+            root_cause_category=root_cause_category,
+            proposed_prevention=proposed_prevention,
+        )
+        final_updated_paths = consolidate_change_proposal(bug_path, spec_hub_dir)
+
+    classification_value = (
+        proposal.bug_classification.value if proposal.bug_classification else ""
+    )
     telemetry_event: dict[str, Any] = {
         "event_type": "bug_finished",
         "change_id": proposal.change_id,
         "issue_id": issue_id,
+        "pr_number": pr_number,
         "primary_capability": proposal.primary_capability,
-        "bug_classification": (
-            proposal.bug_classification.value if proposal.bug_classification else ""
-        ),
+        "bug_classification": classification_value,
         "escape_stage": escape_stage.value,
         "ishikawa_axis": ishikawa_axis,
         "root_cause_category": root_cause_category,
         "proposed_prevention": proposed_prevention,
     }
+    if emit_es_telemetry:
+        emit_bug_finish_es_telemetry(
+            change_id=proposal.change_id,
+            primary_capability=proposal.primary_capability,
+            origin_spoke=proposal.origin_spoke or repo_dir.name,
+            issue_id=issue_id,
+            pr_number=pr_number,
+            bug_classification=classification_value,
+            escape_stage=escape_stage,
+            ishikawa_axis=ishikawa_axis,
+            root_cause_category=root_cause_category,
+            proposed_prevention=proposed_prevention,
+            active_prompts=active_prompts,
+        )
     if telemetry_sink is not None:
         telemetry_sink(telemetry_event)
 
+    archived_path = spec_hub_dir / "changes" / "archive" / bug_path.name
     return {
+        "consolidated": True,
+        "should_close_origin_issue": True,
+        "wave": wave_number,
+        "wave_status": "CONSOLIDATED",
+        "lifecycle_event": "CONSOLIDATED",
         "archived_path": str(archived_path),
-        "updated_paths": [str(path) for path in updated_paths],
+        "updated_paths": [str(path) for path in final_updated_paths],
+        "prompts_promoted": promoted_prompts,
         "telemetry_event": telemetry_event,
     }
 

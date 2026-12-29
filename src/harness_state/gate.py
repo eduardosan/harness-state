@@ -27,7 +27,7 @@ def resolve_default_spec_hub_repo(provided_repo: str = "") -> str:
         provided_repo
         or os.environ.get("HARNESS_SPEC_HUB_REPO", "")
         or os.environ.get("SPEC_HUB_REPO", "")
-        or "paralax-ia/paralax-spec-hub"
+        or ""
     )
 
 
@@ -37,7 +37,7 @@ def resolve_default_flywheel_repo(provided_repo: str = "") -> str:
         provided_repo
         or os.environ.get("HARNESS_FLYWHEEL_REPO", "")
         or os.environ.get("FLYWHEEL_REPO", "")
-        or "paralax-ia/agentic-flywheel"
+        or ""
     )
 
 

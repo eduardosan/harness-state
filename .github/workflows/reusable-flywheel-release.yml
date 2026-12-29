@@ -111,7 +111,7 @@ jobs:
   tag-gate:
     name: "Harness Tag Gate"
     needs: calculate-next-tag
-    if: inputs.judge_override_reason == ''
+    if: github.event_name != 'workflow_dispatch' || inputs.judge_override_reason == ''
     uses: ./.github/workflows/reusable-tag-evaluation.yml
     with:
       tag: ${{ needs.calculate-next-tag.outputs.tag }}
@@ -129,11 +129,11 @@ jobs:
       always() &&
       needs.calculate-next-tag.result == 'success' &&
       (needs.tag-gate.result == 'success' ||
-       (needs.tag-gate.result == 'skipped' && inputs.judge_override_reason != ''))
+       (needs.tag-gate.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.judge_override_reason != ''))
     runs-on: ubuntu-latest
     steps:
       - name: Registrar auditoria de override HITL do Judge (quando aplicável)
-        if: inputs.judge_override_reason != ''
+        if: github.event_name == 'workflow_dispatch' && inputs.judge_override_reason != ''
         env:
           OVERRIDE_REASON: ${{ inputs.judge_override_reason }}
           ACTOR: ${{ github.actor }}

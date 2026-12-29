@@ -104,7 +104,7 @@ jobs:
           commit-message: |
             chore(deps): ${{ inputs.package_name }} ${{ steps.version.outputs.version }}
 
-            Co-Authored-By: harness-agent <harness-agent@pets-for.mat.br>
+            Co-Authored-By: harness-agent <bot@cloud-harness.local>
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Comentar gate da aplicação completa no PR

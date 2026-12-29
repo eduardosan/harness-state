@@ -48,7 +48,6 @@ authors = [
     {{ name = "Seu Nome", email = "voce@example.com" }}
 ]
 dependencies = [
-    "agentic-flywheel=={agentic_version}",
     "harness-state=={harness_version}",
 ]
 

@@ -103,11 +103,12 @@ fi
 # 5. Verificacao AST Drift (modo boy scout: apenas arquivos staged)
 SPEC_HUB_DIR="${HARNESS_SPEC_HUB_DIR:-}"
 if [[ -z "$SPEC_HUB_DIR" ]]; then
-  if [[ -d "../harness-spec-hub/capabilities" ]]; then
-    SPEC_HUB_DIR="../harness-spec-hub"
-  elif [[ -d "../paralax-spec-hub/capabilities" ]]; then
-    SPEC_HUB_DIR="../paralax-spec-hub"
-  fi
+  for candidate in ../*-spec-hub; do
+    if [[ -d "${candidate}/capabilities" ]]; then
+      SPEC_HUB_DIR="$candidate"
+      break
+    fi
+  done
 fi
 if [[ -n "$SPEC_HUB_DIR" && -n "$UV_BIN" ]] && "$UV_BIN" run harness cap check-drift --help 2>/dev/null | grep -q -- '--staged'; then
   if ! "$UV_BIN" run harness cap check-drift --staged --repo-dir . --spec-hub-dir "$SPEC_HUB_DIR"; then
