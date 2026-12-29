@@ -113,6 +113,11 @@ on:
         required: false
         default: ""
         type: string
+      allow_upstream_fork:
+        description: "Permite executar agente em repositório protegido por política upstream-fork"
+        required: false
+        default: "false"
+        type: string
     secrets:
       BOT_APP_ID:
         description: "App ID da GitHub App do ecossistema"
@@ -359,6 +364,38 @@ jobs:
           path: spec-hub
           clean: true
 
+      - name: Validar Política de Preservação Upstream/Fork (REQ-CR-03)
+        if: inputs.spec_hub_repo != ''
+        env:
+          TARGET_REPO: ${{ needs.prepare.outputs.target_repo }}
+          ALLOW_UPSTREAM_FORK: ${{ inputs.allow_upstream_fork }}
+        run: |
+          set -eo pipefail
+          if [ ! -f "spec-hub/manifest.yaml" ]; then
+            echo "manifest.yaml ausente no Spec Hub; validação upstream-fork não aplicável."
+            exit 0
+          fi
+          uv run --project flywheel-hub --frozen python -c '
+          import os
+          from pathlib import Path
+          from harness_state.change_orchestrator import (
+              check_upstream_fork_guard,
+              describe_restricted_repos,
+          )
+
+          target = os.environ["TARGET_REPO"].strip()
+          allow = os.environ.get("ALLOW_UPSTREAM_FORK", "false").strip().lower() in ("true", "1", "yes")
+          hub_dir = Path("spec-hub")
+          blocked = check_upstream_fork_guard([target], hub_dir, allow_upstream_fork=allow)
+          if blocked:
+              details = describe_restricted_repos([target], hub_dir)
+              print(
+                  f"::error::Execução bloqueada pela política upstream-fork ({details}). "
+                  "Informe allow_upstream_fork=true apenas quando explicitamente autorizado."
+              )
+              raise SystemExit(1)
+          '
+
       - name: Baixar Wheels Privados do Workflow de Origem (Vendor Artifacts)
         if: needs.prepare.outputs.has_vendor == 'true' && needs.prepare.outputs.origin_run_id != ''
         env:
@@ -401,8 +438,13 @@ jobs:
           git checkout -b "$BRANCH_NAME"
 
           if command -v harness >/dev/null 2>&1; then
-            # Business Rule: Instalação de sensores locais é idempotente; ausência de catálogo global não bloqueia se o repositório já possui sensores.
-            harness install --path . --no-superpowers || true
+            if [ -d "../spec-hub" ]; then
+              # Business Rule: Instalação de sensores locais é idempotente; ausência de catálogo global não bloqueia se o repositório já possui sensores.
+              harness install --path . --no-superpowers --spec-hub-dir ../spec-hub || true
+            else
+              # Business Rule: Instalação de sensores locais é idempotente; ausência de catálogo global não bloqueia se o repositório já possui sensores.
+              harness install --path . --no-superpowers || true
+            fi
           fi
 
           LOCKED_REQ_ARGS=""

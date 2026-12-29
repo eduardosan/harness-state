@@ -35,6 +35,11 @@ on:
         required: false
         default: "false"
         type: string
+      allow_upstream_fork:
+        description: "Permite executar agente em repositório protegido por política upstream-fork"
+        required: false
+        default: "false"
+        type: string
 
 permissions:
   contents: read
@@ -54,6 +59,7 @@ jobs:
       task_id: ${{ github.event.client_payload.task_id || inputs.task_id || '' }}
       origin_run_id: ${{ format('{0}', github.event.client_payload.origin_run_id || inputs.origin_run_id || '') }}
       has_vendor: ${{ format('{0}', github.event.client_payload.has_vendor || inputs.has_vendor || 'false') }}
+      allow_upstream_fork: ${{ format('{0}', github.event.client_payload.allow_upstream_fork || inputs.allow_upstream_fork || 'false') }}
       origin: ${{ github.event.client_payload.origin || '' }}
       spec_hub_repo: ${{ vars.SPEC_HUB_REPO }}
       spec_hub_org: ${{ vars.SPEC_HUB_ORG || github.repository_owner }}

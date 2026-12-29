@@ -1,6 +1,7 @@
 """Testes TDD Fail-First para sincronização de regras do spec-hub e guardião de upstream-fork (REQ-CR-03)."""
 
 import inspect
+import re
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from harness_state.cli import (
 )
 from harness_state.installer import install_agent_guidelines
 from harness_state.mcp_server import create_mcp_server
+from harness_state.sensors.cicd_sensor import CICDValidator
 
 
 def create_demo_spec_hub(
@@ -368,3 +370,105 @@ def test_cli_public_callbacks_preserve_default_arguments() -> None:
         params = inspect.signature(cmd.callback).parameters
         assert params["allow_upstream_fork"].default is not inspect.Parameter.empty
         assert params["allow_upstream_fork"].default is False
+
+
+@pytest.mark.spec("REQ-CR-03")
+def test_reusable_agentic_harness_enforces_upstream_fork_guard() -> None:
+    """Business Rule: Workflows reusable-agentic-harness.yml e agentic-harness.yml propagam allow_upstream_fork e aplicam o guardião antes do entrypoint."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-agentic-harness.yml"
+    assert wf_path.is_file()
+
+    wf_data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    assert isinstance(wf_data, dict)
+
+    wf_on = wf_data.get("on") if "on" in wf_data else wf_data.get(True, {})
+    assert isinstance(wf_on, dict)
+    wf_inputs = wf_on["workflow_call"]["inputs"]
+    assert "allow_upstream_fork" in wf_inputs
+    wf_allow_input = wf_inputs["allow_upstream_fork"]
+    assert wf_allow_input["required"] is False
+    assert wf_allow_input["default"] == "false"
+    assert wf_allow_input["type"] == "string"
+
+    steps = wf_data["jobs"]["agent"]["steps"]
+    assert isinstance(steps, list)
+
+    guard_index = -1
+    entrypoint_index = -1
+    guard_step: dict[str, Any] | None = None
+    entrypoint_step: dict[str, Any] | None = None
+    for idx, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        step_name = step.get("name")
+        if step_name == "Validar Política de Preservação Upstream/Fork (REQ-CR-03)":
+            guard_index = idx
+            guard_step = step
+        elif step_name == "Executar Agente via Harness Entrypoint":
+            entrypoint_index = idx
+            entrypoint_step = step
+
+    assert guard_step is not None
+    assert entrypoint_step is not None
+    assert 0 <= guard_index < entrypoint_index
+    assert not guard_step.get("continue-on-error")
+
+    guard_env = guard_step.get("env", {})
+    assert isinstance(guard_env, dict)
+    assert "TARGET_REPO" in guard_env
+    assert "ALLOW_UPSTREAM_FORK" in guard_env
+
+    guard_run = str(guard_step.get("run", ""))
+    assert "set -eo pipefail" in guard_run
+    assert "check_upstream_fork_guard" in guard_run
+    assert "describe_restricted_repos" in guard_run
+    assert "spec-hub" in guard_run
+    assert "|| true" not in guard_run
+
+    entrypoint_run = str(entrypoint_step.get("run", ""))
+    install_section = entrypoint_run.split("harness mcp config", 1)[0]
+    assert "harness install" in install_section
+    assert re.search(r'-d\s+["\']?\.\./spec-hub["\']?', install_section) is not None
+    assert "--spec-hub-dir ../spec-hub" in install_section
+
+    wf_validator = CICDValidator(repo_root)
+    wf_validator.validate_file(wf_path)
+    assert wf_validator.violations == []
+
+    caller_path = (
+        repo_root
+        / "src"
+        / "harness_state"
+        / "catalog"
+        / "pipeline"
+        / "flywheel"
+        / "agentic-harness.yml"
+    )
+    assert caller_path.is_file()
+
+    caller_data = yaml.safe_load(caller_path.read_text(encoding="utf-8"))
+    assert isinstance(caller_data, dict)
+
+    caller_on = (
+        caller_data.get("on") if "on" in caller_data else caller_data.get(True, {})
+    )
+    assert isinstance(caller_on, dict)
+    dispatch_inputs = caller_on["workflow_dispatch"]["inputs"]
+    assert "allow_upstream_fork" in dispatch_inputs
+    caller_allow_input = dispatch_inputs["allow_upstream_fork"]
+    assert caller_allow_input["required"] is False
+    assert caller_allow_input["default"] == "false"
+    assert caller_allow_input["type"] == "string"
+
+    orchestrate_with = caller_data["jobs"]["orchestrate"]["with"]
+    assert "allow_upstream_fork" in orchestrate_with
+    expected_expr = (
+        "format('{0}', github.event.client_payload.allow_upstream_fork "
+        "|| inputs.allow_upstream_fork || 'false')"
+    )
+    assert expected_expr in str(orchestrate_with["allow_upstream_fork"])
+
+    caller_validator = CICDValidator(repo_root)
+    caller_validator.validate_file(caller_path)
+    assert caller_validator.violations == []
