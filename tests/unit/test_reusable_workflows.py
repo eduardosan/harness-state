@@ -969,3 +969,25 @@ def test_reusable_workflows_chg_006_multi_repo_routing_and_fail_first() -> None:
         validator.validate_file(workflows_dir / wf_name)
         assert validator.violations == [], f"{wf_name}: {validator.violations}"
 
+
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_flywheel_release_supports_non_packaged_execution_only_flywheel() -> (
+    None
+):
+    """Business Rule: reusable-flywheel-release suporta flywheel sem [build-system]/dist."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-release.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+
+    assert r"grep -q '^\[build-system\]' pyproject.toml" in raw
+    assert "shopt -s nullglob" in raw
+    assert "DIST_FILES=(dist/*)" in raw
+    assert '"${DIST_FILES[@]}"' in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == [], f"reusable-flywheel-release.yml: {validator.violations}"
+
+
