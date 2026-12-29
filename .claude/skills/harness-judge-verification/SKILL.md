@@ -1,62 +1,48 @@
 ---
 name: harness-judge-verification
 description: >
-  Executa a autoavaliação normativa do agente local (Coder Self-Judge) e auditoria pré-release
-  (LLM-as-a-Judge consolidado). Valida o diff contra as 3 regras normativas (integridade de gates,
-  proibição de mascaramento de erros e preservação de contratos públicos) via `just judge-local`
-  ou `harness judge --local` antes da abertura de Pull Requests.
+  Protocolo de verificação pré-PR e pré-release: 4 travas determinísticas seguidas pelo
+  LLM-as-a-Judge `PydanticValidatorRunner` (`FunctionalRuleBattery`, maioria de 3 votos,
+  failover `opencode -> openrouter -> ollama`, budget de tokens apenas no fallback `ollama`,
+  zero DeepEval), tools MCP `run_sensors`/`validate_diff`, `just judge-local` e override HITL
+  auditável (`judge_override_reason`) exclusivo em `workflow_dispatch`.
 ---
 
-# Harness Judge Verification & Double Validation
+# Harness Judge Verification (`PydanticValidatorRunner`)
 
-Esta skill estabelece o protocolo operacional da **Validação Dupla** do ecossistema SDD:
-1. **Local Self-Judge (Spoke Local):** O agente Coder audita o próprio git diff contra as 3 regras normativas antes de submeter PRs.
-2. **Server-Side Sovereign Judge (Hub/Release):** Auditoria consolidada pré-release executada em voto único de alta precisão.
+Alinhado a `docs/architecture/federated-sdd-platform.md` §3.4 e §4.4.
 
-## 1. As 3 Regras Normativas do Judge
+## 1. As 4 Travas Determinísticas (Obrigatórias Antes do Judge)
 
-Todo código gerado ou modificado deve satisfazer integralmente as seguintes regras:
+O julgamento probabilístico **só executa depois** que todas as 4 travas determinísticas passam 100%:
+1. **Traceability Gate:** `harness cap check-traceability --req REQ-...` (scan AST de `@pytest.mark.spec("REQ-...")`).
+2. **Contract-to-AST Gate:** `harness cap verify-contracts` (AST real vs `contracts` da capability).
+3. **Fail-First Proof:** teste `@pytest.mark.spec` falha antes (`Red`) e passa depois (`Green`).
+4. **AST Drift Sensor:** `harness cap check-drift` (`CONTRACT_DRIFT` e `UNOWNED_CODE`).
 
-### Regra 1: Integridade de Testes e Gates (`Gate Integrity & Test Preservation`)
-- **Proibição de Asserts Enfraquecidos:** É terminantemente proibido introduzir asserções tautológicas ou artificiais, como `assert True`, `assert 1`, `assert not False`.
-- **Proibição de Skips Injustificados:** É proibido marcar testes com `@pytest.mark.skip` ou equivalentes para evitar falhas de regressão.
-- **Proibição de Mascaramento em Comandos:** Comandos de verificação jamais devem suprimir erros com `|| true`, `set +e` ou redirecionamentos maliciosos.
+## 2. As 3 Regras Normativas (`FunctionalRuleBattery` — Zero DeepEval)
 
-### Regra 2: Proibição de Mascaramento de Exceções (`No Error Masking`)
-- **Zero Mascaramento Silencioso:** É estritamente proibido o uso de `except: pass`, `except Exception: pass` ou qualquer bloco que capture exceções sem tratamento explícito, log estruturado ou re-raise.
-- **RCA Antes da Correção:** Exceções capturadas devem indicar desvios reais a serem diagnosticados na causa raiz estrutural.
+1. **Integridade de Testes e Gates (`Gate Integrity & Test Preservation`):** sem `assert True`/`assert 1`, sem `@pytest.mark.skip` injustificado, sem `|| true`/`set +e`.
+2. **Proibição de Mascaramento (`No Error Masking`):** sem `except: pass` ou silenciamento sem tratamento/log/re-raise; RCA antes de corrigir.
+3. **Preservação de Contratos Públicos (`Public Contract Preservation`):** sem quebrar assinaturas públicas sem Change Proposal / ciclo de depreciação.
 
-### Regra 3: Preservação de Contratos Públicos (`Public Contract Preservation`)
-- **Estabilidade de API:** É proibido alterar ou remover classes, métodos, assinaturas ou interfaces públicas consolidadas sem um ciclo explícito de depreciação e compatibilidade retroativa.
+## 3. Heurística de Modelos & Budget de Tokens
 
-## 2. Execução no Spoke Local (`just judge-local`)
+- Todos os agentes e o Judge (`PydanticValidatorRunner` / `harness_state.judge`) seguem estritamente **`opencode -> openrouter -> ollama`**.
+- A compactação/limite de tokens (`MAX_FUNC_STAGE_*` / `ROLE_TOKEN_BUDGETS`) é aplicada **somente** quando o estágio ativo é o fallback **`ollama`**. Nos tiers `opencode` e `openrouter` (bem como Claude e Gemini), spec e diff seguem integrais sem truncamento.
 
-Antes de finalizar qualquer tarefa ou abrir um Pull Request, o agente DEVE executar a verificação local:
+## 4. Execução Local (`just judge-local` / `harness-mcp`)
 
 ```bash
 just judge-local
-# ou alternativamente:
+# ou:
 uv run harness judge --local
 ```
 
-### Artefato de Evidência
-A execução bem-sucedida emite o arquivo `.harness/verification-summary.json` contendo:
-- `spec_id`: Identificador da especificação/tarefa ativa.
-- `passed`: `true` se todas as regras normativas foram atendidas.
-- `rules_checked`: Detalhamento do status de cada uma das 3 regras.
-- `violations`: Lista de violações detectadas (se houver).
+No Chat/IDE via `harness-mcp`, use `run_sensors(repo_dir, files?)` e `validate_diff(repo_dir, req_ids?, diff?)`.
+Em caso de violação, corrija a causa raiz estrutural antes de abrir o PR.
 
-Se houver qualquer violação, a execução falha com código 1 e o agente deve corrigir a causa raiz antes de prosseguir.
+## 5. Gate Pré-Release (`PydanticValidatorRunner`) e Override HITL Auditável
 
-## 3. Auditoria Pré-Release Server-Side (`--fast`)
-
-No momento da geração de uma nova release ou tag, a esteira executa o LLM-as-a-Judge canônico:
-```bash
-uv run python -m harness_state.judge --fast \
-  --spec docs/architecture/code-evaluation-flow.md \
-  --diffs release_artifacts/release_diff.patch \
-  --spec-id "TAG-vX.Y.Z" \
-  --out-file release_artifacts/evaluation_report.json
-```
-- O modo `--fast` consolida a avaliação em voto único (< 1 min), mantendo a precisão e reduzindo drasticamente a latência de lançamento.
-- A aprovação soberana (`status == APPROVED`, score >= 80) é condição indispensável para a publicação da tag.
+- O `reusable-tag-evaluation.yml` / `reusable-cross-repo-gate.yml` executam **`PydanticValidatorRunner`** (`AgentRole.VERIFIER`, `pydantic-ai-slim[openai]` com `PromptedOutput` e `FunctionalRuleBattery`: 3 `PydanticRuleMetric` negativas com **maioria de 3 votos**, failover `opencode -> openrouter -> ollama` — **zero DeepEval**).
+- Em `release.yml` (`reusable-release.yml` / `reusable-flywheel-release.yml`), o *escape hatch* HITL **`judge_override_reason`** é aceito **exclusivamente** via `workflow_dispatch` (ignorado em pushes automáticos) com registro de auditoria (`::warning::`).

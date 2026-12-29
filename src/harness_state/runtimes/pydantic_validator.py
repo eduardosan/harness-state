@@ -11,7 +11,7 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, PromptedOutput
@@ -373,6 +373,65 @@ class PydanticValidatorRunner:
         self.rule_executor = rule_executor
         self.brief_builder = brief_builder or RoleBriefBuilder()
 
+    def _build_tier_chain(self) -> list[Any]:
+        """Monta a cadeia ordenada de tiers `opencode → openrouter → ollama`."""
+        from harness_state.runtimes.llm_tiers import (
+            LLMTierKind,
+            LLMTierSpec,
+            resolve_llm_tier_chain,
+        )
+
+        tiers = resolve_llm_tier_chain(
+            for_judge=True,
+            primary_model_override=self.config.primary_model,
+            fallback_model_override=self.config.fallback_model,
+            base_url_override=self.config.base_url,
+            api_key_override=self.config.api_key,
+        )
+        # Business Rule: Preserva o par explícito (primary_model, fallback_model)
+        # quando executores customizados são injetados em testes ou integrações.
+        has_custom_executor = (
+            self.verdict_executor is not None
+            or self.choice_executor is not None
+            or self.rule_executor is not None
+        )
+        if has_custom_executor:
+            custom_tiers: list[LLMTierSpec] = []
+            if self.config.primary_model:
+                custom_tiers.append(
+                    LLMTierSpec(
+                        kind=LLMTierKind.OLLAMA,
+                        provider_name="ollama",
+                        model_name=self.config.primary_model,
+                        base_url=self.config.base_url,
+                        api_key=self.config.api_key,
+                    )
+                )
+            if (
+                self.config.fallback_model
+                and self.config.fallback_model != self.config.primary_model
+            ):
+                custom_tiers.append(
+                    LLMTierSpec(
+                        kind=LLMTierKind.OLLAMA,
+                        provider_name="ollama",
+                        model_name=self.config.fallback_model,
+                        base_url=self.config.base_url,
+                        api_key=self.config.api_key,
+                    )
+                )
+            if custom_tiers:
+                return custom_tiers
+
+        tiers = resolve_llm_tier_chain(
+            for_judge=True,
+            primary_model_override=self.config.primary_model,
+            fallback_model_override=self.config.fallback_model,
+            base_url_override=self.config.base_url,
+            api_key_override=self.config.api_key,
+        )
+        return tiers
+
     def _run_with_fallback[ModelT: BaseModel](
         self,
         output_type: type[ModelT],
@@ -380,24 +439,17 @@ class PydanticValidatorRunner:
         user_prompt: str,
         custom_executor: Callable[[str, str], ModelT] | None = None,
     ) -> ModelT:
-        """Executa no modelo Tier 1 com fallback automático para o Tier 2."""
-        models = [self.config.primary_model]
-        if (
-            self.config.fallback_model
-            and self.config.fallback_model != self.config.primary_model
-        ):
-            models.append(self.config.fallback_model)
+        """Executa seguindo failover `opencode → openrouter → ollama`."""
+        from harness_state.runtimes.llm_tiers import build_tier_pydantic_model
 
+        tiers = self._build_tier_chain()
+        models = [tier.model_name for tier in tiers]
         last_error: Exception | None = None
-        for model_name in models:
+        for tier in tiers:
             try:
                 if custom_executor is not None:
-                    return custom_executor(model_name, user_prompt)
-                model = self.model_override or build_pydantic_ai_model(
-                    model_name=model_name,
-                    base_url=self.config.base_url,
-                    api_key=self.config.api_key,
-                )
+                    return custom_executor(tier.model_name, user_prompt)
+                model = self.model_override or build_tier_pydantic_model(tier)
                 return run_typed_agent(model, output_type, system_prompt, user_prompt)
             except Exception as exc:  # noqa: BLE001 — fallback entre tiers de modelo
                 last_error = exc

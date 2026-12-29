@@ -1109,9 +1109,9 @@ def test_update_github_issue_status_label() -> None:
         )
         assert ok is True
         cmd = mock_sub.call_args[0][0]
-        assert "status:bug/resolved" in cmd
+        assert "bug:resolved" in cmd
         assert "--remove-label" in cmd
-        assert "status:bug/fixing" in cmd
+        assert "bug:fixing" in cmd
 
 
 def test_update_github_issue_status_label_with_target_repo() -> None:
@@ -1138,9 +1138,9 @@ def test_update_github_issue_status_label_with_target_repo() -> None:
         cmd = mock_sub.call_args[0][0]
         assert "--repo" in cmd
         assert "paralax-ia/customer-support-vehicles" in cmd
-        assert "status:bug/closed" in cmd
+        assert "bug:closed" in cmd
         assert "--remove-label" in cmd
-        assert "status:bug/resolved" in cmd
+        assert "bug:resolved" in cmd
 
 
 def test_load_bug_plan_target_with_explicit_repo() -> None:

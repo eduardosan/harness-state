@@ -329,10 +329,12 @@ class RoleBriefBuilder:
         self,
         language: str = "python",
         rca_guidelines_path: Path | None = None,
+        enforce_token_budget: bool = False,
     ) -> None:
         """Inicializa o builder com o Language Pack alvo e path opcional de RCA."""
         self.language = language
         self.rca_guidelines_path = rca_guidelines_path
+        self.enforce_token_budget = enforce_token_budget
 
     def build(
         self,
@@ -340,24 +342,44 @@ class RoleBriefBuilder:
         change: ChangeProposal,
         target_files: list[Path],
         diff: str = "",
+        enforce_token_budget: bool | None = None,
+        active_provider: str | None = None,
     ) -> str:
-        """Constrói o brief isolado para `role` respeitando orçamento de contexto.
+        """Constrói o brief isolado para `role`.
+
+        O orçamento de tokens (`ROLE_TOKEN_BUDGETS`) é aplicado exclusivamente
+        quando o provedor ativo é o fallback `ollama` (ou quando explicitamente
+        solicitado via `enforce_token_budget=True`). Nos demais modelos
+        (OpenCode, OpenRouter, Claude, Gemini), não há limite de tokens.
 
         Args:
             role: Papel multi-agente solicitado.
             change: Change Proposal ativo.
             target_files: Arquivos envolvidos na tarefa.
             diff: Diff unificado relevante para roteamento de Language Pack.
+            enforce_token_budget: Sobreposição explícita da aplicação do budget.
+            active_provider: Nome do provedor LLM ativo (`opencode`, `openrouter`, `ollama`, etc.).
 
         Returns:
             Brief estruturado em Markdown pronto para execução do papel.
         """
+        from harness_state.runtimes.llm_tiers import is_ollama_provider_name
+
         permission = ROLE_PERMISSIONS[role]
-        budget = ROLE_TOKEN_BUDGETS[role]
+        apply_budget = (
+            enforce_token_budget
+            if enforce_token_budget is not None
+            else (self.enforce_token_budget or is_ollama_provider_name(active_provider))
+        )
+        budget_line = (
+            f"Token Budget: {ROLE_TOKEN_BUDGETS[role]}"
+            if apply_budget
+            else "Token Budget: unlimited"
+        )
         sections = [
             f"# Role Brief: {role.value}",
             f"Permission: {permission.value}",
-            f"Token Budget: {budget}",
+            budget_line,
             f"Objective: {ROLE_OBJECTIVES[role]}",
             "## Contexto da Mudança",
             format_change_summary(change),

@@ -41,6 +41,12 @@ on:
       OPENAI_API_KEY:
         description: "Chave opcional OpenAI-compatible para o Judge"
         required: false
+      OPENCODE_API_KEY:
+        description: "Chave opcional do provedor OpenCode para o Judge"
+        required: false
+      OPENROUTER_API_KEY:
+        description: "Chave opcional do provedor OpenRouter para o Judge"
+        required: false
     outputs:
       status:
         description: "Veredito da avaliação (APPROVED ou REJECTED)"
@@ -91,6 +97,8 @@ jobs:
     secrets:
       OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
   evaluate-tag-release:
     name: "LLM-as-a-Judge da Release (Voto Consolidado Único)"
@@ -169,6 +177,8 @@ jobs:
           OPENAI_BASE_URL: ${{ vars.LLM_INTERNAL_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
           LLM_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           set -eo pipefail
           FAST_FLAG=""

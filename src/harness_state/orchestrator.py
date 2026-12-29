@@ -1973,7 +1973,7 @@ class HarnessOrchestrator:
         model_hint = f" ({judge_model_to_use})" if judge_model_to_use else ""
         console.print(
             f"[bold cyan]🔍 Executando avaliação de conformidade "
-            f"LLM-as-a-Judge com DeepEval{model_hint}...[/bold cyan]"
+            f"LLM-as-a-Judge com Pydantic AI{model_hint}...[/bold cyan]"
         )
         eval_res = (
             self.judge_evaluator(spec_path, diffs_file, spec.spec_id)

@@ -97,6 +97,12 @@ on:
       OPENAI_API_KEY:
         description: "Chave opcional OpenAI-compatible"
         required: false
+      OPENCODE_API_KEY:
+        description: "Chave opcional do provedor OpenCode"
+        required: false
+      OPENROUTER_API_KEY:
+        description: "Chave opcional do provedor OpenRouter"
+        required: false
       ES_TOKEN:
         description: "Token opcional do Elasticsearch"
         required: false
@@ -131,6 +137,8 @@ jobs:
       FLYWHEEL_REPO: ${{ inputs.flywheel_repo || github.repository }}
       OPENAI_BASE_URL: ${{ inputs.llm_internal_base_url }}
       OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       ES_TOKEN: ${{ secrets.ES_TOKEN }}
       LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
       LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}

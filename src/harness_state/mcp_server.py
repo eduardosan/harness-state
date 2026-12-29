@@ -278,7 +278,7 @@ class HarnessMCPServer:
             ),
             MCPToolDefinition(
                 name="get_role_brief",
-                description="Gera brief isolado e enxuto para um papel multi-agente.",
+                description="Gera brief isolado para um papel multi-agente (budget aplicado apenas no fallback ollama).",
                 input_schema={
                     "type": "object",
                     "required": ["role", "change_path"],
@@ -288,6 +288,8 @@ class HarnessMCPServer:
                         "target_files": {"type": "array", "items": {"type": "string"}},
                         "diff": {"type": "string"},
                         "language": {"type": "string"},
+                        "provider": {"type": "string"},
+                        "enforce_token_budget": {"type": "boolean"},
                     },
                 },
                 handler=self._tool_get_role_brief,
@@ -450,11 +452,17 @@ class HarnessMCPServer:
         target_files = [Path(str(p)) for p in args.get("target_files", [])]
         diff = str(args.get("diff") or "")
         language = str(args.get("language") or "python")
+        provider_raw = args.get("provider")
+        provider = str(provider_raw) if provider_raw is not None else None
+        enforce_raw = args.get("enforce_token_budget")
+        enforce_budget = bool(enforce_raw) if enforce_raw is not None else None
         brief = RoleBriefBuilder(language=language).build(
             role=role,
             change=change,
             target_files=target_files,
             diff=diff,
+            enforce_token_budget=enforce_budget,
+            active_provider=provider,
         )
         return {
             "role": role.value,

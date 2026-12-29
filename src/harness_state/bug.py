@@ -97,6 +97,7 @@ class BugPlan:
     origin_spoke: str = ""
     wave: int = 1
     depends_on: list[str] = field(default_factory=list)
+    req_id: str = ""
 
 
 def compile_bug_issue_boundaries_markdown(plan: BugPlan) -> str:
@@ -634,8 +635,23 @@ def enrich_bug_plan_topology(
     return plan
 
 
+def resolve_bug_spec_marker(plan: BugPlan) -> str:
+    """Resolve o identificador de requisito para `@pytest.mark.spec(...)`."""
+    explicit = plan.req_id.strip()
+    if explicit:
+        return explicit
+    if plan.linked_spec and plan.linked_spec.strip().upper().startswith("REQ-"):
+        return plan.linked_spec.strip()
+    combined = f"{plan.summary} {plan.runtime_contract} {plan.business_rule}"
+    found = REQ_ID_PATTERN.findall(combined.upper())
+    return found[0] if found else ""
+
+
 def generate_test_file_from_plan(plan: BugPlan, base_directory: Path) -> Path:
     """Gera fisicamente o arquivo de teste unitário TDD Fail-First.
+
+    Inclui os marcadores `@pytest.mark.spec(...)` (quando um `REQ-ID` está
+    associado) e `@pytest.mark.bug(...)` além da docstring `Business Rule:`.
 
     Args:
         plan: Especificação formal do defeito contendo contratos e asserções.
@@ -655,9 +671,18 @@ def generate_test_file_from_plan(plan: BugPlan, base_directory: Path) -> Path:
     while rule.startswith("Business Rule:"):
         rule = rule[len("Business Rule:") :].strip()
 
+    marker_lines: list[str] = []
+    spec_marker = resolve_bug_spec_marker(plan)
+    if spec_marker:
+        marker_lines.append(f'@pytest.mark.spec("{spec_marker}")')
+    bug_marker = f"ISSUE-{plan.issue_id}" if plan.issue_id else "BUG-REPRO"
+    marker_lines.append(f'@pytest.mark.bug("{bug_marker}")')
+    markers_block = "\n".join(marker_lines) + "\n"
+
     content = (
         '"""Teste de reprodução determinística TDD para bugfix."""\n\n'
         "import pytest\n\n\n"
+        f"{markers_block}"
         f"def {func_name}() -> None:\n"
         f'    """Business Rule: {rule}"""\n'
         '    assert False, "Reprodução TDD: falha mandatória antes da correção."\n'
@@ -1391,54 +1416,24 @@ def consume_llm_stream_response(
     return "".join(tokens)
 
 
-def call_llm_json_completion(
-    system_instruction: str,
-    user_content: str,
-    base_url: str = "",
-    api_key: str = "",
-    model_name: str = "",
-    stream: bool = True,
+def request_tier_json_completion(
+    tier: Any,
+    messages: list[ChatCompletionMessageParam],
+    stream: bool,
 ) -> dict[str, Any] | None:
-    """Envia requisição para LLM compatível com OpenAI e extrai JSON de resposta.
+    """Executa requisição JSON em um único tier LLM com candidatos de modelo."""
+    from harness_state.runtimes.llm_tiers import LLMTierKind
 
-    Args:
-        system_instruction: Mensagem de sistema / prompt mestre.
-        user_content: Mensagem de entrada do usuário.
-        base_url: Endpoint base da API.
-        api_key: Chave de API.
-        model_name: Nome do modelo alvo.
-        stream: Habilita streaming dos tokens no terminal.
-
-    Returns:
-        Dicionário com o payload JSON decodificado ou None em caso de falha.
-    """
-    resolved_base_url = base_url
-    resolved_api_key = api_key
-    if not resolved_base_url or not resolved_api_key:
-        default_url, default_key = AgentRunner()._resolve_ollama_settings()
-        resolved_base_url = resolved_base_url or default_url
-        resolved_api_key = resolved_api_key or default_key
-
-    resolved_model = (
-        model_name
-        or os.environ.get("LLM_DEFAULT_MODEL")
-        or os.environ.get("LLM_MODEL")
-        or "agentic-qwen:latest"
-    )
-
-    candidate_models = [resolved_model]
-    if ":7b" in resolved_model:
-        candidate_models.append(resolved_model.replace(":7b", ":latest"))
-
+    extra_headers = dict(tier.headers) if tier.headers else None
     client = OpenAI(
-        base_url=resolved_base_url,
-        api_key=resolved_api_key,
+        base_url=tier.base_url,
+        api_key=tier.api_key,
         timeout=60.0,
+        default_headers=extra_headers,
     )
-    messages: list[ChatCompletionMessageParam] = [
-        {"role": "system", "content": system_instruction},
-        {"role": "user", "content": user_content},
-    ]
+    candidate_models = [tier.model_name]
+    if tier.kind == LLMTierKind.OLLAMA and ":7b" in tier.model_name:
+        candidate_models.append(tier.model_name.replace(":7b", ":latest"))
 
     for target_model in candidate_models:
         try:
@@ -1459,9 +1454,58 @@ def call_llm_json_completion(
                 )
                 raw_content = sync_resp.choices[0].message.content or ""
 
-            return extract_json_payload_from_text(raw_content)
+            parsed = extract_json_payload_from_text(raw_content)
+            if parsed is not None:
+                return parsed
         except Exception:  # noqa: BLE001, S112
             continue
+    return None
+
+
+def call_llm_json_completion(
+    system_instruction: str,
+    user_content: str,
+    base_url: str = "",
+    api_key: str = "",
+    model_name: str = "",
+    stream: bool = True,
+) -> dict[str, Any] | None:
+    """Envia requisição JSON seguindo failover `opencode → openrouter → ollama`.
+
+    Args:
+        system_instruction: Mensagem de sistema / prompt mestre.
+        user_content: Mensagem de entrada do usuário.
+        base_url: Endpoint base explícito opcional.
+        api_key: Chave de API explícita opcional.
+        model_name: Nome do modelo alvo opcional.
+        stream: Habilita streaming dos tokens no terminal.
+
+    Returns:
+        Dicionário com o payload JSON decodificado ou None em caso de falha.
+    """
+    from harness_state.runtimes.llm_tiers import resolve_llm_tier_chain
+
+    resolved_ollama_url = base_url
+    resolved_ollama_key = api_key
+    if not resolved_ollama_url or not resolved_ollama_key:
+        default_url, default_key = AgentRunner()._resolve_ollama_settings()
+        resolved_ollama_url = resolved_ollama_url or default_url
+        resolved_ollama_key = resolved_ollama_key or default_key
+
+    tiers = resolve_llm_tier_chain(
+        primary_model_override=model_name,
+        base_url_override=resolved_ollama_url,
+        api_key_override=resolved_ollama_key,
+    )
+    messages: list[ChatCompletionMessageParam] = [
+        {"role": "system", "content": system_instruction},
+        {"role": "user", "content": user_content},
+    ]
+
+    for tier in tiers:
+        parsed = request_tier_json_completion(tier, messages, stream)
+        if parsed is not None:
+            return parsed
 
     return None
 
@@ -2328,12 +2372,12 @@ def create_github_bug_issue(
         plan: Instância do BugPlan com a especificação do defeito.
         markdown_body: Conteúdo formatado da Issue em Markdown.
         target_repo: Identificador 'org/repo' ou None.
-        ready: Se True, anexa a label 'bug:ready', senão 'status:bug/planned'.
+        ready: If True, anexa a label 'bug:ready', senão apenas 'bug:planned'.
 
     Returns:
         Tupla `(issue_number, issue_url)` ou `(None, None)` em caso de falha.
     """
-    labels = ["status:bug/planned"]
+    labels = ["bug:planned"]
     if ready:
         labels.append("bug:ready")
 
@@ -2689,6 +2733,8 @@ def update_github_issue_status_label(
     Returns:
         True se a atualização foi executada com sucesso, False caso contrário.
     """
+    from harness_state.labels import normalize_bug_label
+
     if not plan.issue_id:
         return False
 
@@ -2699,12 +2745,12 @@ def update_github_issue_status_label(
         "edit",
         str(plan.issue_id),
         "--add-label",
-        f"status:bug/{new_status}",
+        normalize_bug_label(new_status),
     ]
     if repo and repo != "unknown":
         cmd.extend(["--repo", repo])
     if remove_status:
-        cmd.extend(["--remove-label", f"status:bug/{remove_status}"])
+        cmd.extend(["--remove-label", normalize_bug_label(remove_status)])
 
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return res.returncode == 0
@@ -2796,6 +2842,15 @@ def commit_pending_bug_changes(repo_dir: Path, plan: BugPlan) -> None:
     )
 
 
+def resolve_bug_branch_name(plan: BugPlan) -> str:
+    """Resolve o nome canônico da branch de bug (inclui `-w{W}-` quando multi-onda)."""
+    slug = re.sub(r"[^a-z0-9\-]+", "-", plan.title.lower()).strip("-")[:30]
+    issue_tag = f"issue-{plan.issue_id}" if plan.issue_id else "repro"
+    if plan.wave > 1 or plan.depends_on:
+        return f"agent/bug-{issue_tag}-w{plan.wave}-{slug}"
+    return f"agent/bug-{issue_tag}-{slug}"
+
+
 def publish_bug_pr(
     repo_dir: Path,
     plan: BugPlan,
@@ -2819,9 +2874,7 @@ def publish_bug_pr(
     current_branch = branch_proc.stdout.strip()
 
     if not current_branch or current_branch == "main":
-        slug = re.sub(r"[^a-z0-9\-]+", "-", plan.title.lower()).strip("-")[:30]
-        issue_tag = f"issue-{plan.issue_id}" if plan.issue_id else "repro"
-        current_branch = f"agent/bug-{issue_tag}-{slug}"
+        current_branch = resolve_bug_branch_name(plan)
         subprocess.run(
             ["git", "checkout", "-b", current_branch],
             cwd=repo_dir,

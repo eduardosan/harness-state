@@ -83,7 +83,7 @@ def sanitize_tags(tags: list[str]) -> list[str]:
   - `E711`, `E712`: Checagem idiomática contra `None` e booleanos.
 - **Sensor AST:**
   - `spec_router.py`: Roteia diffs contendo `copy.`, `is None`, argumentos padrão para o grupo `A` e spec `PY-06`.
-- **Avaliação Semântica (DeepEval):**
+- **Avaliação Semântica (Pydantic AI):**
   - Métrica de pureza funcional e ausência de efeitos colaterais ocultos.
 
 ## 5. Exceções

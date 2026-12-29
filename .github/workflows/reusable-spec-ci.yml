@@ -34,6 +34,12 @@ on:
       OPENAI_API_KEY:
         description: "Chave opcional OpenAI-compatible"
         required: false
+      OPENCODE_API_KEY:
+        description: "Chave opcional do provedor OpenCode"
+        required: false
+      OPENROUTER_API_KEY:
+        description: "Chave opcional do provedor OpenRouter"
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -83,6 +89,8 @@ jobs:
         env:
           OPENAI_BASE_URL: ${{ inputs.llm_internal_base_url || vars.LLM_INTERNAL_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.OPENAI_API_KEY || 'ollama' }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LLM_JUDGE_MODEL: ${{ vars.LLM_JUDGE_MODEL }}
           LLM_JUDGE_FALLBACK_MODEL: ${{ vars.LLM_JUDGE_FALLBACK_MODEL }}
           EVAL_PATHS: ${{ inputs.eval_paths || 'tests/evals/' }}
