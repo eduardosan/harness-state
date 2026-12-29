@@ -1,7 +1,5 @@
 """Sensor determinístico de Traceability (`@pytest.mark.spec`) e AST Drift."""
 
-import ast
-import subprocess
 from pathlib import Path
 
 from harness_state.capabilities import (
@@ -20,131 +18,51 @@ from harness_state.models import (
     DriftReport,
     TraceabilityReport,
 )
-from harness_state.pyproject_packages import resolve_python_package_roots
+from harness_state.sensors.source_symbol_scanner import (
+    IGNORED_SCAN_DIRS,
+    collect_public_symbols_in_dir,
+    collect_public_symbols_in_files,
+    collect_public_symbols_in_src,
+    get_git_changed_python_files,
+    is_scannable_src_python,
+    normalize_relative_posix,
+    should_skip_path,
+)
+from harness_state.sensors.traceability_ast import (
+    collect_spec_markers_in_file,
+    extract_class_spec_markers,
+    extract_spec_marker_ids,
+    is_pytest_mark_spec_attr,
+    iter_test_files,
+    record_class_spec_markers,
+    record_function_markers,
+)
 
-IGNORED_SCAN_DIRS = frozenset({".git", ".venv", "__pycache__", "node_modules", ".pytest_cache"})
-
-
-def should_skip_path(path: Path, base_dir: Path) -> bool:
-    """Indica se um caminho reside em diretório ignorado de scan."""
-    rel_parts = path.relative_to(base_dir).parts
-    return any(part in IGNORED_SCAN_DIRS for part in rel_parts)
-
-
-def is_pytest_mark_spec_attr(func_expr: ast.expr) -> bool:
-    """Verifica se uma expressão AST representa `pytest.mark.spec` ou `mark.spec`."""
-    if not isinstance(func_expr, ast.Attribute) or func_expr.attr != "spec":
-        return False
-    value = func_expr.value
-    if isinstance(value, ast.Attribute) and value.attr == "mark":
-        return True
-    return isinstance(value, ast.Name) and value.id == "mark"
-
-
-def extract_spec_marker_ids(decorator: ast.expr) -> list[str]:
-    """Extrai REQ-IDs declarados em um decorador `@pytest.mark.spec(...)`."""
-    if not isinstance(decorator, ast.Call):
-        return []
-    if not is_pytest_mark_spec_attr(decorator.func):
-        return []
-    req_ids: list[str] = []
-    for arg in decorator.args:
-        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-            cleaned = strip_wikilink(arg.value)
-            if cleaned:
-                req_ids.append(cleaned)
-    return req_ids
-
-
-def record_function_markers(
-    func_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    test_ref: str,
-    collected: dict[str, list[str]],
-) -> None:
-    """Registra marcadores `@pytest.mark.spec` de uma função ou método de teste."""
-    if not func_node.name.startswith("test_"):
-        return
-    for decorator in func_node.decorator_list:
-        for req_id in extract_spec_marker_ids(decorator):
-            refs = collected.setdefault(req_id, [])
-            if test_ref not in refs:
-                refs.append(test_ref)
-
-
-def extract_class_spec_markers(class_node: ast.ClassDef) -> list[str]:
-    """Extrai REQ-IDs declarados em `@pytest.mark.spec(...)` no nível da classe."""
-    markers: list[str] = []
-    for decorator in class_node.decorator_list:
-        for req_id in extract_spec_marker_ids(decorator):
-            if req_id not in markers:
-                markers.append(req_id)
-    return markers
-
-
-def record_class_spec_markers(
-    class_node: ast.ClassDef,
-    rel_posix: str,
-    collected: dict[str, list[str]],
-) -> None:
-    """Registra marcadores `@pytest.mark.spec` de métodos e da própria classe de teste."""
-    class_markers = extract_class_spec_markers(class_node)
-    for child in class_node.body:
-        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        ref = f"{rel_posix}::{class_node.name}.{child.name}"
-        record_function_markers(child, ref, collected)
-        if not child.name.startswith("test_"):
-            continue
-        for req_id in class_markers:
-            refs = collected.setdefault(req_id, [])
-            if ref not in refs:
-                refs.append(ref)
-
-
-def collect_spec_markers_in_file(
-    test_file: Path,
-    repo_dir: Path,
-) -> dict[str, list[str]]:
-    """Coleta todos os `@pytest.mark.spec("REQ-...")` de um arquivo de teste Python.
-
-    Suporta decoradores em funções, métodos e classes de teste (propagados aos
-    métodos `test_*` da classe).
-
-    Args:
-        test_file: Caminho absoluto do arquivo de teste.
-        repo_dir: Raiz do repositório para compor `test_ref` relativo.
-
-    Returns:
-        Dicionário `{req_id: ["tests/.../test_x.py::test_fn"]}`.
-    """
-    try:
-        tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
-    except (OSError, SyntaxError):
-        return {}
-
-    rel_posix = test_file.relative_to(repo_dir).as_posix()
-    collected: dict[str, list[str]] = {}
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            record_function_markers(node, f"{rel_posix}::{node.name}", collected)
-        elif isinstance(node, ast.ClassDef):
-            record_class_spec_markers(node, rel_posix, collected)
-    return collected
-
-
-def iter_test_files(repo_dir: Path) -> list[Path]:
-    """Lista arquivos de teste Python (`test_*.py` / `*_test.py`) de forma ordenada."""
-    scan_root = repo_dir / "tests" if (repo_dir / "tests").is_dir() else repo_dir
-    if not scan_root.is_dir():
-        return []
-    files: list[Path] = []
-    for candidate in sorted(scan_root.rglob("*.py")):
-        if should_skip_path(candidate, repo_dir):
-            continue
-        if candidate.name.startswith("test_") or candidate.name.endswith("_test.py"):
-            files.append(candidate)
-    return files
-
+__all__ = [
+    "IGNORED_SCAN_DIRS",
+    "check_spec_code_drift",
+    "check_spec_code_drift_for_files",
+    "check_traceability",
+    "collect_active_change_capabilities",
+    "collect_public_symbols_in_dir",
+    "collect_public_symbols_in_files",
+    "collect_public_symbols_in_src",
+    "collect_scoped_contracts_to_check",
+    "collect_spec_markers_in_file",
+    "contract_relevant_for_repo",
+    "extract_class_spec_markers",
+    "extract_spec_marker_ids",
+    "get_git_changed_python_files",
+    "has_matching_repo_owner",
+    "is_pytest_mark_spec_attr",
+    "is_scannable_src_python",
+    "iter_test_files",
+    "normalize_relative_posix",
+    "record_class_spec_markers",
+    "record_function_markers",
+    "should_skip_path",
+    "symbol_has_code_owner",
+]
 
 def check_traceability(
     req_ids: list[str],
@@ -193,7 +111,6 @@ def check_traceability(
         missing_reqs=missing,
     )
 
-
 def has_matching_repo_owner(
     capabilities: list[CapabilityNode],
     repo_dir: Path,
@@ -205,7 +122,6 @@ def has_matching_repo_owner(
             return True
     return False
 
-
 def contract_relevant_for_repo(
     contract: ContractSpec,
     repo_dir: Path,
@@ -216,7 +132,6 @@ def contract_relevant_for_repo(
     if repo_part and strict_repo_match and repo_names_match(repo_part, repo_dir.name):
         return True
     return bool(rel_path) and (repo_dir / rel_path).is_file()
-
 
 def collect_active_change_capabilities(
     active_change: ChangeProposal | None,
@@ -233,43 +148,6 @@ def collect_active_change_capabilities(
             allowed.add(cap_id)
     return allowed
 
-
-def collect_public_symbols_in_dir(
-    root_dir: Path,
-    repo_dir: Path,
-) -> list[tuple[str, str]]:
-    """Extrai `(rel_path, symbol_name)` públicos de todos os módulos sob `root_dir`."""
-    if not root_dir.is_dir():
-        return []
-    found: list[tuple[str, str]] = []
-    for py_file in sorted(root_dir.rglob("*.py")):
-        if py_file.name == "__init__.py" or should_skip_path(py_file, repo_dir):
-            continue
-        try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        except (OSError, SyntaxError):
-            continue
-        rel_posix = py_file.relative_to(repo_dir).as_posix()
-        for node in tree.body:
-            if isinstance(
-                node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-            ) and not node.name.startswith("_"):
-                found.append((rel_posix, node.name))
-    return found
-
-
-def collect_public_symbols_in_src(repo_dir: Path) -> list[tuple[str, str]]:
-    """Lista `(rel_path, symbol_name)` de símbolos públicos nas raízes Python do repo."""
-    symbols: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for root in resolve_python_package_roots(repo_dir):
-        for entry in collect_public_symbols_in_dir(repo_dir / root, repo_dir):
-            if entry not in seen:
-                seen.add(entry)
-                symbols.append(entry)
-    return symbols
-
-
 def symbol_has_code_owner(
     capabilities: list[CapabilityNode],
     repo_name: str,
@@ -284,7 +162,6 @@ def symbol_has_code_owner(
             if code_owner_matches(owner.model_copy(update={"repo": owner_repo}), repo_name, rel_path, symbol):
                 return True
     return False
-
 
 def check_spec_code_drift(
     repo_dir: Path,
@@ -337,94 +214,6 @@ def check_spec_code_drift(
         unowned_symbols=unowned_symbols,
     )
 
-
-def normalize_relative_posix(path_value: str) -> str:
-    """Normaliza caminhos relativos para formato POSIX sem prefixo `./`."""
-    return path_value.replace("\\", "/").lstrip("./").strip()
-
-
-def is_scannable_src_python(
-    rel_posix: str,
-    roots: tuple[str, ...] = ("src",),
-) -> bool:
-    """Indica se um caminho relativo é um módulo Python dentro das raízes de código."""
-    if not rel_posix.endswith(".py") or Path(rel_posix).name == "__init__.py":
-        return False
-    normalized_roots = tuple(r.replace("\\", "/").strip("/") for r in roots if r.strip("/"))
-    return any(rel_posix.startswith(f"{root}/") for root in normalized_roots)
-
-
-def get_git_changed_python_files(
-    repo_dir: Path,
-    base_ref: str | None = None,
-    staged_only: bool = False,
-) -> list[str]:
-    """Lista arquivos Python alterados nas raízes do pacote via `git diff --name-only`.
-
-    Args:
-        repo_dir: Diretório raiz do repositório Git alvo.
-        base_ref: Referência base opcional (ex.: `origin/main`).
-        staged_only: Quando True, inspeciona apenas arquivos staged (`--cached`).
-
-    Returns:
-        Lista ordenada e deduplicada de caminhos relativos POSIX escaneáveis.
-    """
-    if staged_only:
-        cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"]
-    elif base_ref:
-        cmd = ["git", "diff", "--name-only", "--diff-filter=ACM", f"{base_ref}...HEAD"]
-    else:
-        cmd = ["git", "diff", "--name-only", "--diff-filter=ACM", "HEAD"]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return []
-
-    if proc.returncode != 0:
-        return []
-
-    roots = tuple(resolve_python_package_roots(repo_dir)) or ("src",)
-    selected: list[str] = []
-    for raw_line in proc.stdout.splitlines():
-        normalized = normalize_relative_posix(raw_line)
-        if is_scannable_src_python(normalized, roots=roots) and normalized not in selected:
-            selected.append(normalized)
-    return sorted(selected)
-
-
-def collect_public_symbols_in_files(
-    repo_dir: Path,
-    rel_files: list[str],
-) -> list[tuple[str, str]]:
-    """Lista `(rel_path, symbol_name)` públicos apenas para os arquivos informados."""
-    roots = tuple(resolve_python_package_roots(repo_dir)) or ("src",)
-    symbols: list[tuple[str, str]] = []
-    for raw_rel in rel_files:
-        rel_posix = normalize_relative_posix(raw_rel)
-        if not is_scannable_src_python(rel_posix, roots=roots):
-            continue
-        py_file = repo_dir / rel_posix
-        if not py_file.is_file() or should_skip_path(py_file, repo_dir):
-            continue
-        try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        except (OSError, SyntaxError):
-            continue
-        for node in tree.body:
-            if isinstance(
-                node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-            ) and not node.name.startswith("_"):
-                symbols.append((rel_posix, node.name))
-    return symbols
-
-
 def collect_scoped_contracts_to_check(
     capabilities: list[CapabilityNode],
     repo_dir: Path,
@@ -444,7 +233,6 @@ def collect_scoped_contracts_to_check(
             if contract_relevant_for_repo(contract, repo_dir, strict_repo_match):
                 contracts_to_check.append(contract)
     return contracts_to_check
-
 
 def check_spec_code_drift_for_files(
     repo_dir: Path,

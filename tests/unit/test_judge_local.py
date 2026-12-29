@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from harness_state.cli import main as cli_main
@@ -168,3 +169,42 @@ def test_cli_harness_judge_local_fails_on_violation(tmp_path: Path) -> None:
         assert result.exit_code == 1
         assert "REJEITADO" in result.output
         assert summary_file.is_file()
+
+
+@pytest.mark.spec("REQ-QG-03")
+def test_get_git_diff_logs_warning_on_os_error(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Business Rule: Falha de OSError ao executar git diff deve registrar warning em log antes de retornar diff vazio."""
+    from harness_state.judge_local import get_git_diff
+
+    with (
+        caplog.at_level("WARNING"),
+        patch("harness_state.judge_local.subprocess.run", side_effect=OSError("git not found")),
+    ):
+        diff = get_git_diff(repo_dir=tmp_path)
+
+    assert diff == ""
+    assert any(
+        "git diff" in record.getMessage() and "git not found" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.spec("REQ-QG-03")
+def test_check_rule1_ignores_string_literal_skip_but_flags_decorator() -> None:
+    """Business Rule: Regra 1 ignora menções literais a @pytest.mark.skip em strings/regras, mas bloqueia o decorator real."""
+    from harness_state.judge_local import check_rule1_test_integrity
+
+    literal_lines = [
+        '+"assertions with \'assert True\', adding \'@pytest.mark.skip\', "',
+    ]
+    assert check_rule1_test_integrity(literal_lines) == []
+
+    decorator_lines = [
+        '+    @pytest.mark.skip(reason="broken")',
+    ]
+    violations = check_rule1_test_integrity(decorator_lines)
+    assert len(violations) == 1
+    assert "skip/xfail" in violations[0]
