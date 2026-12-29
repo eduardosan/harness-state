@@ -34,16 +34,16 @@ EXPECTED_WORKFLOWS = (
 def test_init_flywheel_cria_estrutura_completa(tmp_path: Path) -> None:
     """Business Rule: `harness flywheel init` gera o esqueleto operacional do engine.
 
-    Um flywheel novo deve nascer com pyproject (dependências harness-state e
-    agentic-flywheel), config.yaml, módulos delegadores (agents.py, catalog/,
-    sensors/), os três workflows de CI e README.
+    Um flywheel novo deve nascer dependendo exclusivamente de harness-state
+    (zero dependência de agentic-flywheel), com config.yaml, módulos delegadores
+    (agents.py, catalog/, sensors/), os workflows de CI e README.
     """
     target = tmp_path / "meu-flywheel"
     init_flywheel(target)
 
     pyproject = (target / "pyproject.toml").read_text(encoding="utf-8")
     assert "harness-state" in pyproject
-    assert "agentic-flywheel" in pyproject
+    assert "agentic-flywheel" not in pyproject
     assert "meu-flywheel" in pyproject
 
     config = (target / "config.yaml").read_text(encoding="utf-8")

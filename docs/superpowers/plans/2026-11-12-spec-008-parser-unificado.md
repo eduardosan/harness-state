@@ -16,7 +16,7 @@
 - Google-style docstrings (`Args:`/`Returns:`/`Raises:`).
 - Sem funções aninhadas, sem try/except aninhado, sem try/except em imports, sem `_` inicial em funções de módulo; isort obrigatório.
 - TDD: todo teste com docstring `Business Rule: ...`; testes em `tests/`.
-- Proibido push/commit/rebase/merge na `main` e criação de tags; commits com trailer `Co-Authored-By: harness-agent <harness-agent@pets.for.mat.br>`; entrega via branch + PR.
+- Proibido push/commit/rebase/merge na `main` e criação de tags; commits com trailer `Co-Authored-By: harness-agent <bot@example.com>`; entrega via branch + PR.
 
 ## Review Focus
 

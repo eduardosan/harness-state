@@ -461,7 +461,8 @@ def generate_config_from_env() -> HarnessLocalConfig:
             github_org=hub_org,
             default_repo=hub_repo,
             flywheel_repo=flywheel_repo,
-            local_relative_path="../paralax-spec-hub",
+            local_relative_path=first_env_value("HARNESS_SPEC_HUB_DIR")
+            or "../harness-spec-hub",
         ),
         langfuse=LangfuseConfig(
             host=lf_host,

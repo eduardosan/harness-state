@@ -57,7 +57,7 @@ jobs:
       harness_redis_host: ${{ vars.HARNESS_REDIS_HOST }}
       harness_redis_port: ${{ vars.HARNESS_REDIS_PORT || '6379' }}
       es_internal_url: ${{ vars.ES_INTERNAL_URL }}
-      es_index: ${{ vars.ES_INDEX || 'harness-bug-telemetry' }}
+      es_index: ${{ vars.ES_INDEX || 'harness-sensor-telemetry' }}
       llm_internal_base_url: ${{ vars.LLM_INTERNAL_BASE_URL || vars.OPENAI_BASE_URL }}
       llm_default_model: ${{ vars.LLM_DEFAULT_MODEL }}
       llm_judge_model: ${{ vars.LLM_JUDGE_MODEL }}

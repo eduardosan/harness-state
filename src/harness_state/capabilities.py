@@ -301,8 +301,47 @@ def load_product(path: Path) -> ProductModel:
     )
 
 
+def load_product_markdown(path: Path) -> ProductModel:
+    """Carrega um arquivo `products/*.md` com YAML frontmatter e wikilinks.
+
+    Args:
+        path: Caminho do arquivo Markdown de produto.
+
+    Returns:
+        Instância tipada de ProductModel.
+
+    Raises:
+        FileNotFoundError: Se o arquivo não existir.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"Arquivo de produto não encontrado: {path}")
+
+    data, _body = extract_markdown_frontmatter(path.read_text(encoding="utf-8"))
+    raw_caps = data.get("capabilities", [])
+    clean_caps = [
+        strip_wikilink(str(item))
+        for item in (raw_caps if isinstance(raw_caps, list) else [])
+        if str(item).strip()
+    ]
+    raw_repos = data.get("repositories", [])
+    clean_repos = [
+        str(item).strip()
+        for item in (raw_repos if isinstance(raw_repos, list) else [])
+        if str(item).strip()
+    ]
+    return ProductModel(
+        version=str(data.get("version", "1.0")),
+        product_id=str(data.get("product_id", "") or path.stem),
+        name=str(data.get("name", "") or path.stem),
+        client_segment=str(data.get("client_segment", "")),
+        description=str(data.get("description", "")).strip(),
+        repositories=clean_repos,
+        capabilities=clean_caps,
+    )
+
+
 def load_all_products(spec_hub_dir: Path) -> list[tuple[ProductModel, Path]]:
-    """Carrega todos os produtos localizados em spec_hub_dir/products/.
+    """Carrega todos os produtos em `spec_hub_dir/products/` (`.md` tem prioridade sobre `.yaml`).
 
     Args:
         spec_hub_dir: Diretório raiz do spec-hub.
@@ -314,12 +353,18 @@ def load_all_products(spec_hub_dir: Path) -> list[tuple[ProductModel, Path]]:
     if not products_root.is_dir():
         return []
 
-    result = []
+    by_id: dict[str, tuple[ProductModel, Path]] = {}
     for prod_path in sorted(products_root.glob("*.yaml")):
         prod = load_product(prod_path)
-        result.append((prod, prod_path))
+        key = prod.product_id or prod_path.stem
+        by_id[key] = (prod, prod_path)
 
-    return result
+    for prod_path in sorted(products_root.glob("*.md")):
+        prod = load_product_markdown(prod_path)
+        key = prod.product_id or prod_path.stem
+        by_id[key] = (prod, prod_path)
+
+    return [by_id[key] for key in sorted(by_id)]
 
 
 def load_business_capability(path: Path) -> BusinessCapability:

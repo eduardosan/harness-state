@@ -7,6 +7,7 @@ on:
     paths:
       - 'specs/**'
       - 'capabilities/**'
+      - 'changes/**'
       - '.spectral.yaml'
       - '.github/workflows/**'
 

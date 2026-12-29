@@ -225,8 +225,15 @@ def evaluate_idiom_review_trigger(
 
 
 def resolve_default_rca_guidelines_path() -> Path | None:
-    """Localiza `specs/prompts/rca_guidelines.md` na raiz do repositório, se existir."""
-    candidate = Path(__file__).resolve().parents[3] / "specs" / "prompts" / "rca_guidelines.md"
+    """Localiza `rca_guidelines.md` empacotado em `catalog/prompts/` (ou fallback legado)."""
+    from harness_state.installer import get_catalog_root
+
+    packaged = get_catalog_root() / "prompts" / "rca_guidelines.md"
+    if packaged.is_file():
+        return packaged
+    candidate = (
+        Path(__file__).resolve().parents[3] / "specs" / "prompts" / "rca_guidelines.md"
+    )
     if candidate.is_file():
         return candidate
     return None

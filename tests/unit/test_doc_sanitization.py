@@ -14,8 +14,22 @@ TEXT_SUFFIXES = {".md", ".py", ".toml", ".yml", ".yaml", ".mk"}
 
 FORBIDDEN_INFRA_PATTERNS = (
     re.compile(r"\b192\.168\.20\.5\b"),
+    re.compile(r"\b192\.168\.20\.17\b"),
+    re.compile(r"\b192\.168\.20\.21\b"),
+    re.compile(r"\b192\.168\.20\.22\b"),
     re.compile(r"\b192\.168\.0\.200\b"),
     re.compile(r"\bpve2\.for\.mat\.br\b"),
+    re.compile(r"\bpets-for\.mat\.br\b"),
+    re.compile(r"\bes\.eduardosan\.com\b"),
+    re.compile(r"\bollama\.eduardosan\.com\b"),
+    re.compile(r"\bparalax-prod\b"),
+    re.compile(r"\bprod-gke-cluster\b"),
+    re.compile(r"\bprod-customer-support-v2-vehicles\b"),
+    re.compile(r"\bprod-duo-dermato-support\b"),
+    re.compile(r"\bprod-anero-cafe-support\b"),
+    re.compile(r"\bprod-evolution-api-customer-support-v2\b"),
+    re.compile(r"\bprod-paralax-calendar\b"),
+    re.compile(r"\bprod-paralax-support\b"),
     re.compile(r"redis://[^\"\s]*192\.168\.\d{1,3}\.\d{1,3}"),
 )
 

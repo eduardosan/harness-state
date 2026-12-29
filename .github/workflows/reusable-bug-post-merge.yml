@@ -134,7 +134,6 @@ jobs:
       LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
       LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
       LANGFUSE_HOST: ${{ inputs.langfuse_host }}
-      PYTHONPATH: src
     steps:
       - name: Checkout Flywheel Hub
         uses: actions/checkout@v7
@@ -166,21 +165,6 @@ jobs:
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           owner: ${{ steps.owner-info.outputs.owner }}
 
-      - name: Executar Fechamento e Envio de Telemetria (Passo 15)
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          ISSUE_ID: ${{ inputs.issue_id }}
-          SPOKE: ${{ inputs.spoke }}
-          PR_NUM: ${{ inputs.pr_number }}
-          REPO: ${{ inputs.repo }}
-        run: |
-          set -eo pipefail
-          echo "Executando Passo 15: Fechando Issue #${ISSUE_ID} e registrando telemetria..."
-          uv run harness bug finish "${ISSUE_ID}" \
-            ${PR_NUM:+--pr "$PR_NUM"} \
-            ${SPOKE:+--spoke "$SPOKE"} \
-            ${REPO:+--repo "$REPO"}
-
       - name: Checkout do Spec Hub para avançar onda do Bug
         if: inputs.spec_hub_repo != '' && inputs.bug_change_path != '' && inputs.wave_number != ''
         uses: actions/checkout@v7
@@ -190,7 +174,8 @@ jobs:
           path: spec-hub
           clean: true
 
-      - name: Avançar Onda do Bug no Spec Hub (advance_gate)
+      - name: Avançar Onda do Bug no Spec Hub (record_wave_completion + push)
+        id: wave-gate
         if: inputs.spec_hub_repo != '' && inputs.bug_change_path != '' && inputs.wave_number != ''
         env:
           BUG_CHANGE_PATH: ${{ inputs.bug_change_path }}
@@ -207,4 +192,42 @@ jobs:
           wave = int(os.environ["WAVE_NUMBER"])
           outcome = record_wave_completion(target, wave, hub)
           print(f"Gate avançado: {outcome.change_id} wave={outcome.wave} status={outcome.wave_status} event={outcome.lifecycle_event}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
+              gh_out.write(f"change_id={outcome.change_id}\n")
+              gh_out.write(f"consolidated={str(outcome.consolidated).lower()}\n")
+              gh_out.write(f"should_close_origin_issue={str(outcome.should_close_origin_issue).lower()}\n")
           '
+          git -C spec-hub config user.name "agentic-flywheel-bot[bot]"
+          git -C spec-hub config user.email "agentic-flywheel-bot[bot]@users.noreply.github.com"
+          git -C spec-hub add -A
+          if ! git -C spec-hub diff --cached --quiet; then
+            CHANGE_ID="$(git -C spec-hub rev-parse --abbrev-ref HEAD >/dev/null && echo "${BUG_CHANGE_PATH}")"
+            git -C spec-hub commit -m "chore(bug): advance wave ${WAVE_NUMBER} for ${CHANGE_ID}"
+            git -C spec-hub push
+          fi
+
+      - name: Executar Fechamento e Envio de Telemetria (Passo 15)
+        if: steps.wave-gate.outputs.should_close_origin_issue != 'false'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_ID: ${{ inputs.issue_id }}
+          SPOKE: ${{ inputs.spoke }}
+          PR_NUM: ${{ inputs.pr_number }}
+          REPO: ${{ inputs.repo }}
+          BUG_CHANGE_PATH: ${{ inputs.bug_change_path }}
+          WAVE_NUMBER: ${{ inputs.wave_number }}
+        run: |
+          set -eo pipefail
+          echo "Executando Passo 15: Fechando Issue #${ISSUE_ID} e registrando telemetria..."
+          EXTRA_ARGS=()
+          if [ -d "spec-hub" ] && [ -n "$BUG_CHANGE_PATH" ]; then
+            EXTRA_ARGS+=(--spec-hub-dir "spec-hub" --bug-change "spec-hub/${BUG_CHANGE_PATH}")
+          fi
+          if [ -n "$WAVE_NUMBER" ]; then
+            EXTRA_ARGS+=(--wave "$WAVE_NUMBER")
+          fi
+          uv run harness bug finish "${ISSUE_ID}" \
+            ${PR_NUM:+--pr "$PR_NUM"} \
+            ${SPOKE:+--spoke "$SPOKE"} \
+            ${REPO:+--repo "$REPO"} \
+            "${EXTRA_ARGS[@]}"

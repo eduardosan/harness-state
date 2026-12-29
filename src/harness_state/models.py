@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -425,6 +426,10 @@ class ChangeProposal(BaseModel):
     root_cause_category: str = ""
     proposed_prevention: str = ""
     prompts: list[str] = Field(default_factory=list)
+    issue_ref: str | None = None
+    origin_spoke: str | None = None
+    delta: dict[str, Any] = Field(default_factory=dict)
+    test_refs: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 

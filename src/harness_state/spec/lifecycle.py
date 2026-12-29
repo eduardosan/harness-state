@@ -1295,6 +1295,26 @@ def load_change_proposal(path: Path) -> ChangeProposal:
         root_cause_category=str(frontmatter.get("root_cause_category") or ""),
         proposed_prevention=str(frontmatter.get("proposed_prevention") or ""),
         prompts=prompts,
+        issue_ref=(
+            str(frontmatter["issue_ref"])
+            if frontmatter.get("issue_ref") is not None
+            else None
+        ),
+        origin_spoke=(
+            str(frontmatter["origin_spoke"])
+            if frontmatter.get("origin_spoke") is not None
+            else None
+        ),
+        delta=(
+            dict(frontmatter["delta"])
+            if isinstance(frontmatter.get("delta"), dict)
+            else {}
+        ),
+        test_refs=(
+            [str(item) for item in frontmatter["test_refs"]]
+            if isinstance(frontmatter.get("test_refs"), list)
+            else []
+        ),
     )
 
 
