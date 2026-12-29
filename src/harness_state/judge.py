@@ -456,6 +456,7 @@ class PydanticJudgeModel:
     base_url: str = ""
     api_key: str = "ollama"
     temperature: float = 0.0
+    model_override: object | None = None
 
     def get_model_name(self) -> str:
         """Retorna o identificador do modelo configurado."""
@@ -469,11 +470,11 @@ class PydanticJudgeModel:
             base_url=self.base_url or VALIDATOR_DEFAULT_BASE_URL,
             api_key=self.api_key or "ollama",
         )
-        return PydanticValidatorRunner(config=cfg)
+        return PydanticValidatorRunner(config=cfg, model_override=self.model_override)
 
     def generate(self, prompt: str) -> str:
         """Executa uma geração textual simples usando `pydantic_ai.Agent`."""
-        chat_model = build_pydantic_ai_model(
+        chat_model: Any = self.model_override or build_pydantic_ai_model(
             model_name=self.model,
             base_url=self.base_url or VALIDATOR_DEFAULT_BASE_URL,
             api_key=self.api_key or "ollama",
@@ -1994,15 +1995,23 @@ def build_judge_evaluation_stages(
         if dedup_key in seen_stages:
             continue
         seen_stages.add(dedup_key)
-        stage_model: Any = (
-            build_judge_model(
+        tier_model = build_tier_pydantic_model(tier)
+        if tier.kind == LLMTierKind.OLLAMA:
+            stage_model: Any = build_judge_model(
                 base_url=base_url,
                 api_key=api_key,
                 model_name=tier.model_name,
             )
-            if tier.kind == LLMTierKind.OLLAMA
-            else build_tier_pydantic_model(tier)
-        )
+            if isinstance(stage_model, PydanticJudgeModel):
+                stage_model.model_override = tier_model
+        else:
+            stage_model = PydanticJudgeModel(
+                model=tier.model_name,
+                base_url=tier.base_url,
+                api_key=tier.api_key,
+                temperature=0.0,
+                model_override=tier_model,
+            )
         stages.append((tier.model_name, stage_model, tier.is_ollama_fallback))
     return stages
 

@@ -442,6 +442,11 @@ class PydanticValidatorRunner:
         """Executa seguindo failover `opencode → openrouter → ollama`."""
         from harness_state.runtimes.llm_tiers import build_tier_pydantic_model
 
+        if self.model_override is not None and custom_executor is None:
+            return run_typed_agent(
+                self.model_override, output_type, system_prompt, user_prompt
+            )
+
         tiers = self._build_tier_chain()
         models = [tier.model_name for tier in tiers]
         last_error: Exception | None = None
