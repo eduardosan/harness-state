@@ -1,5 +1,6 @@
 """Testes TDD Fail-First para sincronização de regras do spec-hub e guardião de upstream-fork (REQ-CR-03)."""
 
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,13 @@ from click.testing import CliRunner
 
 from harness_state import change_orchestrator
 from harness_state.capabilities import load_manifest
-from harness_state.cli import main as cli_main
+from harness_state.cli import (
+    cap_change_cmd,
+    change_run_cmd,
+    install_cmd,
+    main,
+    spec_plan_cmd,
+)
 from harness_state.installer import install_agent_guidelines
 from harness_state.mcp_server import create_mcp_server
 
@@ -341,8 +348,23 @@ def test_upstream_fork_guard_blocks_without_opt_in_and_allows_with_flag(
 
     runner = CliRunner()
     cli_res = runner.invoke(
-        cli_main,
+        main,
         ["change", "run", "CHG-001", "--spec-hub-dir", str(hub_dir)],
     )
-    assert cli_res.exit_code != 0
+    assert cli_res.exit_code == 2
     assert "--allow-upstream-fork" in cli_res.output
+
+
+@pytest.mark.spec("REQ-CR-03")
+def test_cli_public_callbacks_preserve_default_arguments() -> None:
+    """Business Rule: Callbacks públicos da CLI preservam argumentos default para chamada direta em Python."""
+    assert install_cmd.callback is not None
+    install_params = inspect.signature(install_cmd.callback).parameters
+    assert install_params["spec_hub_dir"].default is not inspect.Parameter.empty
+    assert install_params["spec_hub_dir"].default is None
+
+    for cmd in (spec_plan_cmd, cap_change_cmd, change_run_cmd):
+        assert cmd.callback is not None
+        params = inspect.signature(cmd.callback).parameters
+        assert params["allow_upstream_fork"].default is not inspect.Parameter.empty
+        assert params["allow_upstream_fork"].default is False

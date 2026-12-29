@@ -1249,7 +1249,7 @@ def spec_plan_cmd(
     author: str,
     specs_dir: Path | None,
     force_new: bool,
-    allow_upstream_fork: bool,
+    allow_upstream_fork: bool = False,
 ) -> None:
     """Planeja ou registra uma especificação no barramento central."""
     asyncio.run(
@@ -1779,7 +1779,7 @@ def install_cmd(
     project_path: Path,
     with_superpowers: bool,
     ci: bool,
-    spec_hub_dir: Path | None,
+    spec_hub_dir: Path | None = None,
 ) -> None:
     """Instala templates de harness, skills de hub/spoke e Superpowers."""
     from harness_state.installer import install_module_harness
@@ -2997,7 +2997,7 @@ def change_run_cmd(
     live: bool,
     no_fail_first: bool,
     ci: bool,
-    allow_upstream_fork: bool,
+    allow_upstream_fork: bool = False,
 ) -> None:
     """Executa uma onda aprovada de `ChangeProposal` via `PydanticCoderRunner`."""
     from harness_state.change_orchestrator import (
@@ -3019,13 +3019,7 @@ def change_run_cmd(
     )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
     if result.get("blocked"):
-        error_msg = (
-            result.get("error")
-            or result.get("gate_waiting")
-            or "Execução bloqueada."
-        )
-        click.echo(f"Erro: {error_msg}", err=True)
-        raise SystemExit(1)
+        raise SystemExit(2)
 
 
 @change_group.command(name="verify")
