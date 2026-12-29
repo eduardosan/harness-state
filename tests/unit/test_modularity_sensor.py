@@ -341,3 +341,233 @@ def test_noise_floor_skips_trivial_file_zero_tokens(tmp_path: Path) -> None:
     assert report.symbol_count == 2
     assert report.gate == "SKIP"
     assert report.trigger_reasons == []
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_instability_recomputed_when_ce_falls_back_to_external_imports(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Instabilidade de Martin I = Ce / (Ca + Ce) reflete imports externos quando Ce interno é zero."""
+    schemas_file = tmp_path / "schemas.py"
+    schemas_file.write_text(
+        "import json\n"
+        "from pathlib import Path\n\n"
+        "def load_path(path: Path) -> dict:\n"
+        "    return json.loads(path.read_text(encoding='utf-8'))\n",
+        encoding="utf-8",
+    )
+    consumer_file = tmp_path / "consumer.py"
+    consumer_file.write_text(
+        "import schemas\n"
+        "from pathlib import Path\n\n"
+        "def read_cfg(path: Path) -> dict:\n"
+        "    return schemas.load_path(path)\n",
+        encoding="utf-8",
+    )
+
+    report = analyze_diff_modularity(
+        repo_dir=tmp_path,
+        target_files=[schemas_file],
+        language="python",
+    )
+    file_report = report.files[0]
+    assert file_report.ca == 1
+    assert file_report.ce == 2
+    assert file_report.instability == pytest.approx(2 / 3, abs=1e-4)
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_python_decorator_references_create_intra_file_edges(tmp_path: Path) -> None:
+    """Business Rule: Decoradores Python (ex.: @cli_group.command) geram arestas intra-arquivo e integram start_line do símbolo."""
+    cli_file = tmp_path / "cli_sample.py"
+    cli_file.write_text(
+        "def cli_group() -> None:\n"
+        "    pass\n\n"
+        "@cli_group.command('a')\n"
+        "def cmd_a() -> int:\n"
+        "    return 1\n\n"
+        "@cli_group.command('b')\n"
+        "def cmd_b() -> int:\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    graph = TreeSitterGraphExtractor().extract_file_graph(cli_file, language="python")
+    edge_pairs = {tuple(sorted((edge.source, edge.target))) for edge in graph.edges}
+    assert ("cli_group", "cmd_a") in edge_pairs
+    assert ("cli_group", "cmd_b") in edge_pairs
+    lcom4, _ = compute_lcom4(graph)
+    assert lcom4 == 1
+    cmd_a_node = next(node for node in graph.nodes if node.name == "cmd_a")
+    assert cmd_a_node.start_line == 4
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_leiden_delta_q_floor_skips_tiny_connected_low_cc_file(tmp_path: Path) -> None:
+    """Business Rule: Arquivo coeso (LCOM4 == 1) com CC abaixo de leiden_min_cc não dispara REVIEW só por leiden_delta_q."""
+    low_cc = tmp_path / "small_bridge.py"
+    low_cc.write_text(
+        "def a1() -> int:\n    return a2() + a3() + a2() + a3()\n\n"
+        "def a2() -> int:\n    return a1() + a3() + a1() + a3()\n\n"
+        "def a3() -> int:\n    return a1() + a2() + a1() + a2() + b1()\n\n"
+        "def b1() -> int:\n    return b2() + b3() + b2() + b3()\n\n"
+        "def b2() -> int:\n    return b1() + b3() + b1() + b3()\n\n"
+        "def b3() -> int:\n    return b1() + b2() + b1() + b2()\n",
+        encoding="utf-8",
+    )
+    low_report = evaluate_file_modularity(low_cc, language="python")
+    assert low_report.lcom4 == 1
+    assert low_report.leiden_delta_q >= 0.25
+    assert low_report.cognitive_complexity < 15
+    assert "leiden_delta_q" not in low_report.trigger_reasons
+    assert low_report.gate == "SKIP"
+
+    higher_cc = tmp_path / "medium_bridge.py"
+    higher_cc.write_text(
+        "def a1(flag: int) -> int:\n"
+        "    if flag > 0:\n"
+        "        if flag > 1:\n"
+        "            if flag > 2:\n"
+        "                if flag > 3:\n"
+        "                    if flag > 4:\n"
+        "                        return a2(flag) + a3(flag)\n"
+        "    return a2(flag) + a3(flag) + a2(flag) + a3(flag)\n\n"
+        "def a2(x: int) -> int:\n    return a1(x) + a3(x) + a1(x) + a3(x)\n\n"
+        "def a3(x: int) -> int:\n    return a1(x) + a2(x) + a1(x) + a2(x) + b1(x)\n\n"
+        "def b1(x: int) -> int:\n    return b2(x) + b3(x) + b2(x) + b3(x)\n\n"
+        "def b2(x: int) -> int:\n    return b1(x) + b3(x) + b1(x) + b3(x)\n\n"
+        "def b3(x: int) -> int:\n    return b1(x) + b2(x) + b1(x) + b2(x)\n",
+        encoding="utf-8",
+    )
+    higher_report = evaluate_file_modularity(higher_cc, language="python")
+    assert higher_report.lcom4 == 1
+    assert higher_report.cognitive_complexity >= 15
+    assert higher_report.leiden_delta_q >= 0.25
+    assert "leiden_delta_q" in higher_report.trigger_reasons
+    assert higher_report.gate == "REVIEW"
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_declarative_type_registry_exempt_from_lcom4_and_leiden(tmp_path: Path) -> None:
+    """Business Rule: Registros declarativos de DTOs/Enums com baixo CC não disparam lcom4/leiden_delta_q, mas funções desconectadas e ciclos continuam disparando REVIEW."""
+    dto_file = tmp_path / "dtos.py"
+    dto_file.write_text(
+        "class SubA:\n    x: int = 1\n\n"
+        "class ModelA:\n    sub: SubA\n\n"
+        "class SubB:\n    x: int = 2\n\n"
+        "class ModelB:\n    sub: SubB\n\n"
+        "class SubC:\n    x: int = 3\n\n"
+        "class ModelC:\n    sub: SubC\n",
+        encoding="utf-8",
+    )
+    dto_report = evaluate_file_modularity(dto_file, language="python")
+    assert dto_report.lcom4 == 3
+    assert dto_report.cognitive_complexity == 0
+    assert dto_report.gate == "SKIP"
+
+    func_file = tmp_path / "funcs.py"
+    func_file.write_text(
+        "def fn_a1() -> int:\n    return fn_a2()\n\n"
+        "def fn_a2() -> int:\n    return 1\n\n"
+        "def fn_b1() -> int:\n    return fn_b2()\n\n"
+        "def fn_b2() -> int:\n    return 2\n\n"
+        "def fn_c1() -> int:\n    return fn_c2()\n\n"
+        "def fn_c2() -> int:\n    return 3\n",
+        encoding="utf-8",
+    )
+    func_report = evaluate_file_modularity(func_file, language="python")
+    assert func_report.lcom4 == 3
+    assert func_report.gate == "REVIEW"
+    assert "lcom4" in func_report.trigger_reasons
+
+    cycle_a = tmp_path / "cyc_a.py"
+    cycle_b = tmp_path / "cyc_b.py"
+    cycle_a.write_text(
+        "import cyc_b\n\n"
+        "class DtoA:\n    x: int = 1\n\n"
+        "class DtoB:\n    x: int = 2\n\n"
+        "class DtoC:\n    x: int = 3\n\n"
+        "class DtoD:\n    x: int = 4\n",
+        encoding="utf-8",
+    )
+    cycle_b.write_text(
+        "import cyc_a\n\n"
+        "class OtherDto:\n    x: int = 1\n",
+        encoding="utf-8",
+    )
+    cycle_report = analyze_diff_modularity(
+        repo_dir=tmp_path,
+        target_files=[cycle_a],
+        language="python",
+    )
+    assert cycle_report.files[0].gate == "REVIEW"
+    assert "cycle" in cycle_report.files[0].trigger_reasons
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_bulk_commit_filter_prevents_anti_split_pair_dilution(tmp_path: Path) -> None:
+    """Business Rule: Commits bulk que tocam >60% dos clusters (com >=4 clusters) são ignorados no cálculo de anti_split_pairs."""
+    repo_dir = tmp_path / "repo_bulk"
+    init_git_repo(repo_dir)
+    rel = "multi.py"
+    clusters = [["c0"], ["c1"], ["c2"], ["c3"], ["c4"]]
+    symbol_ranges = {
+        "c0": (1, 2),
+        "c1": (4, 5),
+        "c2": (7, 8),
+        "c3": (10, 11),
+        "c4": (13, 14),
+    }
+    commit_file_content(
+        repo_dir,
+        rel,
+        "def c0():\n    return 1\n\n"
+        "def c1():\n    return 1\n\n"
+        "def c2():\n    return 1\n\n"
+        "def c3():\n    return 1\n\n"
+        "def c4():\n    return 1\n",
+        "init bulk",
+    )
+    commit_file_content(
+        repo_dir,
+        rel,
+        "def c0():\n    return 2\n\n"
+        "def c1():\n    return 2\n\n"
+        "def c2():\n    return 2\n\n"
+        "def c3():\n    return 2\n\n"
+        "def c4():\n    return 2\n",
+        "format bulk",
+    )
+    commit_file_content(
+        repo_dir,
+        rel,
+        "def c0():\n    return 3\n\n"
+        "def c1():\n    return 3\n\n"
+        "def c2():\n    return 2\n\n"
+        "def c3():\n    return 2\n\n"
+        "def c4():\n    return 2\n",
+        "real cochange 1",
+    )
+    commit_file_content(
+        repo_dir,
+        rel,
+        "def c0():\n    return 4\n\n"
+        "def c1():\n    return 4\n\n"
+        "def c2():\n    return 2\n\n"
+        "def c3():\n    return 2\n\n"
+        "def c4():\n    return 2\n",
+        "real cochange 2",
+    )
+
+    evo = analyze_git_evolution(
+        repo_dir=repo_dir,
+        file_path=repo_dir / rel,
+        clusters=clusters,
+        symbol_line_ranges=symbol_ranges,
+        window=50,
+        co_change_threshold=0.7,
+        min_support=2,
+    )
+    assert evo.history_status == "analyzed"
+    assert (0, 1) in evo.anti_split_pairs
+    assert (2, 3) not in evo.anti_split_pairs
+    assert (3, 4) not in evo.anti_split_pairs

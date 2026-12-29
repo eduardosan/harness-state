@@ -148,10 +148,22 @@ def resolve_relative_repo_path(repo_dir: Path, file_path: Path) -> str | None:
     return resolved_file.relative_to(resolved_repo).as_posix()
 
 
+def is_bulk_commit_touch(
+    touched_count: int,
+    total_clusters: int,
+    max_bulk_cluster_ratio: float,
+) -> bool:
+    """Indica se o commit tocou uma fração massiva dos clusters (bulk/init commit)."""
+    if total_clusters < 4 or max_bulk_cluster_ratio <= 0.0:
+        return False
+    return (touched_count / total_clusters) > max_bulk_cluster_ratio
+
+
 def tally_commit_cluster_touches(
     commit_line_sets: list[set[int]],
     cluster_ranges: dict[int, list[tuple[int, int]]],
     total_clusters: int,
+    max_bulk_cluster_ratio: float = 0.6,
 ) -> tuple[int, int, dict[int, int], dict[tuple[int, int], int]]:
     """Contabiliza commits que tocam clusters individuais e pares co-alterados."""
     relevant_commits = 0
@@ -166,6 +178,8 @@ def tally_commit_cluster_touches(
         relevant_commits += 1
         if 0 < len(touched) < total_clusters:
             divergent_commits += 1
+        if is_bulk_commit_touch(len(touched), total_clusters, max_bulk_cluster_ratio):
+            continue
         for idx in touched:
             cluster_commits[idx] += 1
         for pos, idx_a in enumerate(touched):
@@ -182,6 +196,7 @@ def analyze_git_evolution(
     window: int = 50,
     co_change_threshold: float = 0.7,
     min_support: int = 2,
+    max_bulk_cluster_ratio: float = 0.6,
 ) -> GitEvolutionReport:
     """Analisa histórico Git recente para calcular Divergent Change e Co-Change veto."""
     rel_path = resolve_relative_repo_path(repo_dir, file_path)
@@ -216,7 +231,10 @@ def analyze_git_evolution(
 
     cluster_ranges = build_cluster_line_ranges(clusters, symbol_line_ranges)
     relevant, divergent, cluster_commits, pair_commits = tally_commit_cluster_touches(
-        commit_line_sets, cluster_ranges, len(clusters)
+        commit_line_sets,
+        cluster_ranges,
+        len(clusters),
+        max_bulk_cluster_ratio=max_bulk_cluster_ratio,
     )
     divergent_score = (divergent / relevant) if relevant > 0 else 0.0
     pairs, anti_split = compute_co_change_metrics(
