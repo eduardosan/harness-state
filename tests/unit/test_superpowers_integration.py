@@ -217,9 +217,9 @@ def test_install_agent_guidelines_carrega_rca_guidelines_para_agentes(
     agents_content = agents_md.read_text(encoding="utf-8")
 
     assert "rca_guidelines.md" in agents_content
-    assert "Triagem de Esporadicidade" in agents_content
+    assert "Sporadicity Triage" in agents_content
     assert "Ishikawa" in agents_content
-    assert "5 Porquês" in agents_content
+    assert "5 Whys" in agents_content
 
 
 def test_install_module_harness_federated_sdd_redireciona_spec_para_specs(

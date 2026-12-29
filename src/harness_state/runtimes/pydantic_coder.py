@@ -27,11 +27,13 @@ from harness_state.runtimes.roles import (
     RoleBriefBuilder,
     RolePermission,
     evaluate_idiom_review_trigger,
+    evaluate_modularity_review_trigger,
 )
 from harness_state.sensors.fail_first import (
     verify_fail_first_green,
     verify_fail_first_red,
 )
+from harness_state.sensors.modularity_sensor import ModularitySensorReport
 from harness_state.spec.lifecycle import (
     extract_yaml_frontmatter,
     load_change_proposal,
@@ -355,6 +357,8 @@ class PydanticCoderRunner:
         target_files: list[Path],
         extra_feedback: str = "",
         active_provider: str | None = None,
+        repo_dir: Path | None = None,
+        modularity_report: ModularitySensorReport | None = None,
     ) -> str:
         """Monta brief isolado acrescido de ferramentas MCP e feedback opcional."""
         brief = self.brief_builder.build(
@@ -363,16 +367,18 @@ class PydanticCoderRunner:
             target_files,
             diff=diff,
             active_provider=active_provider,
+            repo_dir=repo_dir,
+            modularity_report=modularity_report,
         )
         if extra_feedback.strip():
-            brief = f"{brief}\n\n## Feedback da Rodada Anterior\n{extra_feedback.strip()}"
+            brief = f"{brief}\n\n## Previous Round Feedback\n{extra_feedback.strip()}"
         if self.mcp_server is not None:
             tool_names = [
                 str(tool["name"]) for tool in self.mcp_server.list_tools()
             ]
             brief = (
                 f"{brief}\n\n"
-                "## MCP Tools Disponíveis (harness-mcp)\n"
+                "## Available MCP Tools (harness-mcp)\n"
                 f"- {', '.join(tool_names)}"
             )
         return brief
@@ -385,10 +391,17 @@ class PydanticCoderRunner:
         diff: str,
         target_files: list[Path],
         extra_feedback: str = "",
+        modularity_report: ModularitySensorReport | None = None,
     ) -> RoleStepResult:
         """Executa um único papel com seu brief isolado."""
         brief = self._build_role_brief(
-            role, change, diff, target_files, extra_feedback=extra_feedback
+            role,
+            change,
+            diff,
+            target_files,
+            extra_feedback=extra_feedback,
+            repo_dir=spoke_dir if spoke_dir.is_dir() else None,
+            modularity_report=modularity_report,
         )
         permission = ROLE_PERMISSIONS[role]
         if self.role_executor is not None:
@@ -469,8 +482,8 @@ class PydanticCoderRunner:
                 diff,
                 target_files,
                 extra_feedback=(
-                    f"Fail-First Red não comprovado (exit={exit_code}): {output}. "
-                    "Escreva um teste @pytest.mark.spec que falhe antes da implementação."
+                    f"Fail-First Red not proven (exit={exit_code}): {output}. "
+                    "Write a @pytest.mark.spec test that fails before implementation."
                 ),
             )
         )
@@ -504,8 +517,8 @@ class PydanticCoderRunner:
                 diff,
                 target_files,
                 extra_feedback=(
-                    f"Fail-First Green falhou (exit={exit_code}): {output}. "
-                    "Ajuste src/ até que os testes @pytest.mark.spec passem."
+                    f"Fail-First Green failed (exit={exit_code}): {output}. "
+                    "Adjust src/ until @pytest.mark.spec tests pass."
                 ),
             )
         )
@@ -541,13 +554,53 @@ class PydanticCoderRunner:
                 spoke_dir,
                 diff,
                 target_files,
-                extra_feedback=f"Corrigir violações dos sensores: {violations}",
+                extra_feedback=f"Fix sensor violations: {violations}",
             )
         )
         recheck = self.mcp_server.call_tool(
             "run_sensors", {"repo_dir": str(spoke_dir)}
         )
         return bool(recheck.get("passed", True))
+
+    def _run_modularity_review_loop(
+        self,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+        req_ids: list[str],
+        modularity_report: ModularitySensorReport | None,
+        results: list[RoleStepResult],
+    ) -> bool:
+        """Executa `MODULARITY_REVIEWER` (máx. 1 volta estrutural) e revalida sensores/Green."""
+        review_step = self._invoke_role(
+            AgentRole.MODULARITY_REVIEWER,
+            change,
+            spoke_dir,
+            diff,
+            target_files,
+            modularity_report=modularity_report,
+        )
+        results.append(review_step)
+        if not output_has_must_findings(review_step.output):
+            return True
+        results.append(
+            self._invoke_role(
+                AgentRole.CODER,
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                extra_feedback=review_step.output,
+            )
+        )
+        post_sensors_ok = self._run_post_coder_sensors(
+            change, spoke_dir, diff, target_files, results
+        )
+        post_green_ok = self._run_fail_first_green_gate(
+            change, spoke_dir, diff, target_files, req_ids, results
+        )
+        return post_sensors_ok and post_green_ok
 
     def _run_idiom_review_loop(
         self,
@@ -637,6 +690,23 @@ class PydanticCoderRunner:
         )
         self._last_pipeline_passed = red_ok and sensors_ok and green_ok
 
+        mod_decision = evaluate_modularity_review_trigger(
+            diff=diff,
+            language=self.brief_builder.language,
+            repo_dir=spoke_dir if spoke_dir.is_dir() else None,
+        )
+        if mod_decision.should_invoke:
+            mod_ok = self._run_modularity_review_loop(
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                req_ids,
+                mod_decision.report,
+                results,
+            )
+            self._last_pipeline_passed = self._last_pipeline_passed and mod_ok
+
         decision = evaluate_idiom_review_trigger(
             diff, language=self.brief_builder.language
         )
@@ -718,7 +788,7 @@ class PydanticCoderRunner:
         """
         if not feedback:
             return CODER_SYSTEM_INSTRUCTION
-        return f"{CODER_SYSTEM_INSTRUCTION}\n\n[Feedback Anterior a Corrigir]:\n{feedback}"
+        return f"{CODER_SYSTEM_INSTRUCTION}\n\n[Previous Feedback to Fix]:\n{feedback}"
 
     def build_rca_prompt(self, diagnostic_context: str = "") -> str:
         """Monta a instrução do subagente especialista em Root Cause Analysis.
@@ -731,5 +801,5 @@ class PydanticCoderRunner:
         """
         if not diagnostic_context:
             return RCA_SUBAGENT_INSTRUCTION
-        return f"{RCA_SUBAGENT_INSTRUCTION}\n\n[Falha para Análise]:\n{diagnostic_context}"
+        return f"{RCA_SUBAGENT_INSTRUCTION}\n\n[Failure to Analyze]:\n{diagnostic_context}"
 

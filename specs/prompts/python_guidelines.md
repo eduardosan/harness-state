@@ -1,29 +1,29 @@
-# Spec: Diretrizes Globais de Engenharia Python
+# Spec: Global Python Engineering Guidelines
 
-## Objetivo
-Este documento define as regras absolutas de arquitetura, estilo e governança para todo e qualquer código Python escrito, refatorado ou depurado nestes repositórios. O não cumprimento destas regras resultará em falha nos *Sensor Gates* (CI/CD).
+## Objective
+This document defines the absolute architecture, style, and governance rules for all Python code written, refactored, or debugged across these repositories. Violating these rules fails the *Sensor Gates* (CI/CD).
 
-## 1. Organização e Estrutura de Código
-- **Sem Funções Aninhadas:** NUNCA defina uma função dentro de outra função. A única exceção permitida é o `wrapper` interno de um decorador simples decorado com `@functools.wraps`. Decoradores parametrizados DEVEM ser implementados como classes com `__call__` (ou utilizar `functools.partial`). Qualquer outra função aninhada é rejeitada pelo sensor AST (`PYF001`).
-- **Sem Try-Excepts Aninhados:** Nunca aninhe blocos `try...except`. Deve existir apenas um bloco `try` por escopo lógico, com as exceções tratadas em uma cadeia plana de cláusulas `except`.
+## 1. Code Organization and Structure
+- **No Nested Functions:** NEVER define a function inside another function. The only allowed exception is the inner `wrapper` of a simple decorator annotated with `@functools.wraps`. Parameterized decorators MUST be implemented as classes with `__call__` (or using `functools.partial`). Any other nested function is rejected by the AST sensor (`PYF001`).
+- **No Nested Try-Excepts:** Never nest `try...except` blocks. Keep at most one `try` block per logical scope, handling exceptions in a flat chain of `except` clauses.
 
-## 2. Padrões de Estilo e Documentação
-- **Conformidade PEP 8:** Todo o código Python deve aderir rigorosamente ao guia de estilo PEP 8.
-- **Docstrings (Google Style):** Todas as classes, módulos e funções DEVEM ser documentados utilizando o formato Google Python Style Guide.
-- **Sem Underscores Iniciais (Não-Membros):** O uso de `_` (underscore) no início do nome de variáveis e funções é estritamente proibido. Exceção feita APENAS para métodos e atributos privados dentro de classes. Variáveis de módulo e funções isoladas nunca devem usar o prefixo `_`.
+## 2. Style and Documentation Standards
+- **PEP 8 Compliance:** All Python code must strictly adhere to PEP 8.
+- **Docstrings (Google Style):** All classes, modules, and functions MUST be documented using the Google Python Style Guide format.
+- **No Leading Underscores (Non-Members):** Leading `_` on variable or standalone function names is strictly forbidden. Allowed ONLY for private methods and attributes inside classes.
 
-## 3. Gestão de Imports
-- **Sem Try-Except em Imports:** É proibido envolver imports em blocos `try...except`. Módulos devem ser importados estaticamente. Caso um import opcional/condicional seja estritamente necessário, utilize o padrão `importlib.util.find_spec`.
-- **Ordenação (isort):** Todos os imports devem estar rigorosamente organizados e formatados de acordo com a ferramenta `isort`.
+## 3. Import Management
+- **No Try-Except on Imports:** Never wrap imports in `try...except`. Import declared modules statically. If an optional/conditional import is strictly required, use `importlib.util.find_spec`.
+- **Import Sorting (isort):** All imports must be strictly sorted according to `isort`.
 
-## 4. Testes e TDD (Test-Driven Development)
-- **Localização Estrita de Testes:** Em nenhuma hipótese crie arquivos aleatórios de testes (como `test_adk.py`, `test_crm.py`) na raiz do projeto. Os testes devem SEMPRE ser colocados no diretório `tests/` e seguir a arquitetura do projeto.
-- **Docstrings Orientadas a Negócio:** Os docstrings das funções de teste devem documentar explicitamente a regra de negócio sendo testada, obrigatoriamente utilizando o prefixo `Business Rule:` antes de descrever o cenário.
-- **TDD em Correção de Bugs:** Ao resolver um erro (bug), o primeiro passo OBRIGATÓRIO é criar um teste no diretório `tests/` que reproduza a falha. Somente após isso, o código deve ser corrigido para fazer o teste passar.
+## 4. Testing and TDD (Test-Driven Development)
+- **Strict Test Location:** Never create ad-hoc test files in the project root. Tests must ALWAYS live under `tests/` and follow the project layout.
+- **Business-Rule Docstrings:** Test function docstrings must explicitly document the business rule under test using the `Business Rule:` prefix.
+- **TDD for Bug Fixes:** When fixing a bug, the FIRST mandatory step is writing a failing test in `tests/` that reproduces the failure before editing production code.
 
-## 5. Regras Canônicas de Python Fluente (SPEC-PY-00 a SPEC-PY-13)
-- **Sem Herança de Tipos Embutidos:** Nunca herde diretamente de `dict`, `list` ou `set`. Utilize `collections.UserDict`, `collections.UserList` ou composição (`PYF002`).
-- **Sobrecarga de Operadores Segura:** Operadores que não suportam o operando recebido DEVEM retornar `NotImplemented`, NUNCA levantar `TypeError` (`PYF003`).
-- **Modelo de Dados & Registros:** Implemente `__repr__` em classes de domínio. Prefira `@dataclass(slots=True)` ou `NamedTuple` sobre dicionários anônimos sem esquema (`PY-01`, `PY-05`).
-- **Tipagem Estática Estrita:** Todo código deve ser aprovado pelo `pyright` em modo strict (`typeCheckingMode = "strict"`). O uso de `Any` sem justificativa formal em comentário é proibido (`PY-08`).
-- **Referências e Mutabilidade:** É estritamente proibido o uso de argumentos padrão mutáveis (`def fn(x=[])`). Utilize `None` (`PY-06`).
+## 5. Canonical Fluent Python Rules (SPEC-PY-00 to SPEC-PY-13)
+- **No Built-in Subclassing:** Never subclass `dict`, `list`, or `set` directly. Use `collections.UserDict`, `collections.UserList`, or composition (`PYF002`).
+- **Safe Operator Overloading:** Operators that do not support the received operand type MUST return `NotImplemented`, NEVER raise `TypeError` (`PYF003`).
+- **Data Model & Records:** Implement `__repr__` on domain classes. Prefer `@dataclass(slots=True)` or `NamedTuple` over untyped dicts (`PY-01`, `PY-05`).
+- **Strict Static Typing:** All code must pass `pyright` strict mode (`typeCheckingMode = "strict"`). Unjustified `Any` is prohibited (`PY-08`).
+- **References & Mutability:** Mutable default arguments (`def fn(x=[])`) are strictly forbidden. Use `None` (`PY-06`).

@@ -146,7 +146,7 @@ async def test_pydantic_coder_attaches_mcp_server_for_in_process_tools(
 
     code, _ = await runner.run_task(task=task, spec_path=spec_path, spoke_dir=spoke_dir)
     assert code == 0
-    assert any("MCP Tools Disponíveis (harness-mcp)" in b for _, b in recorder.calls)
+    assert any("Available MCP Tools (harness-mcp)" in b for _, b in recorder.calls)
     assert any("run_sensors" in b and "validate_diff" in b for _, b in recorder.calls)
 
     # Sem role_executor injetado: VERIFIER executa run_sensors via MCP in-process

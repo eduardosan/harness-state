@@ -957,17 +957,17 @@ def extract_log_query_context_with_llm(
         f"- '{alias}' -> {cname}" for alias, cname in (container_map or {}).items()
     ]
     mapping_block = (
-        "\n\nMAPEAMENTO DECLARADO DE SERVIÇOS:\n" + "\n".join(mapping_lines)
+        "\n\nDECLARED SERVICE MAPPING:\n" + "\n".join(mapping_lines)
         if mapping_lines
         else ""
     )
     system_instruction = (
-        "Você é um Engenheiro de SRE e Observabilidade especialista em GCP "
-        "Cloud Logging e Kubernetes.\n"
-        "Sua missão é extrair parâmetros estruturados de busca de logs a partir "
-        "do relato livre do usuário."
+        "You are an SRE and Observability Engineer specialized in GCP "
+        "Cloud Logging and Kubernetes.\n"
+        "Your mission is to extract structured log search parameters from "
+        "the user's free-form report."
         f"{mapping_block}\n\n"
-        "Responda EXCLUSIVAMENTE em formato JSON com as chaves:\n"
+        "Respond EXCLUSIVELY in JSON format with keys:\n"
         "{\n"
         '  "containers": ["container1", "container2"],\n'
         '  "since": "2h",\n'
@@ -979,8 +979,8 @@ def extract_log_query_context_with_llm(
     )
 
     user_content = (
-        f"Containers iniciais do fluxo: {base_containers}\n"
-        f'Relato adicional do usuário: "{user_response}"'
+        f"Initial flow containers: {base_containers}\n"
+        f'Additional user report: "{user_response}"'
     )
 
     data = call_llm_json_completion(
@@ -1688,47 +1688,44 @@ def elicit_bug_plan_with_llm(
     repos_desc = format_manifest_repos_for_prompt(repos_context)
 
     system_instruction = (
-        "Você é um Arquiteto de Software e Engenheiro de QA especialista em "
-        "Spec-Driven Development (SDD) e Domain-Driven Design (DDD).\n"
-        "Sua missão é converter um relato informal de bug em uma especificação "
-        "formal e rigorosa de defeito.\n\n"
-        "INFERÊNCIA OBRIGATÓRIA DO SPOKE:\n"
-        "Caso o usuário não especifique o repositório diretamente, você DEVE "
-        "analisar os sintomas e o contexto do relato para DEDUZIR O SPOKE MAIS "
-        "PROVÁVEL dentre os repositórios conhecidos do ecossistema informados. "
-        "Utilize seus papéis (role), nomes e entrypoints para a escolha.\n"
-        "Defina 'unknown' apenas se houver total ambiguidade transversal.\n\n"
-        "Você DEVE responder EXCLUSIVAMENTE em formato JSON com as chaves:\n"
-        '- "title": Título conciso da Issue (ex: "fix(customer-support-vehicles): '
-        'erro na busca de carros")\n'
-        '- "summary": Resumo executivo da falha em 1 a 2 frases\n'
-        '- "observed_behavior": Comportamento anômalo observado\n'
-        '- "expected_behavior": Comportamento esperado segundo a regra de negócio\n'
-        '- "affected_spoke": Nome do repositório/spoke identificado dentre '
-        "os conhecidos\n"
-        '- "affected_capability": Nome da capacidade de negócio/DDD impactada\n'
-        '- "runtime_contract": Nome da classe/método de contrato violado\n'
-        '- "reproduction_steps": Lista de strings com passos determinísticos '
-        "de reprodução\n"
-        '- "test_file_path": Caminho relativo do arquivo de teste TDD '
-        '(ex: "tests/unit/test_vehicle_search.py")\n'
-        '- "test_function_name": Nome da função de teste unitário '
-        '(ex: "test_vehicle_search_returns_available_cars")\n'
-        '- "business_rule": Regra de negócio obrigatória para o docstring '
-        "do teste TDD\n"
-        '- "prompts": Lista de strings com identificadores de prompts governados no '
-        'Langfuse (ex: ["vehicles/vehicle_search_agent_instruction"]) caso envolva '
-        "agentes de IA, instruções de sistema ou prompts.py\n"
+        "You are a Software Architect and QA Engineer specialized in "
+        "Spec-Driven Development (SDD) and Domain-Driven Design (DDD).\n"
+        "Your mission is to convert an informal bug report into a formal, "
+        "rigorous defect specification.\n\n"
+        "MANDATORY SPOKE INFERENCE:\n"
+        "If the user does not name the repository directly, you MUST analyze "
+        "the symptoms and context to INFER THE MOST LIKELY SPOKE among the "
+        "known ecosystem repositories provided, using their roles, names, and "
+        "entrypoints.\n"
+        "Set 'unknown' only when there is complete cross-cutting ambiguity.\n\n"
+        "You MUST respond EXCLUSIVELY in JSON format with keys:\n"
+        '- "title": Concise Issue title (e.g., "fix(customer-support-vehicles): '
+        'car search error")\n'
+        '- "summary": Executive summary of the failure in 1 to 2 sentences\n'
+        '- "observed_behavior": Observed anomalous behavior\n'
+        '- "expected_behavior": Expected behavior per the business rule\n'
+        '- "affected_spoke": Identified repository/spoke name from known repos\n'
+        '- "affected_capability": Impacted DDD/business capability name\n'
+        '- "runtime_contract": Violated contract class/method name\n'
+        '- "reproduction_steps": List of strings with deterministic reproduction steps\n'
+        '- "test_file_path": Relative TDD test file path '
+        '(e.g., "tests/unit/test_vehicle_search.py")\n'
+        '- "test_function_name": Unit test function name '
+        '(e.g., "test_vehicle_search_returns_available_cars")\n'
+        '- "business_rule": Mandatory business rule for the TDD test docstring\n'
+        '- "prompts": List of Langfuse-governed prompt identifiers '
+        '(e.g., ["vehicles/vehicle_search_agent_instruction"]) if the bug involves '
+        "AI agents, system instructions, or prompts.py\n"
     )
 
     user_content = (
-        f'Relato informal do usuário: "{prompt}"\n'
-        "Repositórios conhecidos do ecossistema:\n"
+        f'Informal user report: "{prompt}"\n'
+        "Known ecosystem repositories:\n"
         + "\n".join(f"- {d}" for d in repos_desc)
     )
     if cloud_log:
         user_content += (
-            f"\nEvidência coletada no Cloud Logging:\n```json\n{cloud_log}\n```\n"
+            f"\nEvidence collected from Cloud Logging:\n```json\n{cloud_log}\n```\n"
         )
 
     plan_data = request_bug_plan_json(
@@ -2037,75 +2034,72 @@ def build_bug_fix_prompt(plan: BugPlan, test_file_path: str) -> str:
         Texto estruturado em Markdown com as instruções operacionais de fix.
     """
     lines = [
-        f"# 🛠️ Task: Solução do Defeito TDD: {plan.title}",
-        f"- **Spoke Alvo:** `{plan.affected_spoke}`",
-        f"- **Capacidade DDD Afetada:** `{plan.affected_capability}`",
-        f"- **Contrato Violado:** `{plan.runtime_contract}`",
+        f"# 🛠️ Task: TDD Bug Fix: {plan.title}",
+        f"- **Target Spoke:** `{plan.affected_spoke}`",
+        f"- **Affected DDD Capability:** `{plan.affected_capability}`",
+        f"- **Violated Contract:** `{plan.runtime_contract}`",
         "",
-        "## 📋 Diagnóstico e Regras do Defeito",
-        f"- **Sumário:** {plan.summary}",
-        f"- **Comportamento Observado:** {plan.observed_behavior}",
-        f"- **Comportamento Esperado:** {plan.expected_behavior}",
-        f"- **Regra de Negócio Mandatória:** {plan.business_rule}",
+        "## 📋 Diagnosis and Defect Rules",
+        f"- **Summary:** {plan.summary}",
+        f"- **Observed Behavior:** {plan.observed_behavior}",
+        f"- **Expected Behavior:** {plan.expected_behavior}",
+        f"- **Mandatory Business Rule:** {plan.business_rule}",
         "",
-        "## 🧪 Teste de Reprodução TDD (Fail-First Red)",
-        "O teste unitário que reproduz a falha já foi instanciado e está falhando:",
-        f"- **Arquivo:** `{test_file_path}`",
-        f"- **Função:** `{plan.test_function_name}`",
+        "## 🧪 TDD Reproduction Test (Fail-First Red)",
+        "The unit test reproducing the failure already exists and is failing:",
+        f"- **File:** `{test_file_path}`",
+        f"- **Function:** `{plan.test_function_name}`",
         "",
-        "## 🎯 Instruções Obrigatórias de Execução:",
-        f"1. Examine `{test_file_path}` para entender o contrato e a asserção exigida.",
-        "2. Localize o código-fonte responsável no projeto e implemente o fix mínimo.",
+        "## 🎯 Mandatory Execution Instructions:",
+        f"1. Inspect `{test_file_path}` to understand the required contract and assertion.",
+        "2. Locate the responsible source code in the project and apply the minimal fix.",
         (
-            f"3. Execute o teste com pytest e garanta que `{test_file_path}` "
-            "passe (Green)."
+            f"3. Run the test with pytest and ensure `{test_file_path}` passes (Green)."
         ),
-        "4. Metodologia de Causa Raiz Mandatória (RCA, Ishikawa e 5 Whys):",
+        "4. Mandatory Root Cause Analysis (RCA, Ishikawa Diagram, and 5 Whys):",
         (
-            "   - ANTES de alterar qualquer código, construa o Diagrama de "
-            "Ishikawa cobrindo as 6 categorias: Método, Máquina/Ambiente, "
-            "Mão de Obra/Agente, Material/Dependências, Medição/Testes e "
-            "Meio Ambiente."
+            "   - BEFORE modifying any code, build an Ishikawa Diagram covering "
+            "all 6 categories: Method, Machine/Environment, People/Agent, "
+            "Material/Dependencies, Measurement/Tests, and Environment."
         ),
         (
-            "   - Responda os 5 Porquês e rejeite correções que resolvam "
-            "apenas o primeiro nível."
+            "   - Answer the 5 Whys and reject fixes that only address the "
+            "surface symptom."
         ),
         (
-            "   - ENTREGÁVEL: o Diagrama de Ishikawa e os 5 Porquês devem "
-            "constar no corpo do Pull Request (seções 'Ishikawa' e "
-            "'5 Porquês'). Sem eles, o fix é considerado incompleto."
+            "   - DELIVERABLE: include the Ishikawa Diagram and 5 Whys in the "
+            "Pull Request body ('Ishikawa' and '5 Whys' sections). Without them, "
+            "the fix is considered incomplete."
         ),
         (
-            "   - NUNCA mascare erros ou dependências ausentes envolvendo chamadas "
-            "em try-except ou mocks artificiais."
+            "   - NEVER mask errors or missing dependencies by wrapping calls "
+            "in try-except or artificial mocks."
         ),
         (
-            "   - Se um comando CLI, binário (ex: gcloud, git, uv) ou serviço falhou, "
-            "investigue a causa raiz estrutural e o ambiente."
+            "   - If a CLI command, binary (e.g., gcloud, git, uv), or service "
+            "failed, investigate the structural root cause and environment."
         ),
         (
-            "   - Use os 5 Porquês para garantir que sua correção resolve "
-            "a causa raiz profunda."
+            "   - Use the 5 Whys to ensure your fix resolves the deep root cause."
         ),
-        "5. Diretrizes Arquiteturais Mandatórias:",
-        "   - NUNCA defina funções aninhadas (exceto decoradores indispensáveis).",
-        "   - NUNCA aninhe blocos try-except.",
-        "   - NUNCA utilize _ (underscore) prefixado em variáveis soltas de módulo.",
-        "   - Mantenha a complexidade cognitiva <= 15 (verificado por complexipy).",
-        "   - Imports devem ser ordenados estritamente com isort, sem try-except.",
-        "   - Respeite o PEP 8 estrito (88 colunas) e Google Style Docstrings.",
+        "5. Mandatory Architectural Guidelines:",
+        "   - NEVER define nested functions (except required decorators).",
+        "   - NEVER nest try-except blocks.",
+        "   - NEVER use leading underscores on standalone module variables or functions.",
+        "   - Keep cognitive complexity <= 15 (enforced by complexipy).",
+        "   - Imports must be strictly sorted with isort, without try-except.",
+        "   - Comply strictly with PEP 8 (88 columns) and Google Style Docstrings.",
         (
-            "6. Validação: Execute os sensores locais (`just verify` ou `pytest`) "
-            "e garanta 100% de sucesso sem regressões."
+            "6. Validation: Run local sensors (`just verify` or `pytest`) and "
+            "ensure 100% success with no regressions."
         ),
     ]
     if plan.issue_id:
         lines.append(
-            f"7. Vínculo da Issue: o corpo do Pull Request DEVE conter a linha "
-            f"`Fixes #{plan.issue_id}` e a branch deve incluir "
-            f"`issue-{plan.issue_id}`. Sem isso a esteira post-merge não "
-            "identifica a issue e as ondas topológicas não são executadas."
+            f"7. Issue Link: the Pull Request body MUST include `Fixes #{plan.issue_id}` "
+            f"and the branch name must include `issue-{plan.issue_id}`. Otherwise "
+            "the post-merge pipeline cannot match the issue and topological waves "
+            "will not advance."
         )
     return "\n".join(lines)
 
@@ -2131,37 +2125,37 @@ def build_bug_feedback_prompt(
     """
     lines = [
         (
-            f"# ⚠️ Correção Incompleta: Falha na Verificação do Defeito "
+            f"# ⚠️ Incomplete Fix: Defect Verification Failed "
             f"({iteration}/{max_iterations})"
         ),
-        f"- **Defeito:** `{plan.title}`",
-        f"- **Spoke Alvo:** `{plan.affected_spoke}`",
-        f"- **Teste TDD:** `{test_file_path}`",
+        f"- **Defect:** `{plan.title}`",
+        f"- **Target Spoke:** `{plan.affected_spoke}`",
+        f"- **TDD Test:** `{test_file_path}`",
         "",
-        "## ❌ Diagnóstico da Falha na Tentativa Anterior",
-        "A tentativa anterior de correção não passou nos testes ou sensores:",
+        "## ❌ Previous Attempt Failure Diagnosis",
+        "The previous fix attempt failed tests or deterministic sensors:",
         "```",
         feedback.strip(),
         "```",
         "",
-        "## 🎯 Instruções de Ajuste:",
+        "## 🎯 Fix Instructions:",
         (
-            f"1. Analise cuidadosamente a falha acima e corrija o código-fonte "
-            f"em `{plan.affected_spoke}`."
+            f"1. Carefully analyze the failure above and fix the source code "
+            f"in `{plan.affected_spoke}`."
         ),
-        f"2. O teste `{test_file_path}` deve passar com sucesso (Fase Green).",
+        f"2. Test `{test_file_path}` must pass (Green phase).",
         (
-            "3. Os sensores determinísticos (`just verify` ou pytest) devem ser "
-            "100% aprovados sem regressões."
+            "3. Deterministic sensors (`just verify` or pytest) must pass 100% "
+            "with no regressions."
         ),
         (
-            "4. Mantenha as diretrizes arquiteturais: proibidas funções aninhadas, "
-            "proibidos try-except aninhados,"
+            "4. Preserve architectural guidelines: no nested functions, "
+            "no nested try-except blocks,"
         ),
-        "   isort estrito, PEP 8 e docstrings Google Python Style.",
+        "   strict isort, PEP 8, and Google Python Style docstrings.",
     ]
     if plan.issue_id:
-        lines.append(f"5. Lembre-se de manter o vínculo com a issue `{plan.issue_id}`.")
+        lines.append(f"5. Remember to preserve the link to issue `{plan.issue_id}`.")
     return "\n".join(lines)
 
 
@@ -2199,42 +2193,40 @@ def refine_bug_plan_with_llm(
     current_markdown = compile_bug_issue_markdown(current_plan)
 
     system_instruction = (
-        "Você é um Arquiteto de Software e Engenheiro de QA especialista em "
-        "Spec-Driven Development (SDD) e Domain-Driven Design (DDD).\n"
-        "Sua missão é aprimorar e refinar uma especificação de bug existente "
-        "com base no feedback do usuário.\n\n"
-        "INSTRUÇÕES MANDATÓRIAS:\n"
-        "1. Analise a especificação atual e o feedback do usuário.\n"
-        "2. Enriqueça o sumário, comportamento esperado, passos de reprodução "
-        "e regras de negócio.\n"
-        "3. Preserve o spoke afetado caso esteja correto ou ajuste se o "
-        "usuário solicitar.\n"
-        "4. Responda ESTRITAMENTE em formato JSON puro com as chaves:\n"
+        "You are a Software Architect and QA Engineer specialized in "
+        "Spec-Driven Development (SDD) and Domain-Driven Design (DDD).\n"
+        "Your mission is to refine an existing bug specification based on "
+        "user feedback.\n\n"
+        "MANDATORY INSTRUCTIONS:\n"
+        "1. Review the current specification and user feedback.\n"
+        "2. Enrich summary, expected behavior, reproduction steps, and business rules.\n"
+        "3. Preserve the affected spoke if accurate, or adjust if requested.\n"
+        "4. Respond STRICTLY in raw JSON format with keys:\n"
         "{\n"
-        '  "title": "[Bug] Título refinado",\n'
-        '  "summary": "Resumo detalhado",\n'
-        '  "observed_behavior": "Comportamento anômalo",\n'
-        '  "expected_behavior": "Comportamento esperado pelo negócio",\n'
-        '  "affected_spoke": "nome-do-spoke",\n'
-        '  "affected_capability": "capacidade DDD",\n'
-        '  "runtime_contract": "Classe.metodo",\n'
-        '  "reproduction_steps": ["passo 1", "passo 2"],\n'
-        '  "test_file_path": "tests/unit/test_exemplo.py",\n'
-        '  "test_function_name": "test_exemplo",\n'
-        '  "business_rule": "Regra formal",\n'
-        '  "prompts": ["identificador/do/prompt"]\n'
+        '  "title": "[Bug] Refined title",\n'
+        '  "summary": "Detailed summary",\n'
+        '  "observed_behavior": "Anomalous behavior",\n'
+        '  "expected_behavior": "Expected business behavior",\n'
+        '  "affected_spoke": "spoke-name",\n'
+        '  "affected_capability": "DDD capability",\n'
+        '  "runtime_contract": "Class.method",\n'
+        '  "reproduction_steps": ["step 1", "step 2"],\n'
+        '  "test_file_path": "tests/unit/test_example.py",\n'
+        '  "test_function_name": "test_example",\n'
+        '  "business_rule": "Formal rule",\n'
+        '  "prompts": ["prompt/identifier"]\n'
         "}"
     )
 
     user_content = (
-        f"Especificação Atual do Defeito:\n"
+        f"Current Defect Specification:\n"
         f"```markdown\n{current_markdown}\n```\n\n"
-        f"Instruções de Refinamento do Usuário:\n"
+        f"User Refinement Instructions:\n"
         f'"{refinement_instruction}"'
     )
     if cloud_log:
         user_content += (
-            f"\n\nEvidência coletada no Cloud Logging:\n```json\n{cloud_log}\n```\n"
+            f"\n\nEvidence collected from Cloud Logging:\n```json\n{cloud_log}\n```\n"
         )
 
     plan_data = request_bug_plan_json(

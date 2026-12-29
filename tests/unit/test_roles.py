@@ -86,7 +86,7 @@ def test_coder_loads_core_rules_and_routed_specs_only(tmp_path: Path) -> None:
     assert "fluent-python/SKILL.md" in brief
     assert "python-style/SKILL.md" in brief
     assert "### SPEC-PY-12" in brief
-    routed_section = brief.split("## Deep Specs Roteadas", 1)[1]
+    routed_section = brief.split("## Routed Deep Specs", 1)[1]
     assert "### SPEC-PY-01" not in routed_section
     assert "### SPEC-PY-10" not in routed_section
     assert "### SPEC-PY-13" not in routed_section

@@ -454,10 +454,10 @@ def test_build_bug_fix_prompt() -> None:
         test_function_name="test_search_cars_by_brand",
     )
     prompt = build_bug_fix_prompt(plan, "tests/unit/test_cars.py")
-    assert "Task: Solução do Defeito TDD" in prompt
+    assert "Task: TDD Bug Fix" in prompt
     assert "tests/unit/test_cars.py" in prompt
     assert "test_search_cars_by_brand" in prompt
-    assert "NUNCA defina funções aninhadas" in prompt
+    assert "NEVER define nested functions" in prompt
     assert "Busca de veículos deve retornar lista vazia" in prompt
 
 
@@ -480,16 +480,16 @@ def test_build_bug_fix_prompt_requires_rca_deliverable_and_issue_link() -> None:
     )
     prompt = build_bug_fix_prompt(plan, "tests/unit/test_config.py")
     for category in (
-        "Método",
-        "Máquina/Ambiente",
-        "Mão de Obra/Agente",
-        "Material/Dependências",
-        "Medição/Testes",
-        "Meio Ambiente",
+        "Method",
+        "Machine/Environment",
+        "People/Agent",
+        "Material/Dependencies",
+        "Measurement/Tests",
+        "Environment",
     ):
         assert category in prompt
-    assert "Diagrama de Ishikawa" in prompt
-    assert "5 Porquês" in prompt
+    assert "Ishikawa Diagram" in prompt
+    assert "5 Whys" in prompt
     assert "Fixes #51" in prompt
 
 

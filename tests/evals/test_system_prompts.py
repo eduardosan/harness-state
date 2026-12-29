@@ -101,9 +101,9 @@ def test_rca_guidelines_file_exists_and_valid() -> None:
     spec_path = Path("specs/prompts/rca_guidelines.md")
     assert spec_path.is_file()
     content = spec_path.read_text(encoding="utf-8")
-    assert "Proibição de Mascaramento" in content
-    assert "Diagrama de Ishikawa" in content
-    assert "5 Porquês" in content
+    assert "Error Masking Prohibition" in content
+    assert "Ishikawa Diagram" in content
+    assert "5 Whys" in content
 
 
 def test_rca_metric_structure() -> None:

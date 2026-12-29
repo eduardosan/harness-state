@@ -1,43 +1,43 @@
-# Diretrizes Normativas de Análise de Causa Raiz (RCA) e Proibição de Mascaramento
+# Normative Root Cause Analysis (RCA) Guidelines and Error Masking Prohibition
 
-> **Status:** Normativo / Mandatório  
-> **Escopo:** Todos os agentes de IA, suítes de testes, fixes e avaliações do ecossistema.
-
----
-
-## 1. Regra Fundamental: Proibição de Mascaramento
-
-- Os LLMs em geral tendem a tentar impedir que erros aconteçam em vez de resolvê-los. **Esse comportamento é inaceitável e estritamente proibido.**
-- **Se uma exceção ou falha ocorreu, é porque existe um desvio de comportamento ou de ambiente que precisa ser diagnosticado e corrigido na raiz.**
-- É **terminantemente proibido** adicionar blocos de `try...except`, supressões silenciosas (`except: pass`), `|| true`, `|| echo ""` ou mocks artificiais em testes apenas para contornar um erro ou fazer uma pipeline passar.
-- Tratar a exceção como prioridade em vez da causa raiz é considerado **falha grave de conformidade arquitetural**.
+> **Status:** Normative / Mandatory  
+> **Scope:** All AI agents, test suites, bug fixes, and ecosystem evaluations.
 
 ---
 
-## 2. As 3 Etapas Canônicas de Investigação
+## 1. Fundamental Rule: Error Masking Prohibition
 
-### Etapa 1: Triagem de Esporadicidade vs. Causa Raiz
-- Antes de qualquer correção, o agente deve analisar se o erro é:
-  - **Esporádico e transiente:** Não possui causa determinística e comprovadamente não tem chances de se repetir.
-  - **Falha estrutural ou de ambiente:** Possui qualquer probabilidade de se repetir em qualquer etapa do ciclo de vida.
-- **Diretriz:** Se o erro é repetível, a condução de **RCA É MANDATÓRIA**.
+- LLMs often try to suppress errors instead of resolving them. **This behavior is unacceptable and strictly prohibited.**
+- **If an exception or failure occurred, there is a behavioral or environmental deviation that must be diagnosed and fixed at its root cause.**
+- It is **strictly forbidden** to add `try...except` wrappers, silent suppressions (`except: pass`), `|| true`, `|| echo ""`, or artificial test mocks solely to bypass an error or make a pipeline pass.
+- Treating the exception as the priority instead of the root cause is a **severe architectural compliance failure**.
 
-### Etapa 2: Construção Obrigatória do Diagrama de Ishikawa (Espinha de Peixe)
-O agente deve documentar e analisar as categorias fundamentais:
-- **Método:** Processo, esteira de CI/CD, contratos de chamada.
-- **Máquina/Ambiente:** Host, sistema operacional, containers, runners, binários de sistema instalados (`gcloud`, `uv`, `git`, etc.), PATH e variáveis de ambiente.
-- **Mão de Obra/Agente:** Decisões prévias do modelo de IA, prompts e suposições.
-- **Material/Dependências:** Bibliotecas, pacotes de sistema, versões do runtime.
-- **Medição/Testes:** Sensores do harness, asserções de testes e reprodução TDD.
-- **Meio Ambiente:** Diferenças entre ambiente local e ambiente cloud/self-hosted.
+---
 
-### Etapa 3: Auto-Julgamento com os 5 Porquês (5 Whys)
-Antes de commitar ou propor qualquer alteração, o agente deve responder aos 5 Porquês:
-- **Por que 1:** Por que o erro/falha ocorreu imediatamente?
-- **Por que 2:** Por que essa falha se manifestou dessa forma?
-- **Por que 3:** Por que a condição ou dependência esperada não estava presente?
-- **Por que 4:** Por que os processos ou a infraestrutura permitiram essa ausência?
-- **Por que 5:** Por que a causa raiz fundamental não foi prevenida na origem?
+## 2. The 3 Canonical Investigation Steps
 
-**Critério de Avaliação:**
-Correções que atuam apenas no primeiro nível (ex: capturar exceção, silenciar erro ou mockar dependências reais de sistema) são **REJEITADAS AUTOMATICAMENTE**. A correção deve atuar na causa raiz estrutural.
+### Step 1: Sporadicity Triage vs. Root Cause
+- Before any fix, analyze whether the error is:
+  - **Sporadic and transient:** No deterministic cause and demonstrably no chance of recurring.
+  - **Structural or environmental failure:** Any probability of recurring at any lifecycle stage.
+- **Directive:** If the error is repeatable, conducting **RCA IS MANDATORY**.
+
+### Step 2: Mandatory Ishikawa Diagram (Fishbone)
+Document and analyze the 6 fundamental categories:
+- **Method:** Process, CI/CD pipeline, call contracts.
+- **Machine/Environment:** Host, OS, containers, runners, installed system binaries (`gcloud`, `uv`, `git`, etc.), `PATH`, and environment variables.
+- **People/Agent:** Prior AI model decisions, prompts, and assumptions.
+- **Material/Dependencies:** Libraries, system packages, runtime versions.
+- **Measurement/Tests:** Harness sensors, test assertions, and TDD reproduction.
+- **Environment:** Differences between local and cloud/self-hosted environments.
+
+### Step 3: Self-Judgment with the 5 Whys
+Before committing or proposing any change, answer the 5 Whys:
+- **Why 1:** Why did the error/failure happen immediately?
+- **Why 2:** Why did this failure manifest in this way?
+- **Why 3:** Why was the expected condition or dependency absent?
+- **Why 4:** Why did the processes or infrastructure allow this absence?
+- **Why 5:** Why was the fundamental root cause not prevented at the source?
+
+**Evaluation Criterion:**
+Fixes that only address the first level (e.g., catching an exception, silencing an error, or mocking real system dependencies) are **AUTOMATICALLY REJECTED**. The fix must eliminate the structural root cause.

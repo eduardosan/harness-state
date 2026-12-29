@@ -12,3 +12,17 @@ idiom_reviewer_groups:
   - B
   - C
 max_idiom_review_rounds: 2
+modularity:
+  tree_sitter_grammar: tree_sitter_typescript
+  query_file: languages/typescript/queries/symbols.scm
+  prevention_rule_path: languages/typescript/modularity_prevention.md
+  max_modularity_rounds: 1
+  thresholds:
+    v_min: 4
+    theta_q: 0.25
+    theta_ce: 10
+    theta_rho: 0.35
+    theta_cc: 25
+    theta_h: 0.7
+    history_window: 50
+    min_commit_support: 2

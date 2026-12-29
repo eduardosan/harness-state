@@ -9,13 +9,13 @@ from harness_state.guidelines import SUPERPOWERS_GUIDELINES_BLOCK
 from harness_state.installer import install_agent_guidelines
 
 SECTION_MARKERS = (
-    "1. **Invocação Obrigatória de Skills:**",
-    "2. **Ciclo de Desenvolvimento Federado:**",
-    "3. **Análise de Bugs (RCA Mandatória):**",
-    "4. **Local da Spec (SSOT):**",
-    "5. **Infraestrutura Gerenciada (Acesso Remoto Restrito):**",
-    "6. **Governança e Sincronização Obrigatória de Prompts (Langfuse SSOT):**",
-    "7. **Proibido Escrever na `main` & Finalização Obrigatória com PR:**",
+    "1. **Mandatory Skill Invocation:**",
+    "2. **Federated Development Cycle:**",
+    "3. **Bug Analysis (Mandatory RCA):**",
+    "4. **Spec Location (SSOT):**",
+    "5. **Managed Infrastructure (Restricted Remote Access):**",
+    "6. **Mandatory Prompt Governance & Sync (Langfuse SSOT):**",
+    "7. **No Writes to `main` & Mandatory PR Closure:**",
 )
 
 
@@ -45,15 +45,15 @@ def test_block_proibe_mascaramento_de_erros() -> None:
     A norma de RCA obrigatória precisa estar presente no texto injetado —
     é a regra que governa o comportamento dos agentes no repositório-alvo.
     """
-    assert "Proibição de Mascaramento" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "Error Masking Prohibition" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "except: pass" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "|| true" in SUPERPOWERS_GUIDELINES_BLOCK
 
 
 def test_block_exige_rca_com_ishikawa_e_5_porques() -> None:
     """Business Rule: diagnóstico de falha exige Ishikawa e 5 Porquês antes do código."""
-    assert "Diagrama de Ishikawa" in SUPERPOWERS_GUIDELINES_BLOCK
-    assert "5 Porquês" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "Ishikawa Diagram" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "5 Whys" in SUPERPOWERS_GUIDELINES_BLOCK
 
 
 def test_block_redirecta_spec_para_ssot_federado() -> None:
@@ -74,10 +74,10 @@ def test_block_exige_mapeamento_e_sync_de_prompts_langfuse() -> None:
     A regra garante que os agentes declarem prompts nas specs, salvem como
     draft durante a onda e sincronizem para production no fechamento.
     """
-    assert "Governança e Sincronização Obrigatória de Prompts (Langfuse SSOT)" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "Mandatory Prompt Governance & Sync (Langfuse SSOT)" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "prompts:" in SUPERPOWERS_GUIDELINES_BLOCK
-    assert "`draft` no Langfuse" in SUPERPOWERS_GUIDELINES_BLOCK
-    assert "`production` no Langfuse" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "`draft` in Langfuse" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "`production` in Langfuse" in SUPERPOWERS_GUIDELINES_BLOCK
 
 
 def test_installer_reusa_a_mesma_constante_canonica() -> None:
@@ -127,7 +127,7 @@ def test_guidelines_block_compact_mcp_first() -> None:
 
 def test_block_proibe_escrever_na_main_e_exige_pr() -> None:
     """Business Rule: diretrizes proíbem escrever na main e exigem finalizar com PR."""
-    assert "Em hipótese nenhuma escreva/edite arquivos" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "Never write/edit files, commit, push, or merge directly to `main`." in SUPERPOWERS_GUIDELINES_BLOCK
     assert "gh pr create" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "git push -u origin" in SUPERPOWERS_GUIDELINES_BLOCK
-    assert "branch dedicada" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "dedicated branch" in SUPERPOWERS_GUIDELINES_BLOCK

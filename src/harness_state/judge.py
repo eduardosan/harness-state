@@ -49,7 +49,7 @@ LOGGER = logging.getLogger(__name__)
 MAX_FUNC_STAGE_TOTAL_CHARS = 7000
 MAX_FUNC_STAGE_SPEC_CHARS = 4000
 MAX_FUNC_STAGE_FILE_CHARS = 1800
-FUNC_STAGE_ELIDED_MARKER = "... [linhas elididas] ..."
+FUNC_STAGE_ELIDED_MARKER = "... [elided lines] ..."
 
 # Tiers de recursos do LLM-as-a-Judge (hierarquia canonica):
 # - Tier 1 (primario): env canônica `LLM_JUDGE_MODEL` (var do servidor).
@@ -2234,18 +2234,18 @@ LANGUAGE_SKILL_PATHS: dict[str, tuple[str, ...]] = {
 }
 
 UNIVERSAL_LANGUAGE_GUIDELINES: str = (
-    "### Diretrizes Universais de Engenharia Poliglota\n\n"
-    "1. **Gate Integrity & Test Preservation:** Proibido sabotar, remover ou "
-    "enfraquecer testes, asserções ou gates de validação para forçar aprovação.\n"
-    "2. **No Error Masking / RCA:** Proibido suprimir ou mascarar erros "
-    "silenciosamente (`|| true`, `set +e`, `rescue nil`, `catch {}`, `_ = err` sem "
-    "justificativa explícita); toda falha exige análise de causa raiz.\n"
-    "3. **Public Contract Preservation:** Não quebrar assinaturas públicas, "
-    "endpoints, contratos de dados ou workflows documentados sem atualização "
-    "coordenada dos consumidores e especificações.\n"
-    "4. **Fail-Fast & 12-Factor:** Pipelines e serviços devem falhar "
-    "imediatamente diante de erros e externalizar configurações via variáveis "
-    "de ambiente/segredos, sem valores hardcoded de tenant ou ambiente."
+    "### Universal Polyglot Engineering Guidelines\n\n"
+    "1. **Gate Integrity & Test Preservation:** Never sabotage, delete, or "
+    "weaken tests, assertions, or validation gates to force approval.\n"
+    "2. **No Error Masking / RCA:** Never suppress or mask errors silently "
+    "(`|| true`, `set +e`, `rescue nil`, `catch {}`, `_ = err` without explicit "
+    "justification); every failure requires root cause analysis.\n"
+    "3. **Public Contract Preservation:** Do not break public signatures, "
+    "endpoints, data contracts, or documented workflows without coordinated "
+    "updates to consumers and specifications.\n"
+    "4. **Fail-Fast & 12-Factor:** Pipelines and services must fail fast on "
+    "errors and externalize configuration via environment variables/secrets, "
+    "with no hardcoded tenant or environment values."
 )
 
 

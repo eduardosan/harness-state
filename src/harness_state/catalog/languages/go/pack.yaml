@@ -13,3 +13,17 @@ idiom_reviewer_groups:
   - B
   - C
 max_idiom_review_rounds: 2
+modularity:
+  tree_sitter_grammar: tree_sitter_go
+  query_file: languages/go/queries/symbols.scm
+  prevention_rule_path: languages/go/modularity_prevention.md
+  max_modularity_rounds: 1
+  thresholds:
+    v_min: 5
+    theta_q: 0.30
+    theta_ce: 12
+    theta_rho: 0.35
+    theta_cc: 35
+    theta_h: 0.7
+    history_window: 50
+    min_commit_support: 2
