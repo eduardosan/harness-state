@@ -13,7 +13,6 @@ import sys
 import time
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,81 +22,104 @@ import yaml
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
+from harness_state import bug_classification
 from harness_state.agents import AgentRunner
+from harness_state.bug_classification import (
+    REQ_ID_PATTERN,
+    SPEC_GAP_KEYWORDS,
+    check_spec_gate_approval,
+    create_bug_proposal,
+    extract_explicit_req_ids,
+    find_active_bug_proposal,
+    indicates_spec_gap,
+    plan_unified_bug_proposal,
+    score_capability_for_bug,
+)
+from harness_state.bug_parser import (
+    BugPlan,
+    apply_bug_issue_metadata_line,
+    apply_bug_issue_topology_metadata,
+    collect_manifest_repos,
+    discover_candidate_repositories,
+    extract_git_remote_slug,
+    extract_repos_from_manifest_file,
+    fetch_github_issue_bug_plan,
+    find_latest_bug_spec_file,
+    load_bug_plan_target,
+    parse_bug_issue_markdown,
+    parse_bug_issue_prompts_line,
+    process_bug_issue_section_line,
+    resolve_bug_plan_by_issue_id,
+)
+from harness_state.bug_topology import (
+    bug_plan_mentions_prompts,
+    build_spoke_dependency_map,
+    calculate_spoke_wave_recursive,
+    discover_prompts_for_bug_spoke,
+    ensure_bug_plan_has_prompts,
+    find_matching_spoke_child_dir,
+    is_ai_agent_spoke,
+    resolve_spoke_directory,
+    resolve_spoke_wave_and_dependencies,
+)
 from harness_state.capabilities import load_all_capability_nodes, strip_wikilink
 from harness_state.config import get_active_config
 from harness_state.models import (
     BugClassification,
     CapabilityNode,
     EscapeStage,
-    ExecutionWave,
 )
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift,
     check_traceability,
 )
-from harness_state.sensors.prompt_sensor import discover_prompts_in_repository
 from harness_state.spec.lifecycle import (
     COMPLETED_WAVE_STATES,
     consolidate_change_proposal,
-    create_change_proposal,
     extract_yaml_frontmatter,
     load_change_proposal,
-    locate_repo_dir,
     record_wave_completion,
     render_markdown_with_frontmatter,
 )
 from harness_state.workspace import find_manifest_path
 
-
-@dataclass
-class BugPlan:
-    """Estrutura formal de especificação de um defeito no ecossistema SDD.
-
-    Attributes:
-        title: Título sintético da Issue do defeito.
-        summary: Resumo executivo da falha.
-        observed_behavior: Comportamento observado anômalo.
-        expected_behavior: Comportamento esperado conforme a regra de negócio.
-        affected_spoke: Repositório ou componente suspeito / identificado.
-        affected_capability: Capacidade DDD afetada.
-        runtime_contract: Contrato de runtime violado.
-        reproduction_steps: Lista de passos determinísticos de reprodução.
-        test_file_path: Caminho relativo do arquivo de teste de reprodução.
-        test_function_name: Nome da função de teste unitário.
-        business_rule: Regra de negócio obrigatória para o docstring do teste.
-        selected_cloud_log: Evidência de log curada do Cloud Logging.
-        intake_prompt: Prompt original informado pelo operador / usuário.
-        issue_id: Identificador numérico da Issue (se já atribuído).
-        linked_spec: Identificador opcional da especificação vinculada.
-        spec_approved: Flag indicando aprovação da especificação no Gate 2.
-        prompts: Lista de prompts governados associados ao defeito.
-        origin_spoke: Spoke onde o incidente foi originalmente detectado.
-        wave: Onda de execução topológica (1 para libs/SDKs, 2+ para consumidores).
-        depends_on: Lista de dependências diretas mapeadas pelo manifesto.
-    """
-
-    title: str
-    summary: str
-    observed_behavior: str
-    expected_behavior: str
-    affected_spoke: str
-    affected_capability: str
-    runtime_contract: str
-    reproduction_steps: list[str] = field(default_factory=list)
-    test_file_path: str = ""
-    test_function_name: str = ""
-    business_rule: str = ""
-    selected_cloud_log: str | None = None
-    intake_prompt: str = ""
-    issue_id: int | None = None
-    linked_spec: str | None = None
-    spec_approved: bool = False
-    prompts: list[str] = field(default_factory=list)
-    origin_spoke: str = ""
-    wave: int = 1
-    depends_on: list[str] = field(default_factory=list)
-    req_id: str = ""
+# Facade re-exports preserved for existing callers and Spec Hub contracts.
+__all__ = [
+    "REQ_ID_PATTERN",
+    "SPEC_GAP_KEYWORDS",
+    "BugPlan",
+    "apply_bug_issue_metadata_line",
+    "apply_bug_issue_topology_metadata",
+    "bug_plan_mentions_prompts",
+    "build_spoke_dependency_map",
+    "calculate_spoke_wave_recursive",
+    "check_spec_gate_approval",
+    "classify_bug_against_capability",
+    "collect_manifest_repos",
+    "create_bug_proposal",
+    "discover_candidate_repositories",
+    "discover_prompts_for_bug_spoke",
+    "ensure_bug_plan_has_prompts",
+    "extract_explicit_req_ids",
+    "extract_git_remote_slug",
+    "extract_repos_from_manifest_file",
+    "fetch_github_issue_bug_plan",
+    "find_active_bug_proposal",
+    "find_latest_bug_spec_file",
+    "find_matching_spoke_child_dir",
+    "finish_bug_proposal",
+    "indicates_spec_gap",
+    "is_ai_agent_spoke",
+    "load_bug_plan_target",
+    "parse_bug_issue_markdown",
+    "parse_bug_issue_prompts_line",
+    "plan_unified_bug_proposal",
+    "process_bug_issue_section_line",
+    "resolve_bug_plan_by_issue_id",
+    "resolve_spoke_directory",
+    "resolve_spoke_wave_and_dependencies",
+    "score_capability_for_bug",
+]
 
 
 def compile_bug_issue_boundaries_markdown(plan: BugPlan) -> str:
@@ -149,7 +171,6 @@ def compile_bug_issue_boundaries_markdown(plan: BugPlan) -> str:
         f"{spec_line}\n"
         f"{prompts_block}"
     )
-
 
 def compile_bug_issue_markdown(plan: BugPlan) -> str:
     """Compila a especificação do plano de bug em Markdown canônico para a Issue.
@@ -214,399 +235,6 @@ def compile_bug_issue_markdown(plan: BugPlan) -> str:
         "</details>\n"
     )
 
-
-def parse_bug_issue_prompts_line(stripped: str) -> list[str] | None:
-    """Extrai a lista de prompts governados de uma linha de metadado de Issue.
-
-    Args:
-        stripped: Linha do Markdown sem espaços nas bordas.
-
-    Returns:
-        Lista de nomes de prompts ou None se a linha não for de prompts.
-    """
-    prefixes = (
-        "- **Prompts Afetados:**",
-        "- **Prompts Governados:**",
-        "- **Prompts:**",
-    )
-    for pfx in prefixes:
-        if stripped.startswith(pfx):
-            raw_prompts = stripped[len(pfx) :].strip()
-            return [
-                p.strip().strip("`")
-                for p in raw_prompts.split(",")
-                if p.strip().strip("`")
-            ]
-    return None
-
-
-def apply_bug_issue_topology_metadata(plan: BugPlan, stripped: str) -> bool:
-    """Extrai metadados de onda topológica e dependências de uma linha de Issue.
-
-    Args:
-        plan: Instância mutável de BugPlan.
-        stripped: Linha do Markdown sem espaços nas bordas.
-
-    Returns:
-        True se a linha continha metadados de topologia, False caso contrário.
-    """
-    if stripped.startswith("- **Onda Topológica:**"):
-        raw_wave = stripped[len("- **Onda Topológica:**") :].replace("`", "").strip()
-        digits = re.findall(r"\d+", raw_wave)
-        if digits:
-            plan.wave = int(digits[0])
-        return True
-
-    if stripped.startswith("- **Depende de:**"):
-        raw_deps = stripped[len("- **Depende de:**") :].strip()
-        plan.depends_on = [
-            d.strip().strip("`") for d in raw_deps.split(",") if d.strip().strip("`")
-        ]
-        return True
-
-    return False
-
-
-def apply_bug_issue_metadata_line(plan: BugPlan, stripped: str) -> None:
-    """Atualiza o `BugPlan` com base em uma linha de metadado chave-valor.
-
-    Args:
-        plan: Instância mutável de `BugPlan`.
-        stripped: Linha do Markdown sem espaços nas bordas.
-    """
-    prompts = parse_bug_issue_prompts_line(stripped)
-    if prompts is not None:
-        plan.prompts = prompts
-        return
-
-    if apply_bug_issue_topology_metadata(plan, stripped):
-        return
-
-    simple_prefix_map: list[tuple[str, str, bool]] = [
-        ("- **Comportamento Observado:**", "observed_behavior", False),
-        ("- **Comportamento Esperado:**", "expected_behavior", False),
-        ("- **Spoke Afetado:**", "affected_spoke", True),
-        ("- **Spoke Originário:**", "origin_spoke", True),
-        ("- **Business Capability:**", "affected_capability", True),
-        ("- **Runtime Contract:**", "runtime_contract", True),
-        ("- **Especificação Vinculada:**", "linked_spec", True),
-        ("- **Arquivo Alvo:**", "test_file_path", True),
-        ("- **Nome da Função de Teste:**", "test_function_name", True),
-    ]
-    for prefix, attr_name, strip_backticks in simple_prefix_map:
-        if not stripped.startswith(prefix):
-            continue
-        val = stripped[len(prefix) :]
-        if strip_backticks:
-            val = val.replace("`", "")
-        setattr(plan, attr_name, val.strip())
-        return
-
-    if '"""Business Rule:' in stripped:
-        plan.business_rule = (
-            stripped.replace('"""Business Rule:', "").replace('"""', "").strip()
-        )
-    elif stripped.startswith('> **Prompt Original:** "'):
-        plan.intake_prompt = stripped.replace('> **Prompt Original:** "', "").rstrip(
-            '"'
-        )
-
-
-def process_bug_issue_section_line(
-    line: str,
-    stripped: str,
-    plan: BugPlan,
-    in_summary: bool,
-    in_log: bool,
-    summary_lines: list[str],
-    log_lines: list[str],
-) -> tuple[bool, bool, bool]:
-    """Processa cabeçalhos, seção de sumário e bloco de log JSON de uma Issue.
-
-    Args:
-        line: Linha original da Issue.
-        stripped: Linha sem espaços nas bordas.
-        plan: Instância mutável de `BugPlan`.
-        in_summary: Estado atual de leitura do sumário.
-        in_log: Estado atual de leitura do bloco JSON de log.
-        summary_lines: Lista acumuladora de linhas do sumário.
-        log_lines: Lista acumuladora de linhas de log.
-
-    Returns:
-        Tupla `(handled, new_in_summary, new_in_log)`.
-    """
-    if stripped.startswith("# ") and not stripped.startswith("## "):
-        plan.title = stripped[2:].strip()
-        return True, in_summary, in_log
-    if stripped == "## 📋 Sumário Executivo do Defeito":
-        return True, True, in_log
-    if in_summary:
-        if stripped.startswith(("## ", "<!--")):
-            plan.summary = " ".join(summary_lines).strip()
-            in_summary = False
-        elif stripped:
-            summary_lines.append(stripped)
-            return True, in_summary, in_log
-
-    if stripped == "```json":
-        return True, in_summary, True
-    if stripped == "```" and in_log:
-        plan.selected_cloud_log = "\n".join(log_lines)
-        return True, in_summary, False
-    if in_log:
-        log_lines.append(line)
-        return True, in_summary, in_log
-
-    return False, in_summary, in_log
-
-
-def parse_bug_issue_markdown(markdown_content: str) -> BugPlan:
-    """Extrai os dados de um BugPlan a partir do Markdown de uma Issue do GitHub.
-
-    Args:
-        markdown_content: Conteúdo em Markdown da Issue.
-
-    Returns:
-        Instância reconstituída de BugPlan.
-    """
-    plan = BugPlan(
-        title="",
-        summary="",
-        observed_behavior="",
-        expected_behavior="",
-        affected_spoke="",
-        affected_capability="",
-        runtime_contract="",
-    )
-    in_log = False
-    in_summary = False
-    log_lines: list[str] = []
-    summary_lines: list[str] = []
-
-    for line in markdown_content.splitlines():
-        stripped = line.strip()
-        handled, in_summary, in_log = process_bug_issue_section_line(
-            line, stripped, plan, in_summary, in_log, summary_lines, log_lines
-        )
-        if not handled:
-            apply_bug_issue_metadata_line(plan, stripped)
-
-    if in_summary and summary_lines:
-        plan.summary = " ".join(summary_lines).strip()
-
-    if not plan.origin_spoke and plan.affected_spoke:
-        plan.origin_spoke = plan.affected_spoke
-
-    return plan
-
-
-def calculate_spoke_wave_recursive(
-    spoke_name: str, dep_map: dict[str, list[str]], visited: set[str]
-) -> int:
-    """Calcula recursivamente a onda topológica de um spoke a partir de dependências.
-
-    Args:
-        spoke_name: Nome limpo do spoke.
-        dep_map: Mapeamento de spokes para suas dependências.
-        visited: Conjunto de nós já visitados para evitar ciclos.
-
-    Returns:
-        Número da onda (1 para base, 2+ para consumidores).
-    """
-    if spoke_name in visited:
-        return 1
-    visited.add(spoke_name)
-    deps = dep_map.get(spoke_name, [])
-    if not deps:
-        return 1
-    return 1 + max(
-        (calculate_spoke_wave_recursive(dep, dep_map, visited) for dep in deps),
-        default=0,
-    )
-
-
-def build_spoke_dependency_map(
-    repos: list[dict[str, Any]],
-) -> dict[str, list[str]]:
-    """Constrói o mapeamento bidirecional de nomes/slugs para dependências limpas.
-
-    Args:
-        repos: Lista de dicionários de repositórios extraídos do manifesto.
-
-    Returns:
-        Dicionário associando nomes e slugs às suas dependências.
-    """
-    dep_map: dict[str, list[str]] = {}
-    for entry in repos:
-        name = entry.get("name", "")
-        slug = entry.get("repo", "")
-        deps = entry.get("depends_on", []) or []
-        clean_deps = [d.split("/")[-1].strip() for d in deps if d]
-        if name:
-            dep_map[name] = clean_deps
-        if slug:
-            dep_map[slug] = clean_deps
-            dep_map[slug.split("/")[-1]] = clean_deps
-    return dep_map
-
-
-def resolve_spoke_wave_and_dependencies(
-    spoke: str, workspace_root: Path | None = None
-) -> tuple[int, list[str]]:
-    """Calcula a onda topológica e as dependências diretas de um spoke no manifesto.
-
-    Args:
-        spoke: Nome ou slug do spoke afetado (ex: 'customer-support-vehicles').
-        workspace_root: Diretório opcional da raiz do workspace.
-
-    Returns:
-        Tupla contendo `(wave, direct_dependencies)`.
-    """
-    if not spoke or spoke == "unknown":
-        return 1, []
-
-    manifest_path = find_manifest_path(workspace_root=workspace_root)
-    if not manifest_path or not manifest_path.is_file():
-        return 1, []
-
-    try:
-        data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001
-        return 1, []
-
-    repos = data.get("repositories", [])
-    dep_map = build_spoke_dependency_map(repos)
-
-    clean_spoke = spoke.split("/")[-1].strip()
-    direct_deps = dep_map.get(spoke, []) or dep_map.get(clean_spoke, [])
-
-    wave = calculate_spoke_wave_recursive(clean_spoke, dep_map, set())
-    return wave, direct_deps
-
-
-def is_ai_agent_spoke(spoke: str, manifest_path: Path | None) -> bool:
-    """Verifica se o spoke possui o papel 'ai-agent' no manifesto corporativo.
-
-    Args:
-        spoke: Nome ou identificador do repositório/spoke.
-        manifest_path: Caminho opcional do manifest.yaml.
-
-    Returns:
-        True se o papel configurado for 'ai-agent', False caso contrário.
-    """
-    if not manifest_path or not manifest_path.is_file():
-        return False
-    try:
-        data = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001
-        return False
-
-    clean_spoke = spoke.split("/")[-1].strip()
-    for repo_item in data.get("repositories", []):
-        if not isinstance(repo_item, dict):
-            continue
-        repo_name = str(repo_item.get("repo", "")).split("/")[-1].strip()
-        if repo_name == clean_spoke:
-            return repo_item.get("role") == "ai-agent"
-    return False
-
-
-def bug_plan_mentions_prompts(plan: BugPlan) -> bool:
-    """Verifica se os campos textuais do BugPlan mencionam termos de prompts.
-
-    Args:
-        plan: Instância do BugPlan inspecionada.
-
-    Returns:
-        True se contiver termos relacionados a instruções de prompts ou Langfuse.
-    """
-    combined = " ".join(
-        [
-            plan.intake_prompt or "",
-            plan.summary or "",
-            plan.observed_behavior or "",
-            plan.expected_behavior or "",
-        ]
-    )
-    return bool(
-        re.search(r"\bprompts?\.py\b", combined, re.IGNORECASE)
-        or re.search(r"\binstruction\b", combined, re.IGNORECASE)
-        or re.search(r"\blangfuse\b", combined, re.IGNORECASE)
-    )
-
-
-def discover_prompts_for_bug_spoke(
-    spoke: str,
-    workspace_root: Path,
-    manifest: Path | None,
-) -> list[str]:
-    """Descobre prompts em um spoke do bug caso o diretório exista.
-
-    Args:
-        spoke: Nome do repositório/spoke afetado.
-        workspace_root: Diretório raiz do workspace.
-        manifest: Caminho opcional do manifest.yaml.
-
-    Returns:
-        Lista de identificadores de prompts localizados.
-    """
-    repo_dir = locate_repo_dir(
-        repo_name=spoke,
-        workspace_root=workspace_root,
-        manifest_path=manifest,
-    )
-    if not (repo_dir and repo_dir.is_dir()):
-        return []
-    return discover_prompts_in_repository(repo_dir)
-
-
-def ensure_bug_plan_has_prompts(
-    plan: BugPlan,
-    workspace_root: Path = Path("."),
-    manifest_path: Path | None = None,
-) -> list[str]:
-    """Garante que o BugPlan contenha declaração formal de prompts governados.
-
-    Se `plan.prompts` já contiver itens, normaliza strings e retorna. Caso esteja
-    vazio, investiga se o spoke afetado é um agente de IA ou se o defeito menciona
-    prompts, auto-descobrindo os prompts do repositório via Langfuse governance.
-
-    Args:
-        plan: Especificação formal do defeito.
-        workspace_root: Diretório raiz do workspace.
-        manifest_path: Caminho opcional para o manifest.yaml.
-
-    Returns:
-        Lista de identificadores de prompts governados associados ao defeito.
-    """
-    if plan.prompts:
-        raw_prompts: list[Any] = list(plan.prompts)
-        plan.prompts = [
-            p["name"] if isinstance(p, dict) else str(p) for p in raw_prompts if p
-        ]
-        return plan.prompts
-
-    if not plan.affected_spoke:
-        return []
-
-    manifest = manifest_path or find_manifest_path(workspace_root=workspace_root)
-    should_discover = is_ai_agent_spoke(
-        plan.affected_spoke, manifest
-    ) or bug_plan_mentions_prompts(plan)
-    if not should_discover:
-        return []
-
-    discovered = discover_prompts_for_bug_spoke(
-        spoke=plan.affected_spoke,
-        workspace_root=workspace_root,
-        manifest=manifest,
-    )
-    if discovered:
-        plan.prompts = list(discovered)
-
-    return plan.prompts
-
-
 def enrich_bug_plan_topology(
     plan: BugPlan, workspace_root: Path | None = None
 ) -> BugPlan:
@@ -634,7 +262,6 @@ def enrich_bug_plan_topology(
     ensure_bug_plan_has_prompts(plan=plan, workspace_root=ws, manifest_path=manifest)
     return plan
 
-
 def resolve_bug_spec_marker(plan: BugPlan) -> str:
     """Resolve o identificador de requisito para `@pytest.mark.spec(...)`."""
     explicit = plan.req_id.strip()
@@ -645,7 +272,6 @@ def resolve_bug_spec_marker(plan: BugPlan) -> str:
     combined = f"{plan.summary} {plan.runtime_contract} {plan.business_rule}"
     found = REQ_ID_PATTERN.findall(combined.upper())
     return found[0] if found else ""
-
 
 def generate_test_file_from_plan(plan: BugPlan, base_directory: Path) -> Path:
     """Gera fisicamente o arquivo de teste unitário TDD Fail-First.
@@ -691,45 +317,6 @@ def generate_test_file_from_plan(plan: BugPlan, base_directory: Path) -> Path:
     target_path.write_text(content, encoding="utf-8")
     return target_path
 
-
-def check_spec_gate_approval(
-    spec_target: str,
-    workspace_root: Path = Path("."),
-) -> tuple[bool, str, Path | None]:
-    """Verifica se a especificação vinculada ao defeito foi aprovada no Gate 2.
-
-    Args:
-        spec_target: Identificador da spec (ex: SPEC-012) ou caminho do arquivo.
-        workspace_root: Raiz do repositório para resolução de caminhos.
-
-    Returns:
-        Tupla contendo `(is_approved, status_string, resolved_path)`.
-    """
-    from harness_state.spec.lifecycle import (
-        extract_yaml_frontmatter,
-        resolve_spec_file_path,
-    )
-
-    spec_file = resolve_spec_file_path(
-        spec_target=spec_target,
-        workspace_root=workspace_root,
-    )
-    if not spec_file or not spec_file.is_file():
-        return False, "NOT_FOUND", None
-
-    content = spec_file.read_text(encoding="utf-8")
-    meta, _ = extract_yaml_frontmatter(content)
-    raw_status = meta.get("status")
-    if not raw_status:
-        match = re.search(r"status:\s*([A-Za-z_-]+)", content, re.IGNORECASE)
-        raw_status = match.group(1).upper() if match else "UNKNOWN"
-    else:
-        raw_status = str(raw_status).upper()
-
-    is_approved = raw_status in ("APPROVED", "MERGED", "IMPLEMENTED")
-    return is_approved, raw_status, spec_file
-
-
 def load_cloud_environment_config(
     manifest_path: Path, environment: str = "production"
 ) -> dict[str, Any]:
@@ -760,7 +347,6 @@ def load_cloud_environment_config(
 
     return cloud_envs[environment]
 
-
 def build_container_filter_clause(container_name: list[str] | str) -> str:
     """Constrói a cláusula de filtro de containers para o Cloud Logging.
 
@@ -783,7 +369,6 @@ def build_container_filter_clause(container_name: list[str] | str) -> str:
     if isinstance(container_name, str) and container_name.strip():
         return f'resource.labels.container_name="{container_name.strip()}"'
     return ""
-
 
 def build_gcloud_logging_command(
     cloud_config: dict[str, Any],
@@ -847,7 +432,6 @@ def build_gcloud_logging_command(
     cmd.extend([f"--limit={limit}", "--format=json"])
     return cmd
 
-
 def resolve_container_name_for_spoke(
     spoke: str,
     container_map: dict[str, str] | None = None,
@@ -869,7 +453,6 @@ def resolve_container_name_for_spoke(
             if clean_key and (clean_key in clean_spoke or clean_spoke in clean_key):
                 return val
     return spoke.strip() or "unknown"
-
 
 def resolve_flow_containers_for_spoke(
     spoke: str,
@@ -893,7 +476,6 @@ def resolve_flow_containers_for_spoke(
         if clean and clean not in containers:
             containers.append(clean)
     return containers
-
 
 def build_fallback_log_query_context(
     user_response: str,
@@ -930,7 +512,6 @@ def build_fallback_log_query_context(
         "severity": "ERROR",
         "custom_filter": None,
     }
-
 
 def extract_log_query_context_with_llm(
     user_response: str,
@@ -1010,7 +591,6 @@ def extract_log_query_context_with_llm(
         "custom_filter": data.get("custom_filter"),
     }
 
-
 def format_gcloud_log_entries_summary(entries: list[dict[str, Any]]) -> list[str]:
     """Formata um resumo conciso das primeiras entradas de log do GCP.
 
@@ -1033,7 +613,6 @@ def format_gcloud_log_entries_summary(entries: list[dict[str, Any]]) -> list[str
             first_line = str(payload).strip().splitlines()[0]
             sample_msgs.append(f"    • [{ts[:19]}] {first_line[:90]}")
     return sample_msgs
-
 
 def execute_gcloud_log_query(cmd: list[str]) -> tuple[str | None, list[dict[str, Any]]]:
     """Executa um comando `gcloud logging read` e decodifica as entradas JSON.
@@ -1061,7 +640,6 @@ def execute_gcloud_log_query(cmd: list[str]) -> tuple[str | None, list[dict[str,
     except Exception:  # noqa: BLE001
         return raw_stdout, []
 
-
 def print_discovered_log_entries(
     entries: list[dict[str, Any]],
     header_msg: str,
@@ -1079,7 +657,6 @@ def print_discovered_log_entries(
             "  Resumo dos eventos encontrados:\n" + "\n".join(sample_msgs) + "\n\n"
         )
     sys.stdout.flush()
-
 
 def load_production_cloud_config(manifest_path: Path | None) -> dict[str, Any] | None:
     """Carrega `cloud_environments.production` do manifest ou reporta ausência."""
@@ -1099,7 +676,6 @@ def load_production_cloud_config(manifest_path: Path | None) -> dict[str, Any] |
         )
         sys.stdout.flush()
         return None
-
 
 def interactive_fetch_cloud_logs(
     spoke: str = "",
@@ -1239,7 +815,6 @@ def interactive_fetch_cloud_logs(
     sys.stdout.flush()
     return None
 
-
 def resolve_most_probable_spoke(
     candidate_spoke: str,
     known_repos: list[Any],
@@ -1276,7 +851,6 @@ def resolve_most_probable_spoke(
 
     return candidate_spoke
 
-
 def infer_spoke_from_prompt_heuristic(
     prompt: str,
     repos_context: list[Any],
@@ -1306,7 +880,6 @@ def infer_spoke_from_prompt_heuristic(
     if len(repo_names) == 1:
         return repo_names[0]
     return "unknown"
-
 
 def extract_json_payload_from_text(text: str) -> dict[str, Any] | None:
     """Extrai um payload JSON válido a partir de uma saída textual do agente.
@@ -1341,7 +914,6 @@ def extract_json_payload_from_text(text: str) -> dict[str, Any] | None:
         return json.loads(clean)
     except json.JSONDecodeError:
         return None
-
 
 def process_llm_stream_chunk(
     delta: Any,
@@ -1387,7 +959,6 @@ def process_llm_stream_chunk(
     sys.stdout.flush()
     return thought_header_printed
 
-
 def consume_llm_stream_response(
     stream_resp: Any,
     target_model: str,
@@ -1414,7 +985,6 @@ def consume_llm_stream_response(
     sys.stdout.write("\n")
     sys.stdout.flush()
     return "".join(tokens)
-
 
 def request_tier_json_completion(
     tier: Any,
@@ -1460,7 +1030,6 @@ def request_tier_json_completion(
         except Exception:  # noqa: BLE001, S112
             continue
     return None
-
 
 def call_llm_json_completion(
     system_instruction: str,
@@ -1509,7 +1078,6 @@ def call_llm_json_completion(
 
     return None
 
-
 def format_manifest_repos_for_prompt(repos_context: list[Any]) -> list[str]:
     """Formata a lista de repositórios do manifesto para inclusão no prompt do LLM.
 
@@ -1530,7 +1098,6 @@ def format_manifest_repos_for_prompt(repos_context: list[Any]) -> list[str]:
         else:
             repos_desc.append(str(r))
     return repos_desc
-
 
 def build_fallback_bug_plan(
     prompt: str,
@@ -1569,7 +1136,6 @@ def build_fallback_bug_plan(
         prompts=[],
     )
     return enrich_bug_plan_topology(plan)
-
 
 def request_bug_plan_json(
     system_instruction: str,
@@ -1612,7 +1178,6 @@ def request_bug_plan_json(
         stream=stream,
     )
 
-
 def build_bug_plan_from_dict(
     plan_data: dict[str, Any],
     prompt: str,
@@ -1652,7 +1217,6 @@ def build_bug_plan_from_dict(
         intake_prompt=prompt,
         prompts=plan_data.get("prompts") or [],
     )
-
 
 def elicit_bug_plan_with_llm(
     prompt: str,
@@ -1745,284 +1309,6 @@ def elicit_bug_plan_with_llm(
     plan = build_bug_plan_from_dict(plan_data, prompt, repos_context, cloud_log)
     return enrich_bug_plan_topology(plan)
 
-
-def extract_repos_from_manifest_file(m_path: Path) -> list[str]:
-    """Extrai os identificadores `repo` de um arquivo `manifest.yaml`.
-
-    Args:
-        m_path: Caminho do arquivo `manifest.yaml`.
-
-    Returns:
-        Lista de identificadores `owner/repo` declarados no manifesto.
-    """
-    if not m_path.is_file():
-        return []
-    try:
-        data = yaml.safe_load(m_path.read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001
-        return []
-
-    repos: list[str] = []
-    for repo_item in data.get("repositories", []):
-        if isinstance(repo_item, dict) and repo_item.get("repo"):
-            repos.append(str(repo_item["repo"]))
-    return repos
-
-
-def extract_git_remote_slug(repo_dir: Path) -> str | None:
-    """Obtém o slug `owner/repo` a partir do remote `origin` de um diretório git.
-
-    Args:
-        repo_dir: Diretório contendo `.git`.
-
-    Returns:
-        Slug `owner/repo` ou None.
-    """
-    if not (repo_dir.is_dir() and (repo_dir / ".git").is_dir()):
-        return None
-    try:
-        proc = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except Exception:  # noqa: BLE001
-        return None
-
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None
-
-    raw_url = proc.stdout.strip()
-    repo_str = raw_url.removesuffix(".git").split(":")[-1]
-    cleaned_repo = repo_str.split("github.com/")[-1].strip("/")
-    return cleaned_repo if "/" in cleaned_repo else None
-
-
-def collect_manifest_repos(workspace_root: Path) -> list[str]:
-    """Coleta slugs de repositórios declarados em manifestos do workspace."""
-    manifest_paths: list[Path] = [workspace_root / "manifest.yaml"]
-    if workspace_root.is_dir():
-        manifest_paths.extend(
-            hub_dir / "manifest.yaml"
-            for hub_dir in sorted(workspace_root.glob("*-spec-hub"))
-        )
-    repos: list[str] = []
-    for m_path in manifest_paths:
-        for repo_id in extract_repos_from_manifest_file(m_path):
-            if repo_id not in repos:
-                repos.append(repo_id)
-    return repos
-
-
-def discover_candidate_repositories(
-    workspace_root: Path = Path("."),
-) -> list[str]:
-    """Descobre repositórios GitHub candidatos no workspace e no manifesto.
-
-    Args:
-        workspace_root: Diretório raiz para busca.
-
-    Returns:
-        Lista de strings no formato 'owner/repo'.
-    """
-    candidates = collect_manifest_repos(workspace_root)
-    if not workspace_root.is_dir():
-        return candidates
-
-    for child in workspace_root.iterdir():
-        slug = extract_git_remote_slug(child)
-        if not slug or slug in candidates:
-            continue
-        candidates.append(slug)
-
-    return candidates
-
-
-def fetch_github_issue_bug_plan(
-    clean_id: str,
-    repo: str | None = None,
-) -> BugPlan | None:
-    """Consulta o corpo de uma Issue no GitHub via `gh` e converte em `BugPlan`.
-
-    Args:
-        clean_id: Identificador numérico da Issue (sem `#`).
-        repo: Slug opcional `owner/repo`.
-
-    Returns:
-        Instância de `BugPlan` se localizada, senão None.
-    """
-    gh_cmd = ["gh", "issue", "view", clean_id]
-    if repo:
-        gh_cmd.extend(["--repo", repo])
-    gh_cmd.extend(["--json", "body", "-q", ".body"])
-
-    proc = subprocess.run(gh_cmd, capture_output=True, text=True, check=False)
-    if proc.returncode == 0 and proc.stdout.strip():
-        plan = parse_bug_issue_markdown(proc.stdout)
-        plan.issue_id = int(clean_id)
-        if repo and (not plan.affected_spoke or plan.affected_spoke == "unknown"):
-            plan.affected_spoke = repo.split("/")[-1]
-        return plan
-    return None
-
-
-def resolve_bug_plan_by_issue_id(
-    clean_id: str,
-    workspace_root: Path,
-    repo: str | None,
-) -> BugPlan | None:
-    """Busca um `BugPlan` por ID numérico de Issue no repo alvo, local ou candidatos.
-
-    Args:
-        clean_id: ID numérico da Issue.
-        workspace_root: Raiz do workspace.
-        repo: Repositório explícito opcional.
-
-    Returns:
-        Instância de `BugPlan` se encontrada, senão None.
-    """
-    if repo:
-        plan = fetch_github_issue_bug_plan(clean_id, repo)
-        if plan is not None:
-            return plan
-
-    local_plan = fetch_github_issue_bug_plan(clean_id, None)
-    if local_plan is not None:
-        return local_plan
-
-    for cand_repo in discover_candidate_repositories(workspace_root):
-        cand_plan = fetch_github_issue_bug_plan(clean_id, cand_repo)
-        if cand_plan is not None:
-            return cand_plan
-    return None
-
-
-def find_latest_bug_spec_file(workspace_root: Path) -> Path | None:
-    """Busca o arquivo Markdown mais recente de bug em `specs/bugs/`.
-
-    Args:
-        workspace_root: Raiz do workspace.
-
-    Returns:
-        Path do arquivo encontrado ou None.
-    """
-    specs_bugs_dir = workspace_root / "specs" / "bugs"
-    if not specs_bugs_dir.is_dir():
-        return None
-    for candidate in sorted(specs_bugs_dir.glob("*.md"), reverse=True):
-        content = candidate.read_text(encoding="utf-8")
-        if "<!-- flywheel:bug-plan:v1 -->" in content:
-            return candidate
-    return None
-
-
-def load_bug_plan_target(
-    target: str | Path | None = None,
-    workspace_root: Path = Path("."),
-    repo: str | None = None,
-) -> tuple[BugPlan, Path | None]:
-    """Carrega a especificação do defeito a partir de arquivo, issue ou padrão local.
-
-    Args:
-        target: Caminho para arquivo Markdown de bug, ID de issue ou None.
-        workspace_root: Raiz do workspace para busca de arquivos padrão.
-        repo: Identificador opcional do repositório remoto (ex: owner/repo).
-
-    Returns:
-        Tupla contendo a instância de BugPlan e o caminho do arquivo (se local).
-
-    Raises:
-        FileNotFoundError: Caso nenhum plano de defeito seja localizado.
-    """
-    if target:
-        target_str = str(target).strip()
-        candidate_path = Path(target_str)
-        if candidate_path.is_file():
-            return parse_bug_issue_markdown(
-                candidate_path.read_text(encoding="utf-8")
-            ), candidate_path
-
-        clean_id = target_str.lstrip("#")
-        if clean_id.isdigit():
-            issue_plan = resolve_bug_plan_by_issue_id(clean_id, workspace_root, repo)
-            if issue_plan is not None:
-                return issue_plan, None
-
-    for fallback_path in (workspace_root / "bug_issue.md", Path("/tmp/bug_plan.md")):
-        if fallback_path.is_file():
-            return parse_bug_issue_markdown(
-                fallback_path.read_text(encoding="utf-8")
-            ), fallback_path
-
-    latest_spec = find_latest_bug_spec_file(workspace_root)
-    if latest_spec is not None:
-        return parse_bug_issue_markdown(
-            latest_spec.read_text(encoding="utf-8")
-        ), latest_spec
-
-    raise FileNotFoundError(
-        "Nenhum plano de defeito encontrado. Execute "
-        "'harness bug plan \"<relato>\"' primeiro."
-    )
-
-
-def find_matching_spoke_child_dir(
-    workspace_root: Path,
-    clean_spoke: str,
-) -> Path | None:
-    """Procura nos subdiretórios de `workspace_root` um spoke correspondente.
-
-    Args:
-        workspace_root: Diretório raiz do workspace.
-        clean_spoke: Nome normalizado do spoke em minúsculas.
-
-    Returns:
-        Path do subdiretório correspondente ou None.
-    """
-    if not workspace_root.is_dir():
-        return None
-    for child in workspace_root.iterdir():
-        if not child.is_dir():
-            continue
-        child_lower = child.name.lower()
-        if child_lower == clean_spoke or (
-            clean_spoke == "spec-hub" and child_lower.endswith("-spec-hub")
-        ):
-            return child
-    return None
-
-
-def resolve_spoke_directory(
-    affected_spoke: str,
-    workspace_root: Path = Path("."),
-) -> Path:
-    """Resolve o diretório do spoke impactado pelo defeito.
-
-    Args:
-        affected_spoke: Nome do spoke/repositório indicado no BugPlan.
-        workspace_root: Raiz do diretório de execução atual.
-
-    Returns:
-        Path absoluto ou relativo do diretório onde o teste e fix serão aplicados.
-    """
-    raw_spoke = re.sub(r"\s*\(.*?\)", "", affected_spoke).strip()
-    clean_spoke = raw_spoke.split("/")[-1].strip().lower()
-    if clean_spoke in ("", "unknown", "none", "null"):
-        return workspace_root
-
-    if workspace_root.resolve().name.lower() == clean_spoke:
-        return workspace_root
-
-    direct_candidate = workspace_root / clean_spoke
-    if direct_candidate.is_dir():
-        return direct_candidate
-
-    child_match = find_matching_spoke_child_dir(workspace_root, clean_spoke)
-    return child_match if child_match is not None else workspace_root
-
-
 def build_bug_fix_prompt(plan: BugPlan, test_file_path: str) -> str:
     """Constrói o prompt prescritivo para o agente de IA solucionar o defeito.
 
@@ -2103,7 +1389,6 @@ def build_bug_fix_prompt(plan: BugPlan, test_file_path: str) -> str:
         )
     return "\n".join(lines)
 
-
 def build_bug_feedback_prompt(
     plan: BugPlan,
     test_file_path: str,
@@ -2157,7 +1442,6 @@ def build_bug_feedback_prompt(
     if plan.issue_id:
         lines.append(f"5. Remember to preserve the link to issue `{plan.issue_id}`.")
     return "\n".join(lines)
-
 
 def refine_bug_plan_with_llm(
     current_plan: BugPlan,
@@ -2271,7 +1555,6 @@ def refine_bug_plan_with_llm(
     )
     return enrich_bug_plan_topology(refined_plan, workspace_root=Path("."))
 
-
 def build_refined_bug_plan_from_dict(
     plan_data: dict[str, Any],
     current_plan: BugPlan,
@@ -2320,7 +1603,6 @@ def build_refined_bug_plan_from_dict(
         prompts=refined_prompts,
     )
 
-
 def resolve_github_repo_for_spoke(
     spoke_name: str,
     manifest_repos: list[Any] | None = None,
@@ -2350,7 +1632,6 @@ def resolve_github_repo_for_spoke(
     if clean and clean != "unknown" and org:
         return f"{org}/{clean}"
     return clean
-
 
 def create_github_bug_issue(
     plan: BugPlan,
@@ -2413,7 +1694,6 @@ def create_github_bug_issue(
         plan.issue_id = created_num
     return created_num, created_url
 
-
 def update_github_bug_issue(
     issue_id: int | str,
     plan: BugPlan,
@@ -2448,10 +1728,8 @@ def update_github_bug_issue(
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return proc.returncode == 0
 
-
 class StateBackendUnavailableError(RuntimeError):
     """Erro lançado quando Redis ou Elasticsearch obrigatórios estão inacessíveis."""
-
 
 def resolve_redis_endpoint() -> tuple[str, int]:
     """Resolve host e porta do Redis a partir do ambiente e da config ativa.
@@ -2474,7 +1752,6 @@ def resolve_redis_endpoint() -> tuple[str, int]:
     )
     return host, port
 
-
 def resolve_elasticsearch_base_url() -> str:
     """Resolve a URL base do Elasticsearch a partir do ambiente e da config.
 
@@ -2487,7 +1764,6 @@ def resolve_elasticsearch_base_url() -> str:
         or cfg.elasticsearch.external_url.rstrip("/")
         or cfg.elasticsearch.internal_url.rstrip("/")
     )
-
 
 def check_redis_reachable() -> str | None:
     """Testa o Redis com `PING`.
@@ -2502,7 +1778,6 @@ def check_redis_reachable() -> str | None:
     except Exception as exc:  # noqa: BLE001
         return f"Redis indisponível em {host}:{port} ({exc})"
     return None
-
 
 def check_elasticsearch_reachable() -> str | None:
     """Testa o Elasticsearch com uma requisição GET na URL base.
@@ -2525,7 +1800,6 @@ def check_elasticsearch_reachable() -> str | None:
     except Exception as exc:  # noqa: BLE001
         return f"Elasticsearch indisponível em {base_es} ({exc})"
 
-
 def ensure_state_backends_available() -> None:
     """Exige que Redis e Elasticsearch estejam acessíveis antes do bug flow.
 
@@ -2540,7 +1814,6 @@ def ensure_state_backends_available() -> None:
     ]
     if failures:
         raise StateBackendUnavailableError("; ".join(failures))
-
 
 def record_bug_state_in_redis(
     plan: BugPlan,
@@ -2612,7 +1885,6 @@ def record_bug_state_in_redis(
         file=sys.stderr,
     )
     return False
-
 
 def send_bug_telemetry_to_es(
     plan: BugPlan,
@@ -2706,7 +1978,6 @@ def send_bug_telemetry_to_es(
         )
         return False
 
-
 def update_github_issue_status_label(
     plan: BugPlan,
     new_status: str,
@@ -2747,7 +2018,6 @@ def update_github_issue_status_label(
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return res.returncode == 0
 
-
 def ensure_pr_links_issue(
     repo_dir: Path,
     pr_number: int | None,
@@ -2786,7 +2056,6 @@ def ensure_pr_links_issue(
     )
     return edit_proc.returncode == 0
 
-
 def build_bug_pr_body(plan: BugPlan) -> str:
     """Monta o corpo Markdown padronizado para PR de correção de bug."""
     body_lines = [
@@ -2803,7 +2072,6 @@ def build_bug_pr_body(plan: BugPlan) -> str:
     if plan.issue_id:
         body_lines.append(f"Fixes #{plan.issue_id}\n")
     return "\n".join(body_lines)
-
 
 def commit_pending_bug_changes(repo_dir: Path, plan: BugPlan) -> None:
     """Adiciona e comita alterações pendentes do fix no repositório spoke."""
@@ -2833,7 +2101,6 @@ def commit_pending_bug_changes(repo_dir: Path, plan: BugPlan) -> None:
         check=False,
     )
 
-
 def resolve_bug_branch_name(plan: BugPlan) -> str:
     """Resolve o nome canônico da branch de bug (inclui `-w{W}-` quando multi-onda)."""
     slug = re.sub(r"[^a-z0-9\-]+", "-", plan.title.lower()).strip("-")[:30]
@@ -2841,7 +2108,6 @@ def resolve_bug_branch_name(plan: BugPlan) -> str:
     if plan.wave > 1 or plan.depends_on:
         return f"agent/bug-{issue_tag}-w{plan.wave}-{slug}"
     return f"agent/bug-{issue_tag}-{slug}"
-
 
 def publish_bug_pr(
     repo_dir: Path,
@@ -2931,7 +2197,6 @@ def publish_bug_pr(
     num = int(match_num.group(1)) if match_num else None
     return num, out_url, "Pull Request criado com sucesso."
 
-
 def merge_bug_pr_and_close_issue(
     repo_dir: Path,
     plan: BugPlan,
@@ -2991,144 +2256,8 @@ def merge_bug_pr_and_close_issue(
         f"Pull Request #{pr_number} mesclado e Issue #{plan.issue_id} encerrada.",
     )
 
-
-REQ_ID_PATTERN = re.compile(r"\bREQ-[A-Z0-9]+-[A-Z0-9]+\b")
-SPEC_GAP_KEYWORDS = (
-    "spec gap",
-    "lacuna",
-    "contrato",
-    "contract change",
-    "novo requisito",
-    "assinatura",
-    "breaking",
-    "não especificado",
-    "nao especificado",
-    "type_b",
-)
-
-
 class BugGateBlockedError(ValueError):
     """Exceção disparada quando um bug viola o bloqueio anti-drift ou Gate 2."""
-
-
-def score_capability_for_bug(cap: CapabilityNode, combined_lower: str) -> int:
-    """Pontua aderência de uma capability ao sintoma/stack trace de um bug."""
-    score = 0
-    if cap.capability_id.lower() in combined_lower:
-        score += 2
-    for owner in cap.code_owners:
-        norm_path = owner.path.replace("\\", "/").lstrip("./").lower()
-        if norm_path and norm_path in combined_lower:
-            score += 5
-        for symbol in owner.symbols:
-            if symbol and symbol.lower() in combined_lower:
-                score += 4
-    for contract in cap.contracts:
-        symbol_tail = contract.symbol.split("::")[-1].lower()
-        if symbol_tail and symbol_tail in combined_lower:
-            score += 3
-    return score
-
-
-def extract_explicit_req_ids(text: str) -> list[str]:
-    """Extrai identificadores `REQ-*-*` mencionados explicitamente no texto."""
-    return list(dict.fromkeys(REQ_ID_PATTERN.findall(text.upper())))
-
-
-def indicates_spec_gap(text_lower: str) -> bool:
-    """Identifica sinais textuais de lacuna de especificação ou mudança contratual."""
-    return any(keyword in text_lower for keyword in SPEC_GAP_KEYWORDS)
-
-
-def classify_bug_against_capability(
-    symptom: str,
-    stack_or_log: str,
-    capabilities: list[CapabilityNode],
-) -> tuple[str, list[str], BugClassification]:
-    """Classifica um defeito contra as Living Capabilities e `REQ-IDs` vigentes.
-
-    Args:
-        symptom: Descrição do sintoma relatado.
-        stack_or_log: Stack trace, caminho de arquivo ou trecho de log.
-        capabilities: Lista de `CapabilityNode` carregadas do spec-hub.
-
-    Returns:
-        Tupla `(primary_capability, req_ids, BugClassification)`.
-    """
-    combined = f"{symptom}\n{stack_or_log}"
-    combined_lower = combined.lower()
-    explicit_reqs = extract_explicit_req_ids(combined)
-
-    best_cap: CapabilityNode | None = None
-    best_score = 0
-    for cap in capabilities:
-        cap_score = score_capability_for_bug(cap, combined_lower)
-        if cap_score > best_score:
-            best_score = cap_score
-            best_cap = cap
-
-    if best_cap is None:
-        return "", explicit_reqs, BugClassification.TYPE_B_SPEC_GAP
-
-    merged_reqs = list(
-        dict.fromkeys(
-            [
-                *[strip_wikilink(req) for req in best_cap.requirements if req.strip()],
-                *explicit_reqs,
-            ]
-        )
-    )
-    if not merged_reqs or indicates_spec_gap(combined_lower):
-        return best_cap.capability_id, merged_reqs, BugClassification.TYPE_B_SPEC_GAP
-
-    return best_cap.capability_id, merged_reqs, BugClassification.TYPE_A_VIOLATION
-
-
-def create_bug_proposal(
-    title: str,
-    primary_capability: str,
-    classification: BugClassification,
-    spec_hub_dir: Path,
-    req_ids: list[str] | None = None,
-    symptom: str = "",
-    execution_waves: list[ExecutionWave] | None = None,
-) -> Path:
-    """Cria um Change Proposal unificado de defeito em `changes/active/BUG-XXX-*.md`.
-
-    Args:
-        title: Título curto do defeito.
-        primary_capability: Capability principal impactada.
-        classification: `TYPE_A_VIOLATION` ou `TYPE_B_SPEC_GAP`.
-        spec_hub_dir: Raiz do `<project>-spec-hub`.
-        req_ids: Requisitos afetados pela regressão ou lacuna.
-        symptom: Descrição do sintoma.
-        execution_waves: Ondas compostas explícitas (ou auto-calculadas se None).
-
-    Returns:
-        Path do arquivo `BUG-XXX-*.md` criado.
-    """
-    is_type_b = classification == BugClassification.TYPE_B_SPEC_GAP
-    delta_action = "MODIFY_REQ" if is_type_b else "ADD_REGRESSION_SCENARIO"
-    bug_path = create_change_proposal(
-        title=title,
-        primary_capability=primary_capability,
-        spec_hub_dir=spec_hub_dir,
-        change_type="bug",
-        execution_waves=execution_waves,
-        intent=symptom or title,
-        delta_action=delta_action,
-        target_req_ids=req_ids or [],
-    )
-    frontmatter, body = extract_yaml_frontmatter(bug_path.read_text(encoding="utf-8"))
-    frontmatter["bug_classification"] = classification.value
-    frontmatter["gate2_required"] = is_type_b
-    frontmatter["status"] = "DRAFT" if is_type_b else "IN_PROGRESS"
-    bug_path.write_text(
-        render_markdown_with_frontmatter(frontmatter, body),
-        encoding="utf-8",
-    )
-    return bug_path
-
 
 def validate_bug_proposal_gate(
     bug_path: Path,
@@ -3162,7 +2291,6 @@ def validate_bug_proposal_gate(
             )
     return True, "OK"
 
-
 def append_regression_scenario_to_req(
     req_file: Path,
     change_id: str,
@@ -3187,7 +2315,6 @@ def append_regression_scenario_to_req(
     )
     return True
 
-
 def collect_bug_req_ids(bug_path: Path) -> list[str]:
     """Coleta lista deduplicada de `REQ-IDs` vinculados ao Change Proposal do bug."""
     proposal = load_change_proposal(bug_path)
@@ -3198,7 +2325,6 @@ def collect_bug_req_ids(bug_path: Path) -> list[str]:
             if cleaned and cleaned not in req_ids:
                 req_ids.append(cleaned)
     return req_ids
-
 
 def persist_bug_rca_and_freeze_waves(
     bug_path: Path,
@@ -3227,7 +2353,6 @@ def persist_bug_rca_and_freeze_waves(
         encoding="utf-8",
     )
 
-
 def promote_bug_prompts_atomically(
     proposal_prompts: list[str],
     extra_prompts: list[str] | None,
@@ -3249,7 +2374,6 @@ def promote_bug_prompts_atomically(
             f"{change_id}: {details}"
         )
     return active_prompts, list(promo_outcome.promoted)
-
 
 def emit_bug_finish_es_telemetry(
     change_id: str,
@@ -3288,7 +2412,6 @@ def emit_bug_finish_es_telemetry(
         proposed_prevention=proposed_prevention,
     )
 
-
 def handle_multi_wave_bug_completion(
     bug_path: Path,
     spec_hub_dir: Path,
@@ -3326,7 +2449,6 @@ def handle_multi_wave_bug_completion(
     )
     return None, list(outcome.updated_paths)
 
-
 def apply_bug_regression_scenario(
     spec_hub_dir: Path,
     primary_capability: str,
@@ -3342,7 +2464,6 @@ def apply_bug_regression_scenario(
             change_id,
             regression_scenario,
         )
-
 
 def validate_bug_finish_gates(
     bug_path: Path,
@@ -3365,7 +2486,6 @@ def validate_bug_finish_gates(
             f"faltam testes @pytest.mark.spec para {', '.join(trace_report.missing_reqs)}."
         )
     return req_ids
-
 
 def finish_bug_proposal(
     bug_path: Path,
@@ -3504,87 +2624,12 @@ def finish_bug_proposal(
     }
 
 
-def find_active_bug_proposal(
-    spec_hub_dir: Path,
-    bug_or_issue_ref: str,
-) -> Path | None:
-    """Localiza `changes/active/BUG-*.md` por `change_id`, nome ou `issue_ref`.
-
-    Args:
-        spec_hub_dir: Raiz do `<project>-spec-hub`.
-        bug_or_issue_ref: ID do bug (ex.: `BUG-012`), número da issue (ex.: `42`) ou stem.
-
-    Returns:
-        `Path` do arquivo encontrado em `changes/active/` ou `None`.
-    """
-    active_dir = spec_hub_dir / "changes" / "active"
-    if not active_dir.is_dir():
-        return None
-    normalized = bug_or_issue_ref.strip().lstrip("#").lower()
-    if not normalized:
-        return None
-
-    for candidate in sorted(active_dir.glob("BUG-*.md")):
-        if candidate.stem.lower() == normalized or candidate.name.lower() == normalized:
-            return candidate
-        frontmatter, _ = extract_yaml_frontmatter(candidate.read_text(encoding="utf-8"))
-        change_id = str(frontmatter.get("change_id") or "").strip().lower()
-        if change_id == normalized:
-            return candidate
-        issue_ref = str(frontmatter.get("issue_ref") or "").strip().lower()
-        if issue_ref and (
-            issue_ref == normalized
-            or issue_ref == f"#{normalized}"
-            or issue_ref.endswith(f"#{normalized}")
-        ):
-            return candidate
-    return None
-
-
-def plan_unified_bug_proposal(
-    plan: BugPlan,
-    spec_hub_dir: Path,
-    stack_or_log: str = "",
-) -> tuple[Path, BugClassification, list[str]]:
-    """Classifica um `BugPlan` e gera `changes/active/BUG-XXX-*.md` unificado.
-
-    Atualiza `plan.affected_capability` (quando vazio) e `plan.linked_spec` com
-    o `change_id` gerado no `spec-hub`.
-
-    Args:
-        plan: Instância do `BugPlan` elicitado no Gate 0.
-        spec_hub_dir: Raiz do `<project>-spec-hub`.
-        stack_or_log: Evidência curada de log/stack trace para roteamento por `code_owners`.
-
-    Returns:
-        Tupla `(bug_path, classification, req_ids)`.
-    """
-    capabilities = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
-    symptom = " ".join(
-        part
-        for part in (plan.title, plan.summary, plan.observed_behavior, plan.intake_prompt)
-        if part
+def classify_bug_against_capability(
+    symptom: str,
+    stack_or_log: str,
+    capabilities: list[CapabilityNode],
+) -> tuple[str, list[str], BugClassification]:
+    """Classifica um sintoma/stack de bug contra o catálogo de Living Capabilities."""
+    return bug_classification.classify_bug_against_capability(
+        symptom, stack_or_log, capabilities
     )
-    primary_cap, req_ids, classification = classify_bug_against_capability(
-        symptom=symptom,
-        stack_or_log=stack_or_log,
-        capabilities=capabilities,
-    )
-    resolved_cap = (
-        plan.affected_capability.strip()
-        or primary_cap
-        or (capabilities[0].capability_id if capabilities else "unassigned")
-    )
-    bug_path = create_bug_proposal(
-        title=plan.title or "Bugfix SDD",
-        primary_capability=resolved_cap,
-        classification=classification,
-        spec_hub_dir=spec_hub_dir,
-        req_ids=req_ids,
-        symptom=plan.observed_behavior or plan.summary or plan.title,
-    )
-    proposal = load_change_proposal(bug_path)
-    if not plan.affected_capability.strip():
-        plan.affected_capability = resolved_cap
-    plan.linked_spec = proposal.change_id
-    return bug_path, classification, req_ids
