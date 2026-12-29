@@ -28,6 +28,7 @@ from typing import Any
 import yaml
 from pydantic_ai import Agent
 
+from harness_state.installer import get_catalog_root
 from harness_state.models import RequirementSpec
 from harness_state.runtimes.pydantic_validator import (
     VALIDATOR_DEFAULT_BASE_URL,
@@ -2204,6 +2205,132 @@ def check_python_diff_content(
     return python_diff, fluent_guidelines, None
 
 
+LANGUAGE_FILE_EXTENSIONS: dict[str, tuple[str, ...]] = {
+    "go": (".go",),
+    "typescript": (".ts", ".tsx"),
+    "ts": (".ts", ".tsx"),
+    "javascript": (".js", ".jsx", ".mjs", ".cjs"),
+    "js": (".js", ".jsx", ".mjs", ".cjs"),
+    "react": (".tsx", ".jsx", ".ts", ".js"),
+    "ruby": (".rb", ".rake"),
+    "rb": (".rb", ".rake"),
+    "yaml": (".yml", ".yaml"),
+    "yml": (".yml", ".yaml"),
+    "cicd": (".yml", ".yaml"),
+    "terraform": (".tf", ".tfvars", ".hcl"),
+    "hcl": (".tf", ".tfvars", ".hcl"),
+}
+
+LANGUAGE_SKILL_PATHS: dict[str, tuple[str, ...]] = {
+    "go": ("skills/go/go-idioms/SKILL.md",),
+    "typescript": ("skills/typescript/ts-react/SKILL.md",),
+    "ts": ("skills/typescript/ts-react/SKILL.md",),
+    "javascript": ("skills/typescript/ts-react/SKILL.md",),
+    "js": ("skills/typescript/ts-react/SKILL.md",),
+    "react": ("skills/typescript/ts-react/SKILL.md",),
+    "yaml": ("skills/cicd/cicd-strictness/SKILL.md",),
+    "yml": ("skills/cicd/cicd-strictness/SKILL.md",),
+    "cicd": ("skills/cicd/cicd-strictness/SKILL.md",),
+}
+
+UNIVERSAL_LANGUAGE_GUIDELINES: str = (
+    "### Diretrizes Universais de Engenharia Poliglota\n\n"
+    "1. **Gate Integrity & Test Preservation:** Proibido sabotar, remover ou "
+    "enfraquecer testes, asserções ou gates de validação para forçar aprovação.\n"
+    "2. **No Error Masking / RCA:** Proibido suprimir ou mascarar erros "
+    "silenciosamente (`|| true`, `set +e`, `rescue nil`, `catch {}`, `_ = err` sem "
+    "justificativa explícita); toda falha exige análise de causa raiz.\n"
+    "3. **Public Contract Preservation:** Não quebrar assinaturas públicas, "
+    "endpoints, contratos de dados ou workflows documentados sem atualização "
+    "coordenada dos consumidores e especificações.\n"
+    "4. **Fail-Fast & 12-Factor:** Pipelines e serviços devem falhar "
+    "imediatamente diante de erros e externalizar configurações via variáveis "
+    "de ambiente/segredos, sem valores hardcoded de tenant ou ambiente."
+)
+
+
+def extract_language_diff_blocks(diffs_content: str, language: str) -> str:
+    """Extrai blocos de diff correspondentes às extensões da linguagem alvo.
+
+    Args:
+        diffs_content: Texto integral do patch unificado.
+        language: Nome da linguagem alvo (ex: 'go', 'ruby', 'typescript', 'yaml').
+
+    Returns:
+        Patch filtrado contendo apenas blocos dos arquivos da linguagem, ou string vazia.
+    """
+    extensions = LANGUAGE_FILE_EXTENSIONS.get(language.strip().lower())
+    if not extensions:
+        return filter_diff_excluding_markdown(diffs_content)
+
+    blocks = split_diff_per_file(diffs_content)
+    matched_blocks: list[str] = []
+    for block in blocks:
+        path = diff_file_path(block).lower()
+        if path and any(path.endswith(ext) for ext in extensions):
+            matched_blocks.append(block)
+
+    if matched_blocks:
+        return "\n".join(matched_blocks)
+    if "+++ " not in diffs_content and "diff --git " not in diffs_content:
+        return diffs_content
+    return ""
+
+
+def collect_non_python_language_guidelines(language: str) -> str:
+    """Coleta diretrizes normativas aplicáveis a linguagens não-Python.
+
+    Combina as diretrizes universais de engenharia com os arquivos ``SKILL.md``
+    mapeados no catálogo para a linguagem quando disponíveis.
+
+    Args:
+        language: Nome da linguagem alvo (ex: 'go', 'ruby', 'typescript', 'yaml').
+
+    Returns:
+        Texto consolidado das diretrizes normativas para avaliação da linguagem.
+    """
+    sections: list[str] = [UNIVERSAL_LANGUAGE_GUIDELINES]
+    catalog_root = get_catalog_root()
+    skill_rel_paths = LANGUAGE_SKILL_PATHS.get(language.strip().lower(), ())
+    for rel_path in skill_rel_paths:
+        skill_file = catalog_root / rel_path
+        if skill_file.is_file():
+            skill_text = skill_file.read_text(encoding="utf-8").strip()
+            if skill_text:
+                sections.append(skill_text)
+    return "\n\n".join(sections)
+
+
+def check_non_python_diff_content(
+    diffs_content: str,
+    language: str,
+    effective_id: str,
+) -> tuple[str, str, JudgeEvaluation | None]:
+    """Verifica se há diffs da linguagem alvo e coleta suas diretrizes.
+
+    Args:
+        diffs_content: Conteúdo completo dos diffs.
+        language: Nome da linguagem alvo.
+        effective_id: Identificador da avaliação.
+
+    Returns:
+        Tupla com `lang_diff`, `guidelines` e `JudgeEvaluation` de skip quando
+        não houver arquivos da linguagem modificados no diff.
+    """
+    lang_diff = extract_language_diff_blocks(diffs_content, language)
+    if not lang_diff.strip():
+        return "", "", JudgeEvaluation(
+            spec_id=effective_id,
+            compliance_score=100,
+            status="APPROVED",
+            summary=f"Sem arquivos {language} modificados no diff para avaliar.",
+            violations=[],
+            recommendations=[],
+        )
+    guidelines = collect_non_python_language_guidelines(language)
+    return lang_diff, guidelines, None
+
+
 def execute_python_fluent_stage(
     stage_model: Any,
     fluent_guidelines: str,
@@ -2211,15 +2338,17 @@ def execute_python_fluent_stage(
     effective_id: str,
     *,
     apply_token_budget: bool = True,
+    language_label: str = "Python Fluente",
 ) -> JudgeEvaluation:
     """Executa a avaliação de um estágio com o modelo fornecido.
 
     Args:
         stage_model: Instância do modelo juiz.
         fluent_guidelines: Diretrizes normativas da linguagem.
-        python_diff: Diff de código Python.
+        python_diff: Diff de código da linguagem.
         effective_id: Identificador da especificação.
         apply_token_budget: Quando True (fallback Ollama), compacta contexto.
+        language_label: Rótulo da linguagem exibido em violações e recomendações.
 
     Returns:
         JudgeEvaluation consolidada para o estágio.
@@ -2232,12 +2361,19 @@ def execute_python_fluent_stage(
     )
     is_approved = bool(fluent_success and fluent_score >= 90)
     status = "APPROVED" if is_approved else "REJECTED"
-    violations = [] if is_approved else [f"[Python Fluente] {fluent_reason}"]
-    recommendations = (
-        ["Implementacao atende integralmente as diretrizes da linguagem."]
-        if is_approved
-        else ["Refatorar anti-padroes de Python conforme as specs ativadas."]
-    )
+    violations = [] if is_approved else [f"[{language_label}] {fluent_reason}"]
+    if is_approved:
+        recommendations = [
+            "Implementacao atende integralmente as diretrizes da linguagem."
+        ]
+    elif language_label == "Python Fluente":
+        recommendations = [
+            "Refatorar anti-padroes de Python conforme as specs ativadas."
+        ]
+    else:
+        recommendations = [
+            f"Refatorar anti-padroes de {language_label} conforme as diretrizes ativadas."
+        ]
     return JudgeEvaluation(
         spec_id=effective_id,
         compliance_score=fluent_score,
@@ -2255,16 +2391,19 @@ def run_python_stages_with_fallback(
     effective_id: str,
     primary_name: str,
     fallback_name: str,
+    *,
+    language_label: str = "Python Fluente",
 ) -> JudgeEvaluation:
-    """Executa a bateria de estágios de Python com fallback entre tiers de modelo.
+    """Executa a bateria de estágios da linguagem com fallback entre tiers de modelo.
 
     Args:
         stages: Lista de tuplas (nome_modelo, instancia_modelo, is_ollama_fallback).
         fluent_guidelines: Diretrizes coletadas.
-        python_diff: Diff Python sanitizado.
+        python_diff: Diff sanitizado da linguagem.
         effective_id: Identificador da especificação.
         primary_name: Nome do modelo primário.
         fallback_name: Nome do modelo de fallback.
+        language_label: Rótulo da linguagem exibido em violações e recomendações.
 
     Returns:
         JudgeEvaluation resultante da avaliação ou erro tratado.
@@ -2280,6 +2419,7 @@ def run_python_stages_with_fallback(
                 python_diff,
                 effective_id,
                 apply_token_budget=is_ollama,
+                language_label=language_label,
             )
         except Exception as stage_error:
             LOGGER.warning("Estagio do juiz de linguagem falhou; tentando proximo tier")
@@ -2325,9 +2465,6 @@ def evaluate_language_diff(
 
     Returns:
         Resultado estruturado do julgamento da linguagem em `JudgeEvaluation`.
-
-    Raises:
-        ValueError: Caso a linguagem especificada não seja suportada.
     """
     effective_id = spec_id if spec_id else f"LANG-{language.upper()}"
     diffs_content, early_eval = check_language_diff_preconditions(
@@ -2336,8 +2473,26 @@ def evaluate_language_diff(
     if early_eval is not None:
         return early_eval
 
+    primary_name = resolve_primary_judge_model(model)
+    fallback_name = fallback_model or resolve_fallback_judge_model()
+
     if language.lower() != "python":
-        raise ValueError(f"Linguagem não suportada para avaliação: {language}")
+        lang_diff, lang_guidelines, lang_eval = check_non_python_diff_content(
+            diffs_content, language, effective_id
+        )
+        if lang_eval is not None:
+            return lang_eval
+
+        stages = build_judge_evaluation_stages(base_url, api_key, model, fallback_model)
+        return run_python_stages_with_fallback(
+            stages=stages,
+            fluent_guidelines=lang_guidelines,
+            python_diff=lang_diff,
+            effective_id=effective_id,
+            primary_name=primary_name,
+            fallback_name=fallback_name,
+            language_label=language.upper(),
+        )
 
     python_diff, fluent_guidelines, py_eval = check_python_diff_content(
         diffs_content, effective_id
@@ -2345,8 +2500,6 @@ def evaluate_language_diff(
     if py_eval is not None:
         return py_eval
 
-    primary_name = resolve_primary_judge_model(model)
-    fallback_name = fallback_model or resolve_fallback_judge_model()
     stages = build_judge_evaluation_stages(base_url, api_key, model, fallback_model)
 
     return run_python_stages_with_fallback(
