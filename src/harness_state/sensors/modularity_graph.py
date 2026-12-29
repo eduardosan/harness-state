@@ -296,7 +296,12 @@ def unwrap_export_node(node: Any) -> Any:
 
 def classify_symbol_kind(node_type: str) -> str:
     """Mapeia tipo CST para categoria canônica (``function``, ``class``, ``method``)."""
-    if node_type in ("class_definition", "class_declaration", "type_declaration"):
+    if node_type in (
+        "class_definition",
+        "class_declaration",
+        "type_declaration",
+        "interface_declaration",
+    ):
         return "class"
     if node_type == "method_declaration":
         return "method"
@@ -528,13 +533,13 @@ class TreeSitterGraphExtractor:
                 symbol_id=name,
                 name=name,
                 kind=classify_symbol_kind(unwrapped.type),
-                start_line=int(unwrapped.start_point[0]) + 1,
+                start_line=int(raw_child.start_point[0]) + 1,
                 end_line=int(unwrapped.end_point[0]) + 1,
                 signature=extract_first_line_signature(unwrapped),
                 cognitive_complexity=count_cognitive_complexity(unwrapped),
             )
             nodes.append(sym_node)
-            symbol_refs[name] = collect_referenced_identifiers(unwrapped, name)
+            symbol_refs[name] = collect_referenced_identifiers(raw_child, name)
         return nodes, symbol_refs, imports
 
     def extract_file_graph(

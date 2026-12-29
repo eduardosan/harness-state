@@ -27,3 +27,6 @@ modularity:
     theta_h: 0.7
     history_window: 50
     min_commit_support: 2
+    leiden_min_cc: 15
+    declarative_type_ratio: 0.75
+    max_bulk_cluster_ratio: 0.6

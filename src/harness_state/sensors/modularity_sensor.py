@@ -66,6 +66,9 @@ class ModularityThresholds(BaseModel):
     theta_h: float = 0.7
     history_window: int = 50
     min_commit_support: int = 2
+    leiden_min_cc: int = 15
+    declarative_type_ratio: float = 0.75
+    max_bulk_cluster_ratio: float = 0.6
 
     def __repr__(self) -> str:
         """Representação informativa dos limiares."""
@@ -163,6 +166,24 @@ def build_cluster_summaries(
     return summaries
 
 
+def is_declarative_type_registry(
+    graph: SymbolDependencyGraph,
+    total_cc: int,
+    thresholds: ModularityThresholds,
+) -> bool:
+    """Identifica módulos puramente declarativos (DTOs/Enums/Interfaces) com baixo CC."""
+    if not graph.nodes or total_cc >= thresholds.theta_cc:
+        return False
+    if thresholds.declarative_type_ratio <= 0.0:
+        return False
+    declarative_count = sum(
+        1
+        for node in graph.nodes
+        if node.kind == "class" and node.cognitive_complexity <= 2
+    )
+    return (declarative_count / len(graph.nodes)) >= thresholds.declarative_type_ratio
+
+
 def evaluate_trigger_reasons(
     symbol_count: int,
     lcom4: int,
@@ -175,6 +196,7 @@ def evaluate_trigger_reasons(
     cluster_summaries: list[ClusterSummary],
     has_cycle: bool,
     thresholds: ModularityThresholds,
+    is_declarative_registry: bool = False,
 ) -> list[str]:
     """Implementa a função determinística ``τ(f)`` retornando razões de disparo."""
     if symbol_count < thresholds.v_min and not has_cycle:
@@ -182,11 +204,16 @@ def evaluate_trigger_reasons(
     reasons: list[str] = []
     if has_cycle:
         reasons.append("cycle")
-    non_trivial_components = sum(1 for comp in components if len(comp) >= 2)
-    if lcom4 >= 2 and non_trivial_components >= 2:
-        reasons.append("lcom4")
-    if len(communities) >= 2 and delta_q >= thresholds.theta_q:
-        reasons.append("leiden_delta_q")
+    if not is_declarative_registry:
+        non_trivial_components = sum(1 for comp in components if len(comp) >= 2)
+        if lcom4 >= 2 and non_trivial_components >= 2:
+            reasons.append("lcom4")
+        if (
+            len(communities) >= 2
+            and delta_q >= thresholds.theta_q
+            and (lcom4 >= 2 or total_cc >= thresholds.leiden_min_cc)
+        ):
+            reasons.append("leiden_delta_q")
     if ce > thresholds.theta_ce and density < thresholds.theta_rho:
         reasons.append("efferent_coupling")
     complex_clusters = sum(1 for item in cluster_summaries if item.cognitive_complexity > 10)
@@ -220,8 +247,9 @@ def evaluate_file_modularity(
     file_cycles: list[list[str]] = []
     if repo_dir is not None and package_adjacency is not None:
         mod_id = module_id_from_path(repo_dir, file_path)
-        ca, ce_internal, instability = compute_martin_metrics(mod_id, package_adjacency)
-        ce = max(ce_internal, len(graph.external_imports)) if ce_internal == 0 else ce_internal
+        ca, ce_internal, _ = compute_martin_metrics(mod_id, package_adjacency)
+        ce = len(graph.external_imports) if ce_internal == 0 else ce_internal
+        instability = (ce / (ca + ce)) if (ca + ce) > 0 else 0.0
         all_cycles = package_cycles if package_cycles is not None else compute_tarjan_scc(package_adjacency)
         file_cycles = [cyc for cyc in all_cycles if mod_id in cyc]
 
@@ -237,6 +265,7 @@ def evaluate_file_modularity(
         cluster_summaries=summaries,
         has_cycle=bool(file_cycles),
         thresholds=cfg,
+        is_declarative_registry=is_declarative_type_registry(graph, total_cc, cfg),
     )
 
     symbol_ranges = {
@@ -251,6 +280,7 @@ def evaluate_file_modularity(
             window=cfg.history_window,
             co_change_threshold=cfg.theta_h,
             min_support=cfg.min_commit_support,
+            max_bulk_cluster_ratio=cfg.max_bulk_cluster_ratio,
         )
         if repo_dir is not None
         else GitEvolutionReport(history_status="new_file")
