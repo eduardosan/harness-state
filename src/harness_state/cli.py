@@ -1,6 +1,7 @@
 """Interface de linha de comando para o harness-state."""
 
 import asyncio
+import dataclasses
 import json
 import subprocess
 from pathlib import Path
@@ -11,17 +12,21 @@ import yaml
 from rich.console import Console
 from rich.table import Table
 
+from harness_state.agents import AgentDetector, AgentSelector, DetectedAgent
 from harness_state.client import StateStore, StateStoreProtocol
 from harness_state.models import SpecRun, SubTask, TaskState
-from harness_state.orchestrator import parse_spec_with_waves
+from harness_state.orchestrator import HarnessOrchestrator, parse_spec_with_waves
 from harness_state.spec.discovery import SpecDiscoveryEngine
 from harness_state.spec.evolution import SpecEvolutionEngine
 from harness_state.spec.lifecycle import (
     approve_spec,
+    create_spec_draft,
     extract_yaml_frontmatter,
     resolve_spec_file_path,
+    resolve_specs_directory,
 )
 from harness_state.spec_parser import parse_spec_tasks
+from harness_state.workspace import find_manifest_path
 
 console = Console()
 
@@ -824,6 +829,258 @@ def run_spec_update(
 @main.group(name="spec")
 def spec_group() -> None:
     """Comandos para gerenciamento do ciclo de vida de especificações (SDD)."""
+
+
+def select_spec_pipeline_agent(
+    project_root: Path,
+    agent_name: str | None,
+    model_name: str | None,
+    ci: bool,
+) -> DetectedAgent | None:
+    """Detecta e seleciona o agente de IA para execução de pipeline de spec.
+
+    Args:
+        project_root: Raiz do módulo ou workspace local.
+        agent_name: Identificador explícito opcional do agente.
+        model_name: Modelo explícito opcional para sobrescrever o padrão.
+        ci: Indica execução não-interativa em CI/CD.
+
+    Returns:
+        `DetectedAgent` selecionado ou `None` se nenhum estiver disponível.
+
+    Raises:
+        click.ClickException: Quando o agente explicitamente solicitado não existe.
+    """
+    detector = AgentDetector()
+    selector = AgentSelector()
+    agents = detector.detect_all(project_root=project_root)
+    try:
+        chosen = selector.select(
+            agents,
+            requested_agent_id=agent_name,
+            ci_mode=ci,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if chosen is not None and model_name:
+        return dataclasses.replace(chosen, default_model=model_name)
+    return chosen
+
+
+def execute_spec_pipeline_cmd(
+    spec_target: str,
+    manifest_file: Path | None,
+    project_path: Path,
+    config_file: Path | None,
+    ci: bool,
+    agent_name: str | None,
+    model_name: str | None,
+    closure_only: bool = False,
+) -> None:
+    """Executa o orquestrador `HarnessOrchestrator` para `spec run` ou `spec finish`.
+
+    Args:
+        spec_target: Caminho ou identificador da especificação.
+        manifest_file: Caminho opcional do `manifest.yaml`.
+        project_path: Raiz do módulo ou workspace local.
+        config_file: Caminho opcional do `config.yaml`.
+        ci: Indica execução não-interativa em CI/CD.
+        agent_name: Agente explícito opcional.
+        model_name: Modelo explícito opcional.
+        closure_only: Quando verdadeiro, executa apenas o fechamento (Gate 5).
+
+    Raises:
+        click.ClickException: Quando o arquivo de especificação não é localizado.
+        SystemExit: Com código 1 quando a execução termina com falha não-bloqueada.
+    """
+    manifest = find_manifest_path(
+        workspace_root=project_path,
+        explicit_path=manifest_file,
+    )
+    resolved_file = resolve_spec_file_path(
+        spec_target=spec_target,
+        manifest_path=manifest,
+        workspace_root=project_path,
+    )
+    if resolved_file is None or not resolved_file.is_file():
+        raise click.ClickException(f"Arquivo ou ID {spec_target} não encontrado.")
+
+    chosen_agent = select_spec_pipeline_agent(project_path, agent_name, model_name, ci)
+    spec_hub_dir = manifest.parent if manifest is not None else None
+    orchestrator = HarnessOrchestrator(
+        project_root=project_path,
+        config_path=config_file,
+        spec_hub_dir=spec_hub_dir,
+    )
+    outcome = asyncio.run(
+        orchestrator.run_pipeline(
+            spec_path=resolved_file,
+            manifest_path=manifest,
+            ci_mode=ci,
+            auto_verify=True,
+            selected_agent=chosen_agent,
+            closure_only=closure_only,
+        )
+    )
+    task_label = outcome.active_task_id or "concluída"
+    console.print(
+        f"[bold green]✓[/bold green] Orquestrador `harness spec "
+        f"{'finish' if closure_only else 'run'}` para "
+        f"[bold cyan]{outcome.spec_id}[/bold cyan]: "
+        f"tarefa={task_label} | onda={outcome.wave} | "
+        f"status={outcome.task_status.value}"
+    )
+    if outcome.feedback:
+        console.print(outcome.feedback)
+    if (
+        outcome.task_status != TaskState.READY
+        and not outcome.all_waves_complete
+        and not outcome.blocked_by_dep
+        and not outcome.is_awaiting_closure
+    ):
+        raise SystemExit(1)
+
+
+@spec_group.command(name="start")
+@click.argument("title")
+@click.option(
+    "--dir",
+    "specs_dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório onde a spec será criada (padrão: spec-hub/specs)",
+)
+def spec_start_cmd(title: str, specs_dir: Path | None) -> None:
+    """Inicia uma nova especificação técnica (criação de rascunho em DRAFT)."""
+    manifest = find_manifest_path(workspace_root=Path("."))
+    resolved_dir = resolve_specs_directory(
+        specs_dir=specs_dir,
+        manifest_path=manifest,
+        workspace_root=Path("."),
+    )
+    spec_file = create_spec_draft(title=title, specs_dir=resolved_dir)
+    console.print(
+        "[bold green]✓[/bold green] Nova especificação criada: "
+        f"[bold cyan]{spec_file}[/bold cyan]"
+    )
+    console.print("  • Status inicial: [bold yellow]DRAFT[/bold yellow]")
+    console.print(
+        "  • Para aprovar após refinar com IA: "
+        f"[bold white]harness spec approve {spec_file}[/bold white]"
+    )
+
+
+@spec_group.command(name="run")
+@click.argument("spec_target", type=str)
+@click.option(
+    "--manifest",
+    "manifest_file",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Caminho opcional para o manifest.yaml do spec-hub",
+)
+@click.option(
+    "--path",
+    "project_path",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    help="Raiz do módulo local",
+)
+@click.option(
+    "--config",
+    "config_file",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Caminho opcional para o arquivo config.yaml local",
+)
+@click.option(
+    "--ci",
+    is_flag=True,
+    default=False,
+    help="Executa em modo CI/Remoto desatendido",
+)
+@click.option("--agent", "agent_name", default=None, help="Agente a executar.")
+@click.option("--model", "model_name", default=None, help="Modelo a usar.")
+def spec_run_cmd(
+    spec_target: str,
+    manifest_file: Path | None,
+    project_path: Path,
+    config_file: Path | None,
+    ci: bool,
+    agent_name: str | None,
+    model_name: str | None,
+) -> None:
+    """Executa o pipeline autônomo completo de ondas standalone."""
+    execute_spec_pipeline_cmd(
+        spec_target=spec_target,
+        manifest_file=manifest_file,
+        project_path=project_path,
+        config_file=config_file,
+        ci=ci,
+        agent_name=agent_name,
+        model_name=model_name,
+        closure_only=False,
+    )
+
+
+@spec_group.command(name="continue")
+@click.argument("spec_id")
+def spec_continue_cmd(spec_id: str) -> None:
+    """Continua a execução de uma spec após pausa ou bloqueio."""
+    asyncio.run(run_resume(spec_id=spec_id))
+
+
+@spec_group.command(name="finish")
+@click.argument("spec_target", type=str)
+@click.option(
+    "--manifest",
+    "manifest_file",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Caminho opcional para o manifest.yaml do spec-hub",
+)
+@click.option(
+    "--path",
+    "project_path",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    help="Raiz do módulo ou workspace local",
+)
+@click.option(
+    "--config",
+    "config_file",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Caminho opcional para o arquivo config.yaml local",
+)
+@click.option(
+    "--ci",
+    is_flag=True,
+    default=False,
+    help="Executa em modo CI/Remoto desatendido",
+)
+@click.option("--agent", "agent_name", default=None, help="Agente a executar.")
+@click.option("--model", "model_name", default=None, help="Modelo a usar.")
+def spec_finish_cmd(
+    spec_target: str,
+    manifest_file: Path | None,
+    project_path: Path,
+    config_file: Path | None,
+    ci: bool,
+    agent_name: str | None,
+    model_name: str | None,
+) -> None:
+    """Executa o fechamento transacional da spec (Gate 5, Langfuse, PRs)."""
+    execute_spec_pipeline_cmd(
+        spec_target=spec_target,
+        manifest_file=manifest_file,
+        project_path=project_path,
+        config_file=config_file,
+        ci=ci,
+        agent_name=agent_name,
+        model_name=model_name,
+        closure_only=True,
+    )
 
 
 @spec_group.command(name="update")
