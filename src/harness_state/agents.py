@@ -24,7 +24,7 @@ from harness_state.runtimes.pydantic_coder import (
 )
 
 OPENCODE_PROVIDER = "opencode"
-DEFAULT_OPENCODE_MODEL = f"{OPENCODE_PROVIDER}/glm-5.3-flash-free"
+DEFAULT_OPENCODE_MODEL = "opencode-go/deepseek-v4.1-flash"
 
 
 @dataclass(slots=True)
@@ -73,10 +73,10 @@ KNOWN_AGENTS: dict[str, AgentConfig] = {
     "opencode": AgentConfig(
         id="opencode",
         name="OpenCode",
-        default_model="glm-5.3-flash-free",
+        default_model="deepseek-v4.1-flash",
         supported_modes=["stream-json", "cli"],
         env_vars={
-            "OPENCODE_MODEL": "glm-5.3-flash-free",
+            "OPENCODE_MODEL": "deepseek-v4.1-flash",
             "OPENCODE_API_KEY": "",
         },
         capabilities=["stream-json", "continue"],

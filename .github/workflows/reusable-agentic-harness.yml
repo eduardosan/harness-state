@@ -96,7 +96,7 @@ on:
       llm_default_model:
         description: "Modelo LLM padrão do agente"
         required: false
-        default: "opencode/glm-5.3-flash-free"
+        default: "opencode-go/deepseek-v4.1-flash"
         type: string
       llm_judge_model:
         description: "Modelo LLM primário do Judge"

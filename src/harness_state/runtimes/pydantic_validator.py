@@ -31,7 +31,7 @@ from harness_state.runtimes.roles import (
     RolePermission,
 )
 
-VALIDATOR_DEFAULT_PRIMARY_MODEL = "opencode/glm-5.3-flash-free"
+VALIDATOR_DEFAULT_PRIMARY_MODEL = "opencode-go/deepseek-v4.1-flash"
 VALIDATOR_DEFAULT_FALLBACK_MODEL = "agentic-qwen"
 VALIDATOR_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 VALIDATOR_DEFAULT_API_KEY = "ollama"

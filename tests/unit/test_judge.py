@@ -121,7 +121,7 @@ def test_build_judge_model_defaults_to_opencode_free_tier(
     model = build_judge_model()
 
     assert model.get_model_name() == JUDGE_DEFAULT_MODEL
-    assert model.get_model_name() == "opencode/glm-5.3-flash-free"
+    assert model.get_model_name() == "opencode-go/deepseek-v4.1-flash"
 
 
 @patch("harness_state.judge.build_judge_model")
@@ -1790,4 +1790,55 @@ def test_evaluate_change_proposal_diff_evaluates_per_req_id(tmp_path: Path) -> N
     assert len(recorder.prompts) == 2
     assert "REQ-BG-01" in recorder.prompts[0]
     assert "REQ-BG-02" in recorder.prompts[1]
+
+
+@pytest.mark.spec("REQ-QG-01")
+@patch("harness_state.judge.collect_fluent_python_guidelines")
+@patch("harness_state.judge.build_judge_evaluation_stages")
+@patch("harness_state.judge.evaluate_fluent_python_stage")
+def test_evaluate_language_diff_uses_three_tier_stages_and_ollama_only_budget(
+    mock_evaluate_fluent: MagicMock,
+    mock_build_stages: MagicMock,
+    mock_collect_guidelines: MagicMock,
+    tmp_path: Path,
+) -> None:
+    """Business Rule: evaluate_language_diff delega para build_judge_evaluation_stages (opencode -> openrouter -> ollama) e aplica token budget apenas no fallback Ollama."""
+    diff_file = tmp_path / "python_tiers.patch"
+    diff_file.write_text(
+        "diff --git a/src/service.py b/src/service.py\n"
+        "--- a/src/service.py\n"
+        "+++ b/src/service.py\n"
+        "@@ -1,1 +1,2 @@\n"
+        "+def run() -> int:\n"
+        "+    return 1\n",
+        encoding="utf-8",
+    )
+
+    opencode_model = MagicMock(name="opencode")
+    openrouter_model = MagicMock(name="openrouter")
+    ollama_model = MagicMock(name="ollama")
+    mock_collect_guidelines.return_value = "### Regras\n- Tipagem estrita"
+    mock_build_stages.return_value = [
+        ("deepseek-v4.1-flash", opencode_model, False),
+        ("openrouter/free", openrouter_model, False),
+        ("agentic-qwen", ollama_model, True),
+    ]
+    mock_evaluate_fluent.side_effect = [
+        RuntimeError("OpenCode unavailable"),
+        RuntimeError("OpenRouter rate limit"),
+        (95, True, "Aprovado no fallback Ollama"),
+    ]
+
+    evaluation = evaluate_language_diff(
+        diffs_path=diff_file,
+        language="python",
+    )
+
+    assert evaluation.status == "APPROVED"
+    assert evaluation.compliance_score == 95
+    assert mock_build_stages.call_count == 1
+    assert mock_evaluate_fluent.call_count == 3
+    assert mock_evaluate_fluent.call_args_list[0].kwargs["apply_token_budget"] is False
+    assert mock_evaluate_fluent.call_args_list[1].kwargs["apply_token_budget"] is False
+    assert mock_evaluate_fluent.call_args_list[2].kwargs["apply_token_budget"] is True
 

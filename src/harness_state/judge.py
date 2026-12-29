@@ -55,7 +55,7 @@ FUNC_STAGE_ELIDED_MARKER = "... [linhas elididas] ..."
 # - Tier 2 (fallback): env `LLM_JUDGE_FALLBACK_MODEL`, acionada
 #   quando os recursos do tier 1 se esgotarem (cota, lock ou falha HTTP).
 # As constantes abaixo sao apenas ultimo recurso para ambientes sem config.
-JUDGE_DEFAULT_MODEL = "opencode/glm-5.3-flash-free"
+JUDGE_DEFAULT_MODEL = "opencode-go/deepseek-v4.1-flash"
 JUDGE_FALLBACK_MODEL = "agentic-qwen"
 
 
@@ -907,6 +907,8 @@ def evaluate_fluent_python_stage(
     python_diff: str,
     func_score: int = 100,
     func_success: bool = True,
+    *,
+    apply_token_budget: bool = True,
 ) -> tuple[int, bool, str]:
     """Executa a etapa de avaliação focada em Python Fluente via LLM.
 
@@ -916,14 +918,18 @@ def evaluate_fluent_python_stage(
         python_diff: Diff filtrado para código Python.
         func_score: Score funcional opcional de referência.
         func_success: Sucesso funcional opcional de referência.
+        apply_token_budget: Quando True (fallback Ollama), compacta diff e diretrizes.
 
     Returns:
         Tupla `(fluent_score, fluent_success, fluent_reason)`.
     """
     python_added = extract_added_lines(python_diff, file_suffix=".py")
     code_material = python_added if python_added.strip() else python_diff
-    compact_code = code_material[:4000]
-    compact_guidelines = FLUENT_STAGE_INPUT_PREAMBLE + fluent_guidelines[:3000]
+    compact_code = code_material[:4000] if apply_token_budget else code_material
+    guidelines_material = (
+        fluent_guidelines[:3000] if apply_token_budget else fluent_guidelines
+    )
+    compact_guidelines = FLUENT_STAGE_INPUT_PREAMBLE + guidelines_material
 
     fluent_metric = build_fluent_python_metric(model=judge_model)
     fluent_test_case = EvaluationCase(
@@ -2194,6 +2200,8 @@ def execute_python_fluent_stage(
     fluent_guidelines: str,
     python_diff: str,
     effective_id: str,
+    *,
+    apply_token_budget: bool = True,
 ) -> JudgeEvaluation:
     """Executa a avaliação de um estágio com o modelo fornecido.
 
@@ -2202,6 +2210,7 @@ def execute_python_fluent_stage(
         fluent_guidelines: Diretrizes normativas da linguagem.
         python_diff: Diff de código Python.
         effective_id: Identificador da especificação.
+        apply_token_budget: Quando True (fallback Ollama), compacta contexto.
 
     Returns:
         JudgeEvaluation consolidada para o estágio.
@@ -2210,6 +2219,7 @@ def execute_python_fluent_stage(
         judge_model=stage_model,
         fluent_guidelines=fluent_guidelines,
         python_diff=python_diff,
+        apply_token_budget=apply_token_budget,
     )
     is_approved = bool(fluent_success and fluent_score >= 90)
     status = "APPROVED" if is_approved else "REJECTED"
@@ -2230,7 +2240,7 @@ def execute_python_fluent_stage(
 
 
 def run_python_stages_with_fallback(
-    stages: list[tuple[str, Any]],
+    stages: list[tuple[str, Any, bool]],
     fluent_guidelines: str,
     python_diff: str,
     effective_id: str,
@@ -2240,7 +2250,7 @@ def run_python_stages_with_fallback(
     """Executa a bateria de estágios de Python com fallback entre tiers de modelo.
 
     Args:
-        stages: Lista de pares (nome_modelo, instancia_modelo).
+        stages: Lista de tuplas (nome_modelo, instancia_modelo, is_ollama_fallback).
         fluent_guidelines: Diretrizes coletadas.
         python_diff: Diff Python sanitizado.
         effective_id: Identificador da especificação.
@@ -2251,20 +2261,27 @@ def run_python_stages_with_fallback(
         JudgeEvaluation resultante da avaliação ou erro tratado.
     """
     last_error: Exception | None = None
-    for stage_index, (_, stage_model) in enumerate(stages):
+    last_stage_name = primary_name
+    for stage_index, (stage_name, stage_model, is_ollama) in enumerate(stages):
+        last_stage_name = stage_name
         try:
             return execute_python_fluent_stage(
-                stage_model, fluent_guidelines, python_diff, effective_id
+                stage_model,
+                fluent_guidelines,
+                python_diff,
+                effective_id,
+                apply_token_budget=is_ollama,
             )
         except Exception as stage_error:
             LOGGER.warning("Estagio do juiz de linguagem falhou; tentando proximo tier")
             LOGGER.debug("Detalhe da falha de linguagem", exc_info=True)
             last_error = stage_error
             if stage_index < len(stages) - 1:
+                next_name = stages[stage_index + 1][0]
                 print(
-                    f"[Language Judge Fallback] Recursos esgotados no tier padrao "
-                    f"({primary_name}): {stage_error}. "
-                    f"Reavaliando com {fallback_name}...",
+                    f"[Language Judge Fallback] Recursos esgotados no tier "
+                    f"({stage_name}): {stage_error}. "
+                    f"Reavaliando com {next_name}...",
                     file=sys.stderr,
                 )
 
@@ -2274,7 +2291,7 @@ def run_python_stages_with_fallback(
             "sem erro capturado."
         )
     report_judge_failure(effective_id, last_error)
-    return build_judge_error_evaluation(effective_id, fallback_name, last_error)
+    return build_judge_error_evaluation(effective_id, last_stage_name, last_error)
 
 
 def evaluate_language_diff(
@@ -2321,27 +2338,7 @@ def evaluate_language_diff(
 
     primary_name = resolve_primary_judge_model(model)
     fallback_name = fallback_model or resolve_fallback_judge_model()
-    stages: list[tuple[str, Any]] = [
-        (
-            primary_name,
-            build_judge_model(
-                base_url=base_url,
-                api_key=api_key,
-                model_name=model,
-            ),
-        )
-    ]
-    if fallback_name != primary_name:
-        stages.append(
-            (
-                fallback_name,
-                build_judge_model(
-                    base_url=base_url,
-                    api_key=api_key,
-                    model_name=fallback_name,
-                ),
-            )
-        )
+    stages = build_judge_evaluation_stages(base_url, api_key, model, fallback_model)
 
     return run_python_stages_with_fallback(
         stages=stages,
