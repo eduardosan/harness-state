@@ -2,7 +2,7 @@
 
 > **Documento Oficial da Estratégia-Alvo de Arquitetura e Governança do Ecossistema.**  
 > Formaliza o modelo de **Spec-Driven Development (SDD) Federado e Capability-First**, com **regras e motor desacoplados no `harness-state`**, **deploy e execução operacional nos flywheels**, **SSOT versionado no GitHub com cockpit visual no Obsidian (Git-Backed Vault)**, **orquestração multi-agente simétrica (CLI ↔ MCP)**, **garantia funcional bidirecional (`Spec ↔ Code`)** e **melhoria contínua orientada por bugs e telemetria**, aplicando os princípios de *Humans on the Loop* e *Cybernetic Regulation*.  
-> **Documento complementar (ciclo de bugs):** `./bug-lifecycle-sdd-flow.md`.
+> **Documentos complementares:** `./bug-lifecycle-sdd-flow.md` (ciclo de bugs) e `./modularity-coupling-theory.md` (teoria IEEE de acoplamento/modularidade — `CHG-012`).
 
 ---
 
@@ -21,8 +21,8 @@ A plataforma resolve o desenvolvimento distribuído entre múltiplos repositóri
 4. **Control Plane Único (`harness-mcp` + CLI) e Papéis Multi-Agente Enxutos:**
    - Para eliminar *instruction dilution* e assimetria entre CLI e interface conversacional, a plataforma separa regras em 3 camadas: **Invariantes Determinísticos** (0 tokens até falhar), **Orquestração de Estado** (fora do LLM) e **Role Briefs enxutos** (≤ 1.0k–3.5k tokens por papel).
    - O chat/IDE (via `harness-mcp`) e a CLI/CI/bots (via binário `harness`) consomem exatamente o mesmo motor Python no `harness-state`.
-5. **Defesa em 3 Camadas para Estilo e Regras de Linguagem (`Language Packs`):**
-   - Cada linguagem (`python`, `go`, `typescript`) é empacotada no `harness-state` com resumo enxuto (`core_rules`), roteador estático (`spec_router.py`), sensores determinísticos (AST/linter/tipos/complexidade) e revisão semântica condicional (`Idiom Reviewer` read-only acionado apenas quando sinais idiomáticos aparecem no diff).
+5. **Defesa em 4 Camadas para Modularidade e em 3 Camadas para Estilo (`Language Packs`):**
+   - Cada linguagem (`python`, `go`, `typescript`) é empacotada no `harness-state` com resumo enxuto (`core_rules`), roteador estático (`spec_router.py`), sensores determinísticos (AST/linter/tipos/complexidade), sensor agnóstico de modularidade e acoplamento (`modularity_sensor.py` via `Tree-sitter` + grafos + Git, 0-JVM / sem LiSA) e dois revisores condicionais `read-only`: **`Modularity Reviewer`** (educativo, macro-estrutura — executa **antes** para economizar tokens) e **`Idiom Reviewer`** (micro-idioma).
 6. **Garantia Funcional Determinística e Bidirecionalidade (`Spec ↔ Code`):**
    - Quatro travas determinísticas antecedem qualquer julgamento probabilístico: *Traceability Gate* (`@pytest.mark.spec("REQ-...")`), *Contract-to-AST Gate*, *Fail-First Proof* (`Red → Green`) e *AST Drift Sensor* (`CONTRACT_DRIFT` / `UNOWNED_CODE`). O LLM-as-a-Judge (**Pydantic AI** — `PydanticValidatorRunner` / `AgentRole.VERIFIER`, zero DeepEval) avalia a bateria negativa `FunctionalRuleBattery` sem truncar specs inteiras.
 7. **Estado Centralizado, Telemetria, Melhoria Contínua e Ambientes Herméticos:**
@@ -40,9 +40,9 @@ A plataforma resolve o desenvolvimento distribuído entre múltiplos repositóri
 │ 1. eduardosan/harness-state (Regras & Motor Desacoplado — AGPL-3.0, sanitizado)      │
 │    • Schemas de Living Capability Specs, Change Proposals e Bugs Unificados          │
 │    • Control Plane único: `harness-mcp` Server + CLI pública `harness`               │
-│    • 6+1 papéis multi-agente (`runtimes/roles.py`) + runtime `pydantic-ai`           │
+│    • 7+1 papéis multi-agente (`runtimes/roles.py`) + runtime `pydantic-ai`           │
 │    • Language Packs (`catalog/languages/{python,go,typescript}` + `spec_router.py`)  │
-│    • Sensores (`PYF*`, `@spec`, `AST↔contracts`, drift) + `learner.py` (auto-evolução│
+│    • Sensores (`PYF*`, `@spec`, `AST↔contracts`, drift, `modularity_sensor`) + `learner.py` │
 └──────────────────────────┬─────────────────────────────────┬─────────────────────────┘
                            │ instalado via uv/pip por 1..N flywheels
                            ▼                                 ▼
@@ -72,7 +72,7 @@ A plataforma resolve o desenvolvimento distribuído entre múltiplos repositóri
 
 | Componente / Repositório | Papel | O que DETÉM (SSOT) | O que NÃO faz |
 |---|---|---|---|
-| **`eduardosan/harness-state`** | Motor de regras desacoplado e instalável em múltiplos flywheels | Schemas SDD/BDD, máquina de estados, Control Plane (`harness-mcp` + CLI `harness`), definições dos papéis multi-agente, `Language Packs` (`fluent-python`, `python-style`, `SPEC-PY-01..13`, `spec_router.py`, sensores AST/complexidade), Traceability Gate, `AST ↔ contracts`, `drift_sensor.py`, motor unificado de bugs, motor de síntese de aprendizado (`learner.py`), gerador de `catalog.yaml` e `Dashboard.base`. | Não contém IPs privados, hostnames reais, workflows de runner específico, segredos nem allowlists de organização. |
+| **`eduardosan/harness-state`** | Motor de regras desacoplado e instalável em múltiplos flywheels | Schemas SDD/BDD, máquina de estados, Control Plane (`harness-mcp` + CLI `harness`), definições dos papéis multi-agente (`7+1`, incluindo `Modularity Reviewer`), `Language Packs` (`fluent-python`, `python-style`, `SPEC-PY-01..13`, `spec_router.py`, seção `modularity:`, sensores AST/complexidade e `modularity_sensor.py` via `Tree-sitter` sem LiSA), Traceability Gate, `AST ↔ contracts`, `drift_sensor.py`, motor unificado de bugs, motor de síntese de aprendizado (`learner.py`), gerador de `catalog.yaml` e `Dashboard.base`. | Não contém IPs privados, hostnames reais, workflows de runner específico, segredos nem allowlists de organização. |
 | **Flywheel de Deploy (`agentic-flywheel` ou equivalente)** | Camada de deploy, infra e execução operacional | Workflows CI/CD (`spec-dispatch.yml`, `agentic-harness.yml`, `cross-repo-gate.yml`, `capabilities-sync.yml`, `flywheel-learner.yml`), `Cloud Runner`, lock de concorrência (`flock`), WIF + Vendor Wheels, segredos/endpoints (Redis, ES, Langfuse, LLM), allowlists e workflows reutilizáveis. | Não duplica lógica de regras, schemas, sensores nem prompts base dos papéis — instala e consome `harness-state` pinado. |
 | **`<project>-spec-hub`** | SSOT de especificações e cockpit humano | `manifest.yaml` (grafo topológico, linguagens e `cloud_environments`), `products/*.md`, `capabilities/<id>/<id>.md` + `REQ-*.md`, `changes/active/*.md`, `changes/archive/`, `specs/archive/` (histórico legado), `catalog.yaml` e `Dashboard.base` (auto-gerados). | Não hospeda código de produção nem regras globais de linguagem; nunca usa Obsidian Sync/iCloud sobre `.git/`. |
 | **Repositórios Spokes** | Código-fonte e validação local | Código em `src/`, testes em `tests/` marcados com `@pytest.mark.spec("REQ-...")` (e `@pytest.mark.bug`), `.harness/spec-lock.json` (read-only), `justfile`, `Dockerfile` e `AGENTS.md`/`CLAUDE.md` enxuto (~25 linhas). | Não mantêm cópias Markdown editáveis de specs nem lógica de reconciliação H2/H3. |
@@ -324,8 +324,9 @@ flowchart TB
         A2["2. Spec Architect\n(changes/)"]
         A3["3. Test Engineer\n(tests/)"]
         A4["4. Coder\n(src/)"]
-        A5["5. Idiom Reviewer\n(condicional, read-only)"]
-        A6["6. Functional & Drift Verifier\n(read-only)"]
+        A4B["5. Modularity Reviewer\n(condicional, educativo, read-only)"]
+        A5["6. Idiom Reviewer\n(condicional, read-only)"]
+        A6["7. Functional & Drift Verifier\n(read-only)"]
     end
 
     subgraph Deploy["Flywheel de Deploy (Infraestrutura e CI/CD)"]
@@ -343,7 +344,8 @@ flowchart TB
     RUN --> CLI
     MCP <--> SM
     SM --> LP
-    SM --> A1 --> A2 --> A3 --> A4 --> A5 --> A6
+    SM --> A1 --> A2 --> A3 --> A4 --> A4B --> A5 --> A6
+    A4B -.->|"findings 'must' + coaching (max 1 volta)"| A4
     A5 -.->|"findings 'must' (max 2 voltas)"| A4
     A6 -.->|"escape_stage + eventos"| LRN
     LRN -.->|"PRs auditáveis HITL"| LP
@@ -355,39 +357,48 @@ flowchart TB
 - **No Chat/IDE:** O `AGENTS.md` / `CLAUDE.md` de cada repositório tem **~25 linhas**, declarando apenas o uso obrigatório do `harness-mcp` (provisionado por `harness mcp config --format opencode|mcp-json`, protegido em `.git/info/exclude`) e delegação por subagentes isolados com `get_role_brief(role, change_path)`.
 - **Na CLI / CI / Runner:** O orquestrador chama as **mesmas funções Python** do `harness-state`. No `reusable-agentic-harness.yml`, o runner faz checkout read-only do `spec_hub_repo`, gera configuração efêmera via `harness mcp config` e executa a cadeia de fallback **`opencode (MCP) → pydantic-coder (in-process com PydanticCoderRunner.attach_mcp_server) → aider`**.
 
-#### Os 6 Papéis Especializados
+#### Os 7 Papéis Especializados
 
 | Papel | Permissão de Escrita | Insumos no Contexto | Orçamento |
 |---|---|---|---|
 | **1. Navigator** | `read-only` | `catalog.yaml` (resumo) + pedido do usuário ou log curado | ~1.0k tokens |
 | **2. Spec Architect** | Apenas `spec-hub/changes/` | Capability alvo + `REQ-*.md` afetados + schema frontmatter/Gherkin (sem regras Python/Git) | ~1.5k tokens |
 | **3. Test Engineer** | Apenas `tests/` | Delta aprovado (`REQ-ID` + cenários) + `@pytest.mark.spec` + `Business Rule:` | ~1.2k tokens |
-| **4. Coder** | Apenas `src/` | Testes `Red` + contratos da Spec + Language Pack (`core_rules` + 1–2 specs roteadas por `spec_router.py`) + feedback curto de sensores | ~2.0–3.5k tokens |
-| **5. Idiom Reviewer** *(condicional)* | `read-only` | Apenas `git diff` + specs profundas dos grupos `A`–`E` ativados pelo `spec_router.py` | ~2.0–4.0k tokens |
-| **6. Functional & Drift Verifier** | `read-only` | Saída determinística (`pytest`, AST vs. contratos, traceability) + 1 `REQ-ID` por vez no LLM Judge | ~1.5k tokens |
+| **4. Coder** | Apenas `src/` | Testes `Red` + contratos da Spec + Language Pack (`core_rules` + prevenção modular Camada 4 + 1–2 specs roteadas por `spec_router.py`) + feedback curto de sensores | ~2.0–3.5k tokens |
+| **5. Modularity Reviewer** *(condicional, educativo — `CHG-012`)* | `read-only` | Apenas `ModularitySensorReport` (Camadas 2+3: `LCOM4`, Leiden `ΔQ`, `C_a/C_e/I`, Tarjan SCC, `CC_file`, *Divergent Change* e vetos `anti_split_pair`) + assinaturas/docstrings dos clusters + `LanguagePack.modularity` | ~2.0k tokens (0 se `SKIP`) |
+| **6. Idiom Reviewer** *(condicional)* | `read-only` | Apenas `git diff` + specs profundas dos grupos `A`–`E` ativados pelo `spec_router.py` (executa **após** `Modularity Reviewer`) | ~2.0–4.0k tokens |
+| **7. Functional & Drift Verifier** | `read-only` | Saída determinística (`pytest`, AST vs. contratos, traceability) + 1 `REQ-ID` por vez no LLM Judge | ~1.5k tokens |
 
 *(No fluxo de bugs, o papel adicional `RCA Investigator` concentra exclusivamente `rca_guidelines.md` e classifica `escape_stage` — detalhado em `./bug-lifecycle-sdd-flow.md` §4.)*
 
-#### Defesa em 3 Camadas para Estilo e Regras de Linguagem (`Language Packs`)
+#### Modularidade em 4 Camadas (`CHG-012`) & Defesa em 3 Camadas para Estilo (`Language Packs`)
 
-Os packs residem em `harness_state/catalog/languages/<lang>/` (`python`, `go`, `typescript`), expondo contrato único (`core_rules`, `router`, `deep_specs/`, `sensors`).
+Os packs residem em `harness_state/catalog/languages/<lang>/` (`python`, `go`, `typescript`), expondo contrato único (`core_rules`, `router`, `deep_specs/`, `sensors`, `modularity`). A fundamentação matemática completa (com 17 referências IEEE) está documentada em [`./modularity-coupling-theory.md`](./modularity-coupling-theory.md).
+
+**Ordem de menor consumo de tokens:** o `Modularity Reviewer` roda **após** os sensores determinísticos + `pytest Green` e **antes** do `Idiom Reviewer`, evitando revisar imports, `__all__`, tipagem e docstrings de arquivos monolíticos que ainda serão divididos. Quando o sensor retorna `τ(f) = SKIP`, o custo é **0 tokens**. Frameworks baseados em JVM/interpretação abstrata (ex.: LiSA) foram **excluídos** do *inner loop* (peso JVM + ausência de frontend oficial para TypeScript); a Camada 2 usa `GraphExtractor` (`Protocol`) + IR JSON `SymbolDependencyGraph` com `TreeSitterGraphExtractor` (0-JVM) como padrão.
 
 ```mermaid
 flowchart LR
-    CP["Control Plane (harness-state)\nInspeciona contratos e arquivos alvo\ncom spec_router.py"]
-    CP -->|"core_rules (~1.5k tokens)\n+ 1-2 SPEC-PY relevantes"| CODER["Coder Agent\n(Edita apenas src/)"]
-    CODER --> SENS["Camada 2: Sensores Determinísticos\nruff, isort, pyright strict,\nast_sensor (PYF000-007), complexipy <= 15"]
-    SENS -->|"Erro curto (0 tokens de LLM revisor)"| CODER
-    SENS -->|"100% Verde"| ROUTE{"spec_router.py\nno git diff"}
+    CP["Control Plane (harness-state)\nInspeciona contratos e arquivos alvo\ncom spec_router.py + prevenção modular"]
+    CP -->|"core_rules (~1.5k tokens)\n+ 1-2 SPEC-PY + prevenção C4"| CODER["Coder Agent\n(Edita apenas src/)"]
+    CODER --> SENS["Sensores Determinísticos + pytest Green\nruff, isort, pyright strict,\nast_sensor (PYF000-007), complexipy <= 15"]
+    SENS -->|"Erro curto (0 tokens de LLM)"| CODER
+    SENS -->|"100% Verde"| MODGATE{"modularity_sensor.py\n(Tree-sitter + Git, 0 tokens)\nτ(f) = SKIP | REVIEW"}
+    MODGATE -->|"REVIEW"| MODREV["Modularity Reviewer (Read-Only)\nParnas + Ousterhout + Connascence\n+ coaching behavioral_guidance"]
+    MODREV -->|"must + split_plan (max 1 volta)\npreservando fachada de contratos"| CODER
+    MODGATE -->|"SKIP"| ROUTE{"spec_router.py\nno git diff"}
+    MODREV -->|"keep / sem must"| ROUTE
     ROUTE -->|"Sem sinais idiomáticos"| VER["Functional & Drift Verifier"]
-    ROUTE -->|"Ativou grupos A..E"| REV["Camada 3: Idiom Reviewer\n(Read-Only: diff + SPEC-PY ativadas)"]
+    ROUTE -->|"Ativou grupos A..E"| REV["Idiom Reviewer\n(Read-Only: diff + SPEC-PY ativadas)"]
     REV -->|"Findings 'must' (max 2 voltas)"| CODER
     REV -->|"Aprovado"| VER
 ```
 
-1. **Camada 1 — Prevenção Leve no `Coder` (Just-in-Time):** carrega sempre `fluent-python/SKILL.md` (55 linhas) + `python-style/SKILL.md` (21 linhas) e injeta dinamicamente apenas as `SPEC-PY-*` pertinentes.
-2. **Camada 2 — Sensores Determinísticos (Zero LLM):** `ruff`, `isort`, `pyright --strict`, `ast_sensor.py` (`PYF000`–`PYF007`), `complexipy <= 15` e docstrings Google Style rodam via `verify_code()` no inner loop.
-3. **Camada 3 — `Idiom Reviewer` Condicional (`read-only`):** acionado somente quando `spec_router.py` detecta sinais dos grupos `A`–`E` nas linhas adicionadas do `git diff`. Retorna JSON estruturado (`file`, `line`, `rule_id`, `severity: must | nit`, `idiomatic_fix`); apenas itens `must` retornam ao `Coder` (máx. 2 iterações).
+1. **Camada 1 — Prevenção Leve no `Coder` (Just-in-Time):** carrega sempre `fluent-python/SKILL.md` (55 linhas) + `python-style/SKILL.md` (21 linhas) + regras curtas de fronteira modular (`LanguagePack.modularity.prevention_rule_path`) e injeta dinamicamente apenas as `SPEC-PY-*` pertinentes.
+2. **Camada 2 — Sensores Determinísticos (Zero LLM):** `ruff`, `isort`, `pyright --strict`, `ast_sensor.py` (`PYF000`–`PYF007`), `complexipy <= 15`, docstrings Google Style e **`modularity_sensor.py`** (`TreeSitterGraphExtractor` + Git: `LCOM4`, Leiden `ΔQ`, `C_a/C_e/I`, Tarjan SCC, *Divergent Change* e *Co-Change Coupling*) rodam via `verify_code()` / `run_sensors()` no inner loop.
+3. **Camada 3 — Revisores Condicionais (`read-only`):**
+   - **`Modularity Reviewer` (macro-estrutura, educativo):** acionado somente se `τ(f) = REVIEW`. Aplica os filtros de Parnas, Ousterhout e Connascence, respeita vetos `anti_split_pair` do Git e devolve `ModularityReviewVerdict` com `why_split`, `why_keep_together`, `split_plan` (exigindo re-export em fachada se mover contrato público) e **`behavioral_guidance`** (`do`, `dont`, `rationale`). Máx. 1 volta com o `Coder` seguida de revalidação determinística/`Green`.
+   - **`Idiom Reviewer` (micro-idioma):** acionado somente após a modularização quando `spec_router.py` detecta sinais dos grupos `A`–`E` nas linhas adicionadas do `git diff`. Retorna JSON estruturado (`file`, `line`, `rule_id`, `severity: must | nit`, `idiomatic_fix`); apenas itens `must` retornam ao `Coder` (máx. 2 iterações).
 
 #### Contrato do Control Plane (`harness-mcp` — 11 Tools ↔ CLI)
 
@@ -457,7 +468,7 @@ change:<change_id>
 
 - **Interno (`Cloud Runner`):** `<ES_INTERNAL_URL>`.
 - **Externo (Local / Spoke CI):** `<ES_EXTERNAL_URL>` com Bearer Token `ES_TOKEN`.
-- **Eventos indexados:** violações de sensores (`PYF*`, `complexipy`, `CONTRACT_DRIFT`, `UNOWNED_CODE`, `Idiom Reviewer`), vereditos do Judge por `REQ-ID` e eventos estruturados de bugs/RCAs (`escape_stage`, `ishikawa_axis`, `capability`, `root_cause_category`) — alimentando o motor de melhoria contínua (§5).
+- **Eventos indexados:** violações de sensores (`PYF*`, `complexipy`, `CONTRACT_DRIFT`, `UNOWNED_CODE`, `modularity_sensor`, findings `must` do `Modularity Reviewer` e `Idiom Reviewer`), vereditos do Judge por `REQ-ID` e eventos estruturados de bugs/RCAs (`escape_stage`, `ishikawa_axis`, `capability`, `root_cause_category`) — alimentando o motor de melhoria contínua (§5).
 
 #### Governança de Prompts (Langfuse SSOT)
 
@@ -477,7 +488,7 @@ change:<change_id>
 | **1** | **`init`** | Detecta linguagens, instala hooks/`justfile`/`.harness/` e `AGENTS.md` enxuto (~25 linhas). | `harness init` + servidor `harness-mcp` ativo. | `harness init --ci` após clonar spoke. |
 | **2** | **`propose / plan`** | `Navigator` localiza `capability` + `REQ-ID`; `Spec Architect` gera `changes/active/<CHG\|BUG>.md`; calcula ondas (`manifest.yaml`); grava `.harness/spec-lock.json` e estado no Redis. | `propose_change` / `harness cap change` (PR no hub + issues *sem* `agent-run`). | PR/merge em `changes/active/` dispara `spec-dispatch.yml` (issues *com* `agent-run` na Onda 1). |
 | **3** | **`implement`** | Executa `Test Engineer` (`Red`) → `Coder` (`Language Pack` dinâmico até `Green`) por ondas topológicas. | Subagentes isolados com `get_role_brief` ou `harness change run <id>`. | `agentic-harness.yml` sob lock de concorrência (`pydantic-coder` ou headless). |
-| **4** | **`verify`** | Executa sensores determinísticos (`ruff`, `isort`, `pyright`, `ast_sensor`, `complexipy`, `pytest`, Traceability) e `Idiom Reviewer` condicional (`A`–`E`). | `verify_code` / `harness change verify <id>` + abre PR no spoke. | Mesmo `just verify` + `Idiom Reviewer`; abre PR e marca `READY` no Redis. |
+| **4** | **`verify`** | Executa sensores determinísticos (`ruff`, `isort`, `pyright`, `ast_sensor`, `complexipy`, `modularity_sensor`, `pytest`, Traceability), `Modularity Reviewer` condicional/educativo (`CHG-012`) e `Idiom Reviewer` condicional (`A`–`E`). | `verify_code` / `harness change verify <id>` + abre PR no spoke. | Mesmo `just verify` + `Modularity Reviewer` + `Idiom Reviewer`; abre PR e marca `READY` no Redis. |
 | **5** | **`gate`** | Executa as 4 travas (`Traceability`, `AST ↔ contracts`, `Fail-First`, `Drift`), Judge por `REQ-ID` e promoção Langfuse (`production`). | Confirmação `[y/N]` no terminal (retém estado `AWAITING_CLOSE` se recusado). | `cross-repo-gate.yml` no `Cloud Runner`. |
 | **6** | **`consolidate`** | Aplica delta de `changes/active/` em `capabilities/`, arquiva em `changes/archive/`, regenera `catalog.yaml` e `Dashboard.base`, emite telemetria (`escape_stage` em bugs) e fecha Issues. | Automático ao confirmar Gate 5. | Automático após merge transacional no Gate 5. |
 
@@ -501,7 +512,7 @@ flowchart TD
         G1 --> L3["gh repo create + clone + init"]
         L2 -- Não --> G2
         L3 --> G2
-        G2 --> L4["Test Engineer -> Coder -> Idiom Reviewer"]
+        G2 --> L4["Test Engineer -> Coder -> Modularity Reviewer -> Idiom Reviewer"]
         L4 -- OK --> G3
         L4 -- Falha --> G4
         G4 --> L4
@@ -555,7 +566,7 @@ sequenceDiagram
     MCP->>Spoke2: Grava `.harness/spec-lock.json` (read-only, SHA do hub)
 
     Note over MCP,Spoke1: Onda 1 (Subagentes isolados)
-    MCP->>Spoke1: Test Engineer (Red) -> Coder (Language Pack) -> Idiom Reviewer
+    MCP->>Spoke1: Test Engineer (Red) -> Coder (Language Pack) -> Modularity Reviewer (cond.) -> Idiom Reviewer (cond.)
     opt Necessidade de ajuste de contrato
         MCP->>Hub: `propose_spec_amendment` na branch do hub (nunca edita lockfile)
     end
@@ -647,8 +658,8 @@ sequenceDiagram
     Spoke1->>Spoke1: `.github/workflows/agent.yml` (WIF + vendor-wheels)
     Spoke1->>Runner: `repository_dispatch` -> `agentic-harness.yml`
     Runner->>Runner: Lock de concorrência, injeta `UV_FIND_LINKS`, `harness init --ci`
-    Runner->>Runner: `harness change run CHG-015 --ci` (6 papéis; fallback configurado)
-    Runner->>Spoke1: Sensores + Drift + Idiom Reviewer OK -> abre PR
+    Runner->>Runner: `harness change run CHG-015 --ci` (7 papéis; fallback configurado)
+    Runner->>Spoke1: Sensores + Drift + Modularity Reviewer + Idiom Reviewer OK -> abre PR
     Runner->>Redis: Atualiza Onda 1 -> READY (release desbloqueia Onda 2)
 
     Redis->>Spoke2: Adiciona `agent-run` na Issue Onda 2
@@ -723,7 +734,7 @@ Todo defeito identificado e toda violação recorrente de sensor alimentam um **
 ```mermaid
 flowchart LR
     BUG["Bug Resolvido\n(changes/archive/BUG-XXX.md)"] --> ESC["Cadência 1: RCA + harness bug finish\n(escape_stage, ishikawa_axis,\nroot_cause_category, proposed_prevention)"]
-    SENS["Execuções de Sensores\n(PYF*, complexipy, CONTRACT_DRIFT,\nIdiom Reviewer)"] --> ES["Backend de Telemetria\n(Elasticsearch: harness-sensor-telemetry)"]
+    SENS["Execuções de Sensores\n(PYF*, complexipy, CONTRACT_DRIFT,\nModularity/Idiom Reviewer)"] --> ES["Backend de Telemetria\n(Elasticsearch: harness-sensor-telemetry)"]
     ESC --> ES
     ES --> LRN["Cadência 2: harness_state.learner\n(harness learn synthesize --days 7)\nPrioridades 1 -> 4"]
     LRN --> WF["flywheel-learner.yml (Cloud Runner)\nExecução Agendada (HITL)"]
