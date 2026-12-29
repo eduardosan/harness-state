@@ -1070,3 +1070,38 @@ def test_create_github_app_token_uses_client_id_not_deprecated_app_id() -> None:
     assert violations == [], "\n".join(violations)
 
 
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_spec_ci_skips_when_tests_evals_directory_absent() -> None:
+    """Business Rule: reusable-spec-ci dispensa evals locais e cache quando tests/evals está ausente."""
+    from harness_state.sensors.cicd_sensor import CICDValidator
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-spec-ci.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+
+    assert 'if [ -d "tests/evals" ]; then' in raw
+    assert "has_evals=true" in raw
+    assert "has_evals=false" in raw
+
+    parsed = yaml.safe_load(raw)
+    steps = parsed["jobs"]["guidelines-eval"]["steps"]
+    steps_by_name = {step.get("name"): step for step in steps if isinstance(step, dict)}
+
+    for step_name in (
+        "Sincronizar Dependências com uv",
+        "Cache de Resultados dos Evals",
+        "Executar Avaliação de Diretrizes (Pydantic AI)",
+        "Confirmar Evals (Cache Hit)",
+    ):
+        condition = str(steps_by_name[step_name].get("if", ""))
+        assert "steps.guideline-hash.outputs.has_evals == 'true'" in condition, (
+            f"Step '{step_name}' deve ser condicionado a has_evals == 'true'."
+        )
+
+    assert "Confirmar Ausência de Suíte Local de Evals" in steps_by_name
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == [], f"reusable-spec-ci.yml: {validator.violations}"
+
+
