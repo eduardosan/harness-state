@@ -1,8 +1,24 @@
 """Testes unitários para ciclo de vida e aprovação de specs."""
 
+import ast
 from pathlib import Path
 
+import pytest
+
+from harness_state import orchestrator
 from harness_state.models import SpecRun, SubTask, TaskState
+from harness_state.sensors.modularity_graph import (
+    TreeSitterGraphExtractor,
+    compute_tarjan_scc,
+)
+from harness_state.spec import (
+    authoring,
+    consolidation,
+    lifecycle,
+    prompt_discovery,
+    proposals,
+    wave_parser,
+)
 from harness_state.spec.lifecycle import (
     approve_spec,
     build_spec_refine_prompt,
@@ -420,4 +436,42 @@ def test_match_canonical_prompt_does_not_overwrite_declared_name_with_generic_in
 
     canonical = match_canonical_prompt(declared, discovered, clean_short)
     assert canonical == declared
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_modularity_facade_preserves_orchestrator_and_lifecycle_reexports() -> None:
+    """Business Rule: Fachadas orchestrator e spec.lifecycle preservam re-exports e mantêm contratos definidos diretamente na AST da fachada."""
+    for name in wave_parser.__all__:
+        assert getattr(orchestrator, name) is getattr(wave_parser, name)
+
+    for source_mod in (proposals, prompt_discovery, authoring, consolidation):
+        for name in source_mod.__all__:
+            assert getattr(lifecycle, name) is getattr(source_mod, name)
+
+    lifecycle_path = Path(lifecycle.__file__ or "")
+    tree = ast.parse(lifecycle_path.read_text(encoding="utf-8"))
+    defined_names = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    contracted = {
+        "create_change_proposal",
+        "generate_spec_lockfile",
+        "enrich_spec_lockfile",
+        "consolidate_change_proposal",
+    }
+    assert contracted.issubset(defined_names)
+
+
+@pytest.mark.spec("REQ-AR-05")
+def test_spec_and_orchestrator_package_graph_has_zero_cycles() -> None:
+    """Business Rule: A decomposição de orchestrator e spec.lifecycle mantém o grafo de pacotes 100% acíclico (ADP)."""
+    repo_root = Path(__file__).resolve().parents[2]
+    adjacency = TreeSitterGraphExtractor().extract_package_graph(
+        repo_root / "src",
+        language="python",
+    )
+    cycles = compute_tarjan_scc(adjacency)
+    assert cycles == []
 
