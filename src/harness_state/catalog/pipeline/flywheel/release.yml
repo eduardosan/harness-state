@@ -29,6 +29,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -43,6 +44,10 @@ jobs:
       fast: true
       slackbot_repo: ${{ vars.SLACKBOT_REPO }}
       judge_override_reason: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_override_reason || '' }}
+      gcp_artifact_registry: ${{ vars.GCP_ARTIFACT_REGISTRY || '' }}
+      gcp_wif_provider: ${{ vars.GCP_WIF_PROVIDER || '' }}
+      gcp_wif_sa_email: ${{ vars.GCP_WIF_SA_EMAIL || '' }}
+      gcp_judge_image_name: ${{ vars.GCP_JUDGE_IMAGE_NAME || 'harness-judge' }}
     secrets:
       OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
