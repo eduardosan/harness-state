@@ -11,13 +11,41 @@ A saída segue o formato padronizado (arquivo:linha:coluna: CODIGO mensagem)
 para consumo direto pelo format_feedback.sh e verificação canônica just verify.
 """
 
-import fnmatch
 import os
 import re
-import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from harness_state.sensors.config_git_filter import (
+    get_git_tracked_files,
+    is_ignored_by_git,
+    is_tracked_by_git,
+    parse_gitignore_rules,
+    read_ignore_file_rules,
+    should_skip_git_ignored_file,
+)
+
+__all__ = [
+    "ConfigViolation",
+    "build_forbidden_file_violation",
+    "check_forbidden_files",
+    "find_forbidden_pattern_matches",
+    "get_git_tracked_files",
+    "is_ignored_by_git",
+    "is_prompt_file",
+    "is_scannable_config_file",
+    "is_test_file",
+    "is_tracked_by_git",
+    "main",
+    "parse_gitignore_rules",
+    "read_ignore_file_rules",
+    "run_config_sensor",
+    "scan_file_for_config_violations",
+    "scan_line_for_config_violations",
+    "should_inspect_forbidden_candidate",
+    "should_skip_git_ignored_file",
+]
 
 FORBIDDEN_FILE_PATTERNS = [
     ".env",
@@ -99,7 +127,6 @@ EXCLUDED_FILENAMES = {
 
 EXCLUDED_PROMPT_DIRS = {"prompt", "prompts"}
 
-
 @dataclass(slots=True)
 class ConfigViolation:
     """Violação de higiene de configuração.
@@ -124,98 +151,6 @@ class ConfigViolation:
             f"{self.file_path}:{self.line_number}:{self.col_number}: "
             f"{self.code} {self.message}"
         )
-
-
-def read_ignore_file_rules(ignore_file: Path) -> list[str]:
-    """Lê regras não vazias e não comentadas de um arquivo ignore do Git."""
-    if not ignore_file.is_file():
-        return []
-    rules: list[str] = []
-    try:
-        for line in ignore_file.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped and not stripped.startswith("#"):
-                rules.append(stripped)
-    except OSError:
-        return []
-    return rules
-
-
-def parse_gitignore_rules(root_dir: Path) -> list[str]:
-    """Lê e compila regras ativas de `.gitignore` e `.git/info/exclude`."""
-    rules = read_ignore_file_rules(root_dir / ".gitignore")
-    rules.extend(read_ignore_file_rules(root_dir / ".git" / "info" / "exclude"))
-    return rules
-
-
-def get_git_tracked_files(root_dir: Path) -> set[str]:
-    """Obtém caminhos relativos rastreados lendo o índice do Git de forma pura."""
-    index_path = root_dir / ".git" / "index"
-    if not index_path.is_file():
-        return set()
-    try:
-        data = index_path.read_bytes()
-        if len(data) < 12 or data[:4] != b"DIRC":
-            return set()
-        _, num_entries = struct.unpack(">II", data[4:12])
-        pos = 12
-        files: set[str] = set()
-        for _ in range(num_entries):
-            if pos + 62 > len(data):
-                break
-            pos += 62
-            null_pos = data.find(b"\x00", pos)
-            if null_pos == -1:
-                break
-            path_bytes = data[pos:null_pos]
-            files.add(path_bytes.decode("utf-8", errors="replace"))
-            entry_len = 62 + len(path_bytes) + 1
-            padding = (8 - (entry_len % 8)) % 8
-            pos = null_pos + 1 + padding
-        return files
-    except (OSError, struct.error, ValueError):
-        return set()
-
-
-def is_tracked_by_git(file_path: Path, root_dir: Path) -> bool:
-    """Verifica se o arquivo está rastreado no repositório Git."""
-    try:
-        rel_str = file_path.relative_to(root_dir).as_posix()
-        tracked = get_git_tracked_files(root_dir)
-        return rel_str in tracked
-    except (ValueError, OSError):
-        return False
-
-
-def is_ignored_by_git(file_path: Path, root_dir: Path) -> bool:
-    """Verifica se o arquivo está adequadamente ignorado no .gitignore."""
-    try:
-        rel_path = file_path.relative_to(root_dir)
-    except ValueError:
-        return False
-
-    rules = parse_gitignore_rules(root_dir)
-    if not rules:
-        return False
-
-    path_str = rel_path.as_posix()
-    file_name = file_path.name
-
-    for rule in rules:
-        clean_rule = rule.lstrip("/")
-        if rule.endswith("/"):
-            dir_name = clean_rule.rstrip("/")
-            if dir_name in rel_path.parts:
-                return True
-        elif (
-            fnmatch.fnmatch(path_str, clean_rule)
-            or fnmatch.fnmatch(file_name, clean_rule)
-            or (clean_rule.startswith("*") and fnmatch.fnmatch(file_name, clean_rule))
-        ):
-            return True
-
-    return False
-
 
 def build_forbidden_file_violation(
     match: Path,
@@ -264,13 +199,11 @@ def build_forbidden_file_violation(
 
     return None
 
-
 def find_forbidden_pattern_matches(root_dir: Path, pattern: str) -> list[Path]:
     """Busca arquivos correspondentes a um padrão proibido na raiz ou árvore."""
     if "/" in pattern:
         return list(root_dir.glob(pattern))
     return list(root_dir.glob(pattern)) + list(root_dir.rglob(pattern))
-
 
 def should_inspect_forbidden_candidate(
     match: Path,
@@ -287,7 +220,6 @@ def should_inspect_forbidden_candidate(
         return None
     seen_paths.add(rel_path)
     return rel_path
-
 
 def check_forbidden_files(root_dir: Path) -> list[ConfigViolation]:
     """Varre a raiz e subdiretórios procurando por arquivos proibidos de configuração."""
@@ -307,7 +239,6 @@ def check_forbidden_files(root_dir: Path) -> list[ConfigViolation]:
                 violations.append(violation)
     return violations
 
-
 def is_test_file(rel_path: Path) -> bool:
     """Verifica se o arquivo pertence à suíte ou diretório de testes."""
     parts = rel_path.parts
@@ -315,7 +246,6 @@ def is_test_file(rel_path: Path) -> bool:
         return True
     fname = rel_path.name
     return fname.startswith("test_") or fname.endswith("_test.py")
-
 
 def scan_line_for_config_violations(
     line: str,
@@ -390,7 +320,6 @@ def scan_line_for_config_violations(
 
     return line_violations
 
-
 def scan_file_for_config_violations(
     file_path: Path, root_dir: Path
 ) -> list[ConfigViolation]:
@@ -412,13 +341,11 @@ def scan_file_for_config_violations(
 
     return violations
 
-
 def is_prompt_file(file_path: Path) -> bool:
     """Verifica se o arquivo pertence a prompts ou testes de prompts."""
     if any(part.lower() in EXCLUDED_PROMPT_DIRS for part in file_path.parts[:-1]):
         return True
     return "prompt" in file_path.stem.lower()
-
 
 def is_scannable_config_file(file_path: Path) -> bool:
     """Verifica se um arquivo deve ser inspecionado pelo sensor de configuração."""
@@ -427,25 +354,6 @@ def is_scannable_config_file(file_path: Path) -> bool:
     if file_path.name in EXCLUDED_FILENAMES:
         return False
     return not is_prompt_file(file_path)
-
-
-def should_skip_git_ignored_file(
-    file_path: Path,
-    root_dir: Path,
-    tracked_files: set[str],
-    git_present: bool,
-) -> bool:
-    """Indica se um arquivo não rastreado deve ser pulado por estar ignorado pelo Git."""
-    if not git_present:
-        return False
-    try:
-        rel_str = file_path.relative_to(root_dir).as_posix()
-    except ValueError:
-        return False
-    if rel_str in tracked_files:
-        return False
-    return is_ignored_by_git(file_path, root_dir)
-
 
 def run_config_sensor(root_dir: Path) -> list[ConfigViolation]:
     """Executa varredura completa de higiene de configuração no repositório."""
@@ -471,7 +379,6 @@ def run_config_sensor(root_dir: Path) -> list[ConfigViolation]:
 
     return violations
 
-
 def main() -> int:
     """Ponto de entrada para execução CLI do sensor de configuração."""
     target_dir = (
@@ -483,7 +390,6 @@ def main() -> int:
         print(violation.format_output())
 
     return 1 if violations else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
