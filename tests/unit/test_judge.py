@@ -1842,3 +1842,84 @@ def test_evaluate_language_diff_uses_three_tier_stages_and_ollama_only_budget(
     assert mock_evaluate_fluent.call_args_list[1].kwargs["apply_token_budget"] is False
     assert mock_evaluate_fluent.call_args_list[2].kwargs["apply_token_budget"] is True
 
+
+@pytest.mark.spec("REQ-QG-01")
+@pytest.mark.bug("run-52439936308")
+def test_build_judge_evaluation_stages_wraps_all_tiers_in_pydantic_judge_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: Todos os estágios de build_judge_evaluation_stages retornam PydanticJudgeModel com model_override para evitar AttributeError em to_validator_runner."""
+    from harness_state.judge import PydanticRuleMetric, build_judge_evaluation_stages
+    from harness_state.runtimes.pydantic_validator import RuleVerdict
+
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-opencode-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    monkeypatch.setenv("LLM_JUDGE_MODEL", "opencode-go/deepseek-v4.1-flash")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODEL", "agentic-qwen")
+
+    stages = build_judge_evaluation_stages(
+        "",
+        "",
+        "opencode-go/deepseek-v4.1-flash",
+        "agentic-qwen",
+    )
+
+    assert len(stages) == 3
+    assert [(name, is_ollama) for name, _, is_ollama in stages] == [
+        ("deepseek-v4.1-flash", False),
+        ("openrouter/free", False),
+        ("agentic-qwen", True),
+    ]
+    for _name, stage_model, _is_ollama in stages:
+        assert isinstance(stage_model, PydanticJudgeModel)
+        assert stage_model.model_override is not None
+        runner = stage_model.to_validator_runner()
+        assert isinstance(runner, PydanticValidatorRunner)
+        assert runner.model_override is stage_model.model_override
+
+    with patch(
+        "harness_state.runtimes.pydantic_validator.run_typed_agent",
+        return_value=RuleVerdict(rule_name="r", passed=True, score=100, reason="ok"),
+    ) as mock_run_agent:
+        metric = PydanticRuleMetric(
+            name="r",
+            criteria="c",
+            evaluation_steps=[],
+            model=stages[0][1],
+        )
+        metric.measure(EvaluationCase(input="in", actual_output="out"))
+
+    assert metric.is_successful() is True
+    assert mock_run_agent.call_count == 1
+    assert mock_run_agent.call_args.args[0] is stages[0][1].model_override
+
+
+@pytest.mark.spec("REQ-QG-01")
+@pytest.mark.bug("run-52439936308")
+def test_validator_runner_model_override_fails_fast_without_retrying_tiers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: Quando PydanticValidatorRunner recebe model_override, uma falha propaga imediatamente na primeira tentativa sem repetir o mesmo override nos outros tiers."""
+    from harness_state.runtimes.pydantic_validator import RuleVerdict
+
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-opencode-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+
+    override_model = MagicMock(name="tier-pinned-model")
+    runner = PydanticValidatorRunner(model_override=override_model)
+
+    with (
+        patch(
+            "harness_state.runtimes.pydantic_validator.run_typed_agent",
+            side_effect=RuntimeError("tier timeout"),
+        ) as mock_run_agent,
+        pytest.raises(RuntimeError, match="tier timeout"),
+    ):
+        runner._run_with_fallback(
+            RuleVerdict,
+            "system",
+            "user",
+        )
+
+    assert mock_run_agent.call_count == 1
+
