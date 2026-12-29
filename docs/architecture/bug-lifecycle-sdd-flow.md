@@ -2,7 +2,7 @@
 
 > **Documento Oficial da Estratégia-Alvo de Engenharia de Defeitos (SDD).**  
 > Formaliza o ciclo unificado de triagem, reprodução Fail-First (TDD `Red`), análise de causa raiz (RCA), correção multi-agente, reconciliação com as **Living Capability Specs** e **melhoria contínua orientada por bugs**, operando de forma simétrica via CLI, `harness-mcp` (Chat/IDE) e runners remotos.  
-> **Documento complementar (plataforma e deploy):** `./federated-sdd-platform.md`.
+> **Documentos complementares:** [`./federated-sdd-platform.md`](./federated-sdd-platform.md) (plataforma e deploy) e [`./modularity-coupling-theory.md`](./modularity-coupling-theory.md) (teoria IEEE de acoplamento/modularidade — `CHG-012`).
 
 ---
 
@@ -17,15 +17,17 @@ No ecossistema SDD Federado e **Capability-First**, features e bugs convergem pa
 │ Fluxo de Feature (Top-Down):                                                           │
 │   Intenção -> Navigator -> Spec Architect -> changes/active/CHG-XXX.md                 │
 │   -> Gate 2 -> .harness/spec-lock.json -> Test Engineer (Red) -> Coder (Green)         │
-│   -> Idiom Reviewer (condicional) -> Verifier -> Consolidação na Capability            │
+│   -> Modularity Reviewer (condicional, educativo) -> Idiom Reviewer (condicional)      │
+│   -> Verifier -> Consolidação na Capability                                            │
 ├────────────────────────────────────────────────────────────────────────────────────────┤
 │ Fluxo de Bug (Bottom-Up Unificado + Aprendizado Contínuo):                             │
 │   Relato + Log Curado (WIF < 500ms) -> Navigator / Triage (code_owners -> REQ-ID)      │
 │   -> changes/active/BUG-XXX.md [Tipo A: Regressão | Tipo B: Lacuna/Gate 2]             │
 │   -> Test Engineer (Red + @spec + @bug) -> RCA Investigator (Ishikawa + 5 Whys         │
 │      + escape_stage) -> Coder (Green + Language Pack) -> AST Drift Sensor              │
-│   -> Idiom Reviewer (condicional) -> Verifier -> harness bug finish                    │
-│   -> Consolidação na Capability + Telemetria -> harness learn synthesize (PRs HITL)    │
+│   -> Modularity Reviewer (condicional) -> Idiom Reviewer (condicional) -> Verifier     │
+│   -> harness bug finish -> Consolidação na Capability + Telemetria                     │
+│   -> harness learn synthesize (PRs HITL)                                               │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -36,7 +38,7 @@ O **`harness-state`** é o pacote Python desacoplado e instalável em múltiplos
 | Camada | Pertence ao `harness-state` (Regras & Motor) | Pertence ao Flywheel (Deploy & Infra) |
 |---|---|---|
 | **Modelo de Bug e Spec** | `ChangeProposal` unificado, classificação Tipo A / Tipo B, resolução `code_owners`, schema `BUG-XXX.md`, bloqueio anti-drift e consolidação na capability. | Disparo de workflows CI/CD, automação de PRs e sincronização do `<project>-spec-hub`. |
-| **Multi-Agente e Regras** | Papéis enxutos (`Navigator / Triage`, `Spec Architect`, `Test Engineer`, `RCA Investigator`, `Coder`, `Idiom Reviewer`, `Verifier`), `Language Packs` (`fluent-python`, `python-style`, `SPEC-PY-*`, `spec_router.py`) e `rca_guidelines.md`. | Seleção de provedor/modelo LLM, endpoints, chaves, locks de concorrência e execução em `Cloud Runner`. |
+| **Multi-Agente e Regras** | Papéis enxutos (`Navigator / Triage`, `Spec Architect`, `Test Engineer`, `RCA Investigator`, `Coder`, `Modularity Reviewer`, `Idiom Reviewer`, `Verifier`), `Language Packs` (`fluent-python`, `python-style`, `SPEC-PY-*`, `spec_router.py`, seção `modularity:`), `modularity_sensor.py` (`Tree-sitter`, sem LiSA) e `rca_guidelines.md`. | Seleção de provedor/modelo LLM, endpoints, chaves, locks de concorrência e execução em `Cloud Runner`. |
 | **Garantia Funcional e Drift** | Traceability (`@pytest.mark.spec`, `@pytest.mark.bug`), comparador `AST ↔ contracts`, `drift_sensor.py` (`CONTRACT_DRIFT`, `UNOWNED_CODE`) e `Fail-First Proof`. | Execução dos gates no CI e publicação de vereditos/comentários nos Pull Requests. |
 | **Melhoria Contínua** | Taxonomia `escape_stage`, motor `learner.py` (`harness learn synthesize`), Hierarquia de Prevenção (Prioridades 1–4). | Workflow agendado `flywheel-learner.yml`, leitura do Elasticsearch e abertura de PRs auditáveis (GitHub App). |
 | **Integrações Externas** | Protocolos abstratos (`StateStoreProtocol`, provider de logs, telemetria, prompts). | Endpoints concretos de Redis (`<REDIS_HOST>`), Elasticsearch (`<ES_INTERNAL_URL>` / `<ES_EXTERNAL_URL>`), Langfuse e WIF (`roles/logging.viewer`). |
@@ -64,7 +66,7 @@ O **`harness-state`** é o pacote Python desacoplado e instalável em múltiplos
 | **Capability-First & SSOT** | `<project>-spec-hub` (GitHub + Obsidian Vault) | Bugs nascem como `changes/active/BUG-XXX.md` e consolidam cenários/requisitos em `capabilities/<id>/REQ-*.md`. |
 | **Desacoplamento Regras × Deploy** | `harness-state` vs. Flywheel | Regras, papéis, Language Packs, sensores e `learner.py` vivem no `harness-state`; runners, WIF, cron e CI vivem no flywheel. |
 | **Control Plane Único** | `harness-mcp` + CLI `harness` | Mesmas validações e transições de gate no Chat/IDE, CLI local e `Cloud Runner`. |
-| **Language Packs (3 Camadas)** | `catalog/languages/<lang>/` + `spec_router.py` | `Coder` carrega `core_rules` + specs roteadas; sensores AST bloqueiam erros mecânicos; `Idiom Reviewer` roda condicionalmente. |
+| **Language Packs (4/3 Camadas)** | `catalog/languages/<lang>/` + `modularity_sensor.py` + `spec_router.py` | `Coder` carrega `core_rules` + prevenção modular + specs roteadas; sensores AST/modularidade bloqueiam erros mecânicos; `Modularity Reviewer` (educativo) roda antes do `Idiom Reviewer` (ambos condicionais). |
 | **4 Travas de Bidirecionalidade** | Traceability, `AST ↔ contracts`, Fail-First, `drift_sensor.py` | Impedem correções sem teste vinculado, testes falsos (`False Green`) e drift silencioso Tipo A → B. |
 | **State Tracker Central** | Barramento Redis (`<REDIS_HOST>:6379`) | Rastreia ondas topológicas, `bug:<id>` / `change:<id>`, `UPSTREAM_MERGED` e travas de concorrência. |
 | **Gates Humanos** | Gate 0 (Intake), Gate 2 (Tipo B), Gate 3 (PR), Gate 5 (Fechamento) | Mantém supervisão humana obrigatória em mudanças de spec, merge em `main` e regras aprendidas. |
@@ -96,14 +98,18 @@ flowchart TD
     PROM --> TB
     DRIFT -- "Nao (ou Tipo B aprovado)" --> SENS["Sensores Deterministicos\nruff, isort, pyright, ast_sensor, complexipy"]
     SENS -- "Falha" --> CODER
-    SENS -- "Verde" --> ROUTE{"spec_router.py no diff"}
-    ROUTE -- "Grupos A..E ativados" --> IDIOM["6. Idiom Reviewer (read-only)\nfindings 'must' (max 2 voltas)"]
+    SENS -- "Verde" --> MOD_GATE{"modularity_sensor\n(Tree-sitter + Git, 0 tok)"}
+    MOD_GATE -- "REVIEW" --> MOD["6. Modularity Reviewer (read-only)\ncoaching + split_plan (max 1 volta)"]
+    MOD -- "must" --> CODER
+    MOD_GATE -- "SKIP" --> ROUTE{"spec_router.py no diff"}
+    MOD -- "keep / sem must" --> ROUTE
+    ROUTE -- "Grupos A..E ativados" --> IDIOM["7. Idiom Reviewer (read-only)\nfindings 'must' (max 2 voltas)"]
     IDIOM -- "must" --> CODER
-    ROUTE -- "Sem sinais" --> VER["7. Functional & Drift Verifier\nTraceability + AST vs Spec + Judge no REQ-ID"]
+    ROUTE -- "Sem sinais" --> VER["8. Functional & Drift Verifier\nTraceability + AST vs Spec + Judge no REQ-ID"]
     IDIOM -- "Aprovado" --> VER
     VER -- "Aprovado" --> G3["Gate 3: Review e Merge do PR"]
-    G3 --> FIN["8. harness bug finish (Gate 5)\nConsolida cenario/REQ na Capability,\narquiva BUG-XXX.md, fecha Issue"]
-    FIN --> LRN["9. Loop de Melhoria Continua\n(escape_stage -> Telemetria -> harness learn synthesize\n-> PRs em Sensores / Language Packs / Evals)"]
+    G3 --> FIN["9. harness bug finish (Gate 5)\nConsolida cenario/REQ na Capability,\narquiva BUG-XXX.md, fecha Issue"]
+    FIN --> LRN["10. Loop de Melhoria Continua\n(escape_stage -> Telemetria -> harness learn synthesize\n-> PRs em Sensores / Language Packs / Evals)"]
 ```
 
 ---
@@ -119,8 +125,9 @@ Cada papel carrega **exclusivamente** o contexto necessário para sua responsabi
 | **3. `Test Engineer`** | Escrita apenas em `tests/` | Bloco BDD/TDD de `BUG-XXX.md` + contratos + `@pytest.mark.spec` / `@pytest.mark.bug` | Teste hermético com docstring `Business Rule:` pronto para prova `Red` imparcial. |
 | **4. `RCA Investigator`** | `read-only` | Teste `Red` + log curado + código afetado + **`rca_guidelines.md`** *(único papel que carrega RCA)* | Relatório estruturado: esporadicidade, Ishikawa (6 eixos), 5 Porquês, **`escape_stage`**, `ishikawa_axis`, `root_cause_category` e `proposed_prevention`. Proibido mascarar erros. |
 | **5. `Coder`** | Escrita apenas em `src/` | Teste `Red` + relatório RCA + contratos + `core_rules` (`fluent-python/SKILL.md` + `python-style/SKILL.md`) + `SPEC-PY-*` roteadas por `spec_router.py` | Patch mínimo até `Green` com sensores determinísticos 100% verdes (`ruff`, `isort`, `pyright`, `ast_sensor`, `complexipy`). |
-| **6. `Idiom Reviewer`** *(condicional)* | `read-only` | Apenas `git diff` + `SPEC-PY-*` dos grupos `A`–`E` ativados pelo `spec_router.py` | JSON estruturado (`file`, `line`, `rule_id`, `severity: must \| nit`, `idiomatic_fix`). Máx. 2 voltas com o `Coder`. |
-| **7. `Functional & Drift Verifier`** | `read-only` | Relatórios determinísticos (Traceability + `AST ↔ Spec` + `pytest`) + `REQ-ID` afetado | Veredito focado via **`PydanticValidatorRunner`** (`AgentRole.VERIFIER`, Pydantic AI — zero DeepEval) e `run_sensors` / `validate_diff`. |
+| **6. `Modularity Reviewer`** *(condicional, educativo — `CHG-012`)* | `read-only` | `ModularitySensorReport` (Camadas 2+3: `LCOM4`, Leiden `ΔQ`, `C_a/C_e/I`, Tarjan SCC, *Divergent Change*, `anti_split_pair`) + assinaturas dos clusters + `LanguagePack.modularity` | `ModularityReviewVerdict` (`keep \| split \| extract_boundary`, `why_split`, `why_keep_together`, `split_plan` preservando contratos e `behavioral_guidance` educativo). Máx. 1 volta com o `Coder` (executa **antes** do `Idiom Reviewer`; 0 tokens se `SKIP`). |
+| **7. `Idiom Reviewer`** *(condicional)* | `read-only` | Apenas `git diff` + `SPEC-PY-*` dos grupos `A`–`E` ativados pelo `spec_router.py` | JSON estruturado (`file`, `line`, `rule_id`, `severity: must \| nit`, `idiomatic_fix`). Máx. 2 voltas com o `Coder`. |
+| **8. `Functional & Drift Verifier`** | `read-only` | Relatórios determinísticos (Traceability + `AST ↔ Spec` + `pytest`) + `REQ-ID` afetado | Veredito focado via **`PydanticValidatorRunner`** (`AgentRole.VERIFIER`, Pydantic AI — zero DeepEval) e `run_sensors` / `validate_diff`. |
 
 **Paridade CLI ↔ Interface Conversacional (`harness-mcp` — 11 Tools):**
 
@@ -266,7 +273,7 @@ test_refs:
 | `REPRODUCED` | `bug:reproduced` | Falha `Red` comprovada por violação de negócio; avança para `RCA Investigator`. |
 | `REPRO_FAILED` | `bug:repro-failed` | `False Green` ou erro de sintaxe no teste; pipeline pausa para correção. |
 | `PENDING_GATE2` | `bug:spec-approval-needed` | Bug **Tipo B** (ou Tipo A promovido por alteração de contrato); aguarda Gate 2 Humano. |
-| `FIXING` | `bug:fixing` | `Coder` implementando patch mínimo até `Green` + sensores + `Idiom Reviewer` condicional. |
+| `FIXING` | `bug:fixing` | `Coder` implementando patch mínimo até `Green` + sensores + `Modularity Reviewer` (condicional, educativo) + `Idiom Reviewer` (condicional). |
 | `RESOLVED` | `bug:resolved` | PR aberto e aprovado no Verifier (`Traceability` + `AST ↔ Spec` + Judge por `REQ-ID`). |
 | `ARCHIVED` / `CLOSED` | *(Fechada)* | PR mergeado, delta consolidado na Living Capability Spec, `BUG-XXX.md` arquivado, telemetria de aprendizado emitida e Issue encerrada. |
 
@@ -338,7 +345,7 @@ harness bug logs --container app-crm --severity ERROR --since 1h --out /tmp/cura
 # 2. Bug Intake (gera changes/active/BUG-XXX.md ancorado em capability + REQ-ID)
 harness bug plan "erro ao cancelar agendamento no CRM" --cloud-log /tmp/curated_log.json
 
-# 3. Execução multi-agente (Test Engineer Red -> RCA -> Coder Green -> Idiom Reviewer -> Verifier)
+# 3. Execução multi-agente (Test Engineer Red -> RCA -> Coder Green -> Modularity Reviewer -> Idiom Reviewer -> Verifier)
 harness bug run 105
 
 # 4. Push e abertura de Pull Request (proibido commit direto na main)
@@ -355,7 +362,7 @@ No **Chat/IDE**, o coordenador executa exatamente a mesma sequência via `harnes
 
 1. Issue marcada com `bug:ready` (ou merge de `changes/active/BUG-XXX.md` em bugs Tipo B).
 2. `Cloud Runner` autentica via WIF (`roles/logging.viewer`) quando necessário e adquire lock de concorrência.
-3. `reusable-agentic-harness.yml` provisiona `harness mcp config --format opencode` efêmero sobre checkout read-only do `spec_hub_repo` e conduz a cadeia `opencode (MCP) → pydantic-coder (attach_mcp_server) → aider` cobrindo todos os papéis (`Test Engineer` → `RCA Investigator` → `Coder` → `AST Drift Sensor` → `Idiom Reviewer` condicional → `PydanticValidatorRunner`).
+3. `reusable-agentic-harness.yml` provisiona `harness mcp config --format opencode` efêmero sobre checkout read-only do `spec_hub_repo` e conduz a cadeia `opencode (MCP) → pydantic-coder (attach_mcp_server) → aider` cobrindo todos os papéis (`Test Engineer` → `RCA Investigator` → `Coder` → `AST Drift Sensor` → `Modularity Reviewer` condicional/educativo → `Idiom Reviewer` condicional → `PydanticValidatorRunner`).
 4. Abre PR e aguarda Gate 3 humano; após merge, `reusable-bug-post-merge.yml` recebe os inputs opcionais `bug_change_path` e `wave_number` e executa `record_wave_completion()` (mesma lógica do `advance_gate`) no checkout do `spec-hub`, preservando `WAVE_MERGED → FROZEN` em ondas intermediárias e consolidando apenas na última onda.
 
 ### 7.3. Sequência Atômica de Fechamento (`BUG → Living Capability Spec → Telemetria`)
@@ -378,7 +385,7 @@ Cada bug corrigido não resolve apenas um incidente isolado: ele **ensina o sist
 ```mermaid
 flowchart LR
     BUG["Bug Arquivado\n(changes/archive/BUG-XXX.md)"] --> ESC["Cadência 1: harness bug finish\n(escape_stage + ishikawa_axis +\nroot_cause_category + proposed_prevention)"]
-    SENS["Violações de Sensores\n(PYF*, complexipy, CONTRACT_DRIFT,\nIdiom Reviewer)"] --> ES["Backend de Telemetria\n(harness-sensor-telemetry)"]
+    SENS["Violações de Sensores\n(PYF*, complexipy, CONTRACT_DRIFT,\nModularity/Idiom Reviewer)"] --> ES["Backend de Telemetria\n(harness-sensor-telemetry)"]
     ESC --> ES
     ES --> LRN["Cadência 2: harness_state.learner\n(harness learn synthesize --days 7)\nPrioridades 1 -> 4"]
     LRN --> WF["Workflow Agendado no Flywheel\n(flywheel-learner.yml — HITL)"]
