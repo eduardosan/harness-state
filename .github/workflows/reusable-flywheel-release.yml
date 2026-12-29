@@ -167,8 +167,10 @@ jobs:
       - name: Construir Pacotes Wheel e Sdist
         run: |
           set -eo pipefail
-          if [ -f "pyproject.toml" ]; then
+          if [ -f "pyproject.toml" ] && grep -q '^\[build-system\]' pyproject.toml; then
             uv build
+          else
+            echo "Repositório execution-only (sem [build-system]): pulando uv build."
           fi
 
       - name: Criar Tag Git Anotada no SHA da main
@@ -195,14 +197,16 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           set -eo pipefail
+          shopt -s nullglob
+          DIST_FILES=(dist/*)
           if [ -n "${OVERRIDE_REASON}" ]; then
-            gh release create "${NEXT_TAG}" dist/* \
+            gh release create "${NEXT_TAG}" "${DIST_FILES[@]}" \
               --verify-tag \
               --title "${NEXT_TAG}" \
               --notes "Override HITL do LLM Judge aprovado por @${ACTOR}: ${OVERRIDE_REASON}" \
               --generate-notes
           else
-            gh release create "${NEXT_TAG}" dist/* \
+            gh release create "${NEXT_TAG}" "${DIST_FILES[@]}" \
               --verify-tag \
               --title "${NEXT_TAG}" \
               --generate-notes
