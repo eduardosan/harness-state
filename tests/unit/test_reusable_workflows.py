@@ -991,3 +991,82 @@ def test_reusable_flywheel_release_supports_non_packaged_execution_only_flywheel
     assert validator.violations == [], f"reusable-flywheel-release.yml: {validator.violations}"
 
 
+def check_app_token_step(file_name: str, job_name: str, step: object) -> list[str]:
+    """Valida se um step create-github-app-token usa client-id sem app-id.
+
+    Args:
+        file_name: Nome do arquivo YAML.
+        job_name: Nome do job que contém o step.
+        step: Estrutura desserializada do step.
+
+    Returns:
+        Lista de violações encontradas neste step.
+    """
+    if not isinstance(step, dict):
+        return []
+    uses = str(step.get("uses", ""))
+    if not uses.startswith("actions/create-github-app-token@"):
+        return []
+    inputs = step.get("with", {})
+    if not isinstance(inputs, dict):
+        inputs = {}
+    step_label = step.get("name") or uses
+    violations: list[str] = []
+    if "app-id" in inputs:
+        violations.append(
+            f"{file_name} ({job_name} / {step_label}): usa input depreciado 'app-id'."
+        )
+    if "client-id" not in inputs:
+        violations.append(
+            f"{file_name} ({job_name} / {step_label}): ausente input obrigatório 'client-id'."
+        )
+    return violations
+
+
+def collect_app_token_input_violations(yaml_path: Path) -> list[str]:
+    """Coleta violações de input depreciado em steps create-github-app-token.
+
+    Args:
+        yaml_path: Caminho do arquivo de workflow YAML a inspecionar.
+
+    Returns:
+        Lista de mensagens de violação encontradas no arquivo.
+    """
+    data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return []
+
+    jobs = data.get("jobs", {})
+    if not isinstance(jobs, dict):
+        return []
+
+    violations: list[str] = []
+    for job_name, job_cfg in jobs.items():
+        steps = job_cfg.get("steps", []) if isinstance(job_cfg, dict) else []
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            violations.extend(check_app_token_step(yaml_path.name, str(job_name), step))
+    return violations
+
+
+@pytest.mark.spec("REQ-QG-04")
+def test_create_github_app_token_uses_client_id_not_deprecated_app_id() -> None:
+    """Business Rule: Todos os steps create-github-app-token devem usar client-id em vez do input depreciado app-id."""
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+    catalog_root = repo_root / "src" / "harness_state" / "catalog" / "pipeline"
+
+    all_yaml_paths = [
+        *sorted(workflows_dir.glob("*.yml")),
+        *sorted((catalog_root / "flywheel").glob("*.yml")),
+        *sorted((catalog_root / "hub").glob("*.yml")),
+        *sorted((catalog_root / "common").glob("*.yml")),
+    ]
+    violations: list[str] = []
+    for yaml_path in all_yaml_paths:
+        violations.extend(collect_app_token_input_violations(yaml_path))
+
+    assert violations == [], "\n".join(violations)
+
+
