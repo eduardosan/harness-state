@@ -30,6 +30,7 @@ from harness_state.sensors.drift_sensor import (
     contract_relevant_for_repo,
     has_matching_repo_owner,
 )
+from harness_state.sensors.modularity_sensor import analyze_diff_modularity
 from harness_state.spec.discovery import SpecDiscoveryEngine
 from harness_state.spec.lifecycle import (
     create_change_proposal,
@@ -292,6 +293,7 @@ class HarnessMCPServer:
                         "language": {"type": "string"},
                         "provider": {"type": "string"},
                         "enforce_token_budget": {"type": "boolean"},
+                        "repo_dir": {"type": "string"},
                     },
                 },
                 handler=self._tool_get_role_brief,
@@ -458,6 +460,8 @@ class HarnessMCPServer:
         provider = str(provider_raw) if provider_raw is not None else None
         enforce_raw = args.get("enforce_token_budget")
         enforce_budget = bool(enforce_raw) if enforce_raw is not None else None
+        repo_dir_raw = args.get("repo_dir")
+        repo_dir = Path(str(repo_dir_raw)) if repo_dir_raw else None
         brief = RoleBriefBuilder(language=language).build(
             role=role,
             change=change,
@@ -465,6 +469,7 @@ class HarnessMCPServer:
             diff=diff,
             enforce_token_budget=enforce_budget,
             active_provider=provider,
+            repo_dir=repo_dir,
         )
         result: dict[str, Any] = {
             "role": role.value,
@@ -661,11 +666,18 @@ class HarnessMCPServer:
                         }
                     )
 
+        modularity_report = analyze_diff_modularity(
+            repo_dir=repo_dir,
+            target_files=py_targets,
+            language="python",
+        )
         return {
             "passed": not ast_violations and not cicd_violations,
             "ast_violations": ast_violations,
             "cicd_violations": cicd_violations,
             "checked_files": [str(path) for path in py_targets] + checked_workflows,
+            "modularity_report": modularity_report.model_dump(),
+            "modularity_review_recommended": modularity_report.should_review,
         }
 
     def _tool_validate_diff(self, args: dict[str, Any]) -> dict[str, Any]:

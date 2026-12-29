@@ -6,8 +6,14 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import BaseModel, Field
 
 from harness_state.models import ChangeProposal, EscapeStage
+from harness_state.sensors.modularity_sensor import (
+    ModularitySensorReport,
+    ModularityThresholds,
+    analyze_diff_modularity,
+)
 from harness_state.spec_router import (
     normalize_language_name,
     route_code_for_language,
@@ -29,6 +35,7 @@ class AgentRole(StrEnum):
     TEST_ENGINEER = "test_engineer"
     RCA_INVESTIGATOR = "rca_investigator"
     CODER = "coder"
+    MODULARITY_REVIEWER = "modularity_reviewer"
     IDIOM_REVIEWER = "idiom_reviewer"
     VERIFIER = "verifier"
 
@@ -48,6 +55,7 @@ ROLE_PERMISSIONS: dict[AgentRole, RolePermission] = {
     AgentRole.TEST_ENGINEER: RolePermission.WRITE_TESTS,
     AgentRole.RCA_INVESTIGATOR: RolePermission.READ_ONLY,
     AgentRole.CODER: RolePermission.WRITE_CODE,
+    AgentRole.MODULARITY_REVIEWER: RolePermission.READ_ONLY,
     AgentRole.IDIOM_REVIEWER: RolePermission.READ_ONLY,
     AgentRole.VERIFIER: RolePermission.READ_ONLY,
 }
@@ -58,6 +66,7 @@ ROLE_TOKEN_BUDGETS: dict[AgentRole, int] = {
     AgentRole.TEST_ENGINEER: 2500,
     AgentRole.RCA_INVESTIGATOR: 2500,
     AgentRole.CODER: 3500,
+    AgentRole.MODULARITY_REVIEWER: 2000,
     AgentRole.IDIOM_REVIEWER: 2000,
     AgentRole.VERIFIER: 1500,
 }
@@ -68,14 +77,97 @@ ROLE_OBJECTIVES: dict[AgentRole, str] = {
     AgentRole.TEST_ENGINEER: "Escrever testes TDD Fail-First com @pytest.mark.spec e docstring Business Rule:.",
     AgentRole.RCA_INVESTIGATOR: "Investigar causa raiz (read-only), classificar escape_stage e propor prevenção.",
     AgentRole.CODER: "Implementar o mínimo necessário para passar os testes e sensores da linguagem.",
+    AgentRole.MODULARITY_REVIEWER: "Avaliar fronteiras modulares (read-only) com Parnas/Ousterhout/Connascence e emitir plano + coaching educativo.",
     AgentRole.IDIOM_REVIEWER: "Revisar o diff (read-only) contra specs roteadas emitindo findings must|nit.",
     AgentRole.VERIFIER: "Executar sensores determinísticos, rastreabilidade, drift e Judge por REQ-ID.",
 }
 
 
 @dataclass(frozen=True, slots=True)
+class ModularityPackConfig:
+    """Configuração declarativa de modularidade da Camada 4 em ``pack.yaml``."""
+
+    tree_sitter_grammar: str
+    query_file: Path
+    prevention_rule_path: Path
+    max_modularity_rounds: int = 1
+    thresholds: ModularityThresholds = field(default_factory=ModularityThresholds)
+
+
+class BehavioralGuidance(BaseModel):
+    """Coaching educativo emitido pelo ``MODULARITY_REVIEWER`` ao ``CODER``."""
+
+    do: str
+    dont: str
+    rationale: str
+
+    def __repr__(self) -> str:
+        """Representação informativa do guia comportamental."""
+        return f"BehavioralGuidance(do={self.do!r})"
+
+
+class SplitTarget(BaseModel):
+    """Módulo destino sugerido em um plano estrutural de divisão."""
+
+    target_module: str
+    symbols: list[str] = Field(default_factory=list)
+    public_api: list[str] = Field(default_factory=list)
+    preserve_facade_reexport: bool = True
+
+    def __repr__(self) -> str:
+        """Representação informativa do módulo alvo."""
+        return (
+            f"SplitTarget(target_module={self.target_module!r}, "
+            f"symbols={len(self.symbols)})"
+        )
+
+
+class ModularityFinding(BaseModel):
+    """Finding estruturado e educativo do ``MODULARITY_REVIEWER``."""
+
+    severity: str
+    principle: str
+    why_split: str
+    why_keep_together: str
+    split_plan: list[SplitTarget] = Field(default_factory=list)
+    behavioral_guidance: BehavioralGuidance
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+    def __repr__(self) -> str:
+        """Representação informativa do finding de modularidade."""
+        return (
+            f"ModularityFinding(severity={self.severity!r}, "
+            f"principle={self.principle!r})"
+        )
+
+
+class ModularityReviewVerdict(BaseModel):
+    """Saída tipada do papel ``AgentRole.MODULARITY_REVIEWER``."""
+
+    decision: str
+    findings: list[ModularityFinding] = Field(default_factory=list)
+
+    def __repr__(self) -> str:
+        """Representação informativa do veredito de modularidade."""
+        return (
+            f"ModularityReviewVerdict(decision={self.decision!r}, "
+            f"findings={len(self.findings)})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ModularityReviewDecision:
+    """Decisão condicional de ativação do ``MODULARITY_REVIEWER`` (0 tokens se SKIP)."""
+
+    should_invoke: bool
+    report: ModularitySensorReport | None = None
+    max_rounds: int = 1
+    permission: RolePermission = RolePermission.READ_ONLY
+
+
+@dataclass(frozen=True, slots=True)
 class LanguagePack:
-    """Pacote plugável de regras idiomáticas e sensores em 3 camadas."""
+    """Pacote plugável de regras idiomáticas e sensores em 3/4 camadas."""
 
     language: str
     core_rule_paths: tuple[Path, ...]
@@ -83,6 +175,13 @@ class LanguagePack:
     ast_sensors: tuple[str, ...]
     idiom_reviewer_groups: tuple[str, ...]
     max_idiom_review_rounds: int = 2
+    modularity: ModularityPackConfig | None = None
+
+    def load_modularity_prevention_rule(self) -> str:
+        """Carrega as regras curtas de fronteira modular da Camada 4."""
+        if self.modularity is None or not self.modularity.prevention_rule_path.is_file():
+            return ""
+        return self.modularity.prevention_rule_path.read_text(encoding="utf-8").strip()
 
     def load_core_rules(self) -> dict[str, str]:
         """Carrega o conteúdo das regras de prevenção (Camada 1)."""
@@ -179,6 +278,8 @@ def load_language_pack(language: str) -> LanguagePack:
     sensors = tuple(str(item) for item in raw_data.get("ast_sensors", []))
     groups = tuple(str(item) for item in raw_data.get("idiom_reviewer_groups", []))
     max_rounds = int(raw_data.get("max_idiom_review_rounds", 2))
+    mod_raw = raw_data.get("modularity")
+    mod_config = parse_modularity_pack_config(mod_raw) if isinstance(mod_raw, dict) else None
 
     return LanguagePack(
         language=str(raw_data.get("language") or normalized),
@@ -187,6 +288,56 @@ def load_language_pack(language: str) -> LanguagePack:
         ast_sensors=sensors,
         idiom_reviewer_groups=groups,
         max_idiom_review_rounds=max_rounds,
+        modularity=mod_config,
+    )
+
+
+def parse_modularity_pack_config(mod_raw: dict[str, Any]) -> ModularityPackConfig:
+    """Converte a seção ``modularity:`` de ``pack.yaml`` em ``ModularityPackConfig``."""
+    raw_thresholds = mod_raw.get("thresholds")
+    thresholds = (
+        ModularityThresholds.model_validate(raw_thresholds)
+        if isinstance(raw_thresholds, dict)
+        else ModularityThresholds()
+    )
+    return ModularityPackConfig(
+        tree_sitter_grammar=str(mod_raw.get("tree_sitter_grammar") or ""),
+        query_file=CATALOG_ROOT / str(mod_raw.get("query_file") or ""),
+        prevention_rule_path=CATALOG_ROOT / str(mod_raw.get("prevention_rule_path") or ""),
+        max_modularity_rounds=int(mod_raw.get("max_modularity_rounds", 1)),
+        thresholds=thresholds,
+    )
+
+
+def evaluate_modularity_review_trigger(
+    diff: str = "",
+    language: str = "python",
+    repo_dir: Path | None = None,
+    target_files: list[Path] | None = None,
+) -> ModularityReviewDecision:
+    """Avalia Camadas 2+3 via ``modularity_sensor`` e decide ``SKIP`` ou ``REVIEW``."""
+    pack = load_language_pack(language)
+    max_rounds = pack.modularity.max_modularity_rounds if pack.modularity else 1
+    thresholds = pack.modularity.thresholds if pack.modularity else ModularityThresholds()
+    if repo_dir is None or (not diff.strip() and not target_files):
+        return ModularityReviewDecision(
+            should_invoke=False,
+            max_rounds=max_rounds,
+            permission=RolePermission.READ_ONLY,
+        )
+
+    report = analyze_diff_modularity(
+        repo_dir=repo_dir,
+        diff_text=diff,
+        target_files=target_files,
+        language=pack.language,
+        thresholds=thresholds,
+    )
+    return ModularityReviewDecision(
+        should_invoke=report.should_review,
+        report=report,
+        max_rounds=max_rounds,
+        permission=RolePermission.READ_ONLY,
     )
 
 
@@ -282,7 +433,69 @@ def build_coder_sections(
         for spec_id, content in routed_specs.items():
             sections.append(f"### {spec_id}\n{content.strip()}")
 
+    prevention_rule = pack.load_modularity_prevention_rule()
+    if prevention_rule:
+        sections.append("## Regras Preventivas de Modularidade (Camada 4)")
+        sections.append(prevention_rule)
+
     sections.append(f"## Sensores AST\n- {', '.join(pack.ast_sensors)}")
+    return sections
+
+
+def format_modularity_report_summary(report: ModularitySensorReport | None) -> str:
+    """Formata resumo compacto do ``ModularitySensorReport`` para o brief."""
+    if report is None or not report.files:
+        return "- (nenhum arquivo acionou revisão modular)"
+    lines: list[str] = []
+    if report.cycles:
+        lines.append(f"- **Ciclos detectados (Tarjan SCC):** `{report.cycles}`")
+    for item in report.files:
+        lines.append(
+            f"- `{item.file_path}`: gate={item.gate}, LCOM4={item.lcom4}, "
+            f"delta_Q={item.leiden_delta_q}, Ca={item.ca}, Ce={item.ce}, "
+            f"I={item.instability}, CC={item.cognitive_complexity}, "
+            f"reasons={item.trigger_reasons}, "
+            f"git={item.git_evolution.history_status} "
+            f"(D={item.git_evolution.divergent_change_score}, "
+            f"anti_split_pair={item.git_evolution.anti_split_pairs})"
+        )
+        for cluster in item.clusters:
+            sigs = "; ".join(cluster.signatures[:6])
+            lines.append(
+                f"  - Cluster {cluster.cluster_id}: {cluster.symbols} "
+                f"(CC={cluster.cognitive_complexity}) [{sigs}]"
+            )
+    return "\n".join(lines)
+
+
+def build_modularity_reviewer_sections(
+    pack: LanguagePack,
+    report: ModularitySensorReport | None,
+) -> list[str]:
+    """Monta seções educativas do ``MODULARITY_REVIEWER`` (Camadas 1 + 4)."""
+    max_rounds = pack.modularity.max_modularity_rounds if pack.modularity else 1
+    prevention = pack.load_modularity_prevention_rule()
+    sections = [
+        f"Max Rounds: {max_rounds}",
+        "## Critérios Obrigatórios (Camada 1)",
+        (
+            "1. **Parnas (*Information Hiding*):** divida apenas por decisões voláteis distintas.\n"
+            "2. **Ousterhout (*Deep vs. Shallow Modules*):** rejeite splits que criem wrappers rasos (`decision: keep`).\n"
+            "3. **Connascence & Histórico:** respeite pares `anti_split_pair` da Camada 3 e mantenha acoplamento forte local.\n"
+            "4. **Invariante de Contratos:** se o split mover símbolo registrado em `contracts:` / `code_owners`, "
+            "exija re-export estável na fachada original ou sinalize `propose_spec_amendment`."
+        ),
+        "## ModularitySensorReport (Camadas 2 + 3)",
+        format_modularity_report_summary(report),
+        "## Contrato de Saída Educativo (`ModularityReviewVerdict`)",
+        (
+            "Emita JSON com `decision` (`keep | split | extract_boundary`) e `findings` contendo "
+            "`severity` (`must | nit`), `principle`, `why_split`, `why_keep_together`, `split_plan` "
+            "e `behavioral_guidance` (`do`, `dont`, `rationale`) instruindo o `CODER`."
+        ),
+    ]
+    if prevention:
+        sections.extend(["## Fronteiras da Linguagem (Camada 4)", prevention])
     return sections
 
 
@@ -344,6 +557,8 @@ class RoleBriefBuilder:
         diff: str = "",
         enforce_token_budget: bool | None = None,
         active_provider: str | None = None,
+        repo_dir: Path | None = None,
+        modularity_report: ModularitySensorReport | None = None,
     ) -> str:
         """Constrói o brief isolado para `role`.
 
@@ -359,6 +574,8 @@ class RoleBriefBuilder:
             diff: Diff unificado relevante para roteamento de Language Pack.
             enforce_token_budget: Sobreposição explícita da aplicação do budget.
             active_provider: Nome do provedor LLM ativo (`opencode`, `openrouter`, `ollama`, etc.).
+            repo_dir: Raiz opcional do repositório para cálculo do sensor de modularidade.
+            modularity_report: Relatório opcional já calculado das Camadas 2 e 3.
 
         Returns:
             Brief estruturado em Markdown pronto para execução do papel.
@@ -391,6 +608,20 @@ class RoleBriefBuilder:
             sections.extend(build_coder_sections(load_language_pack(self.language), diff))
         elif role == AgentRole.RCA_INVESTIGATOR:
             sections.extend(build_rca_sections(self.rca_guidelines_path))
+        elif role == AgentRole.MODULARITY_REVIEWER:
+            effective_report = modularity_report
+            if effective_report is None and repo_dir is not None:
+                effective_report = evaluate_modularity_review_trigger(
+                    diff=diff,
+                    language=self.language,
+                    repo_dir=repo_dir,
+                    target_files=target_files,
+                ).report
+            sections.extend(
+                build_modularity_reviewer_sections(
+                    load_language_pack(self.language), effective_report
+                )
+            )
         elif role == AgentRole.IDIOM_REVIEWER:
             sections.extend(
                 build_idiom_reviewer_sections(load_language_pack(self.language), diff)

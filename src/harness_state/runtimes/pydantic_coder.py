@@ -27,11 +27,13 @@ from harness_state.runtimes.roles import (
     RoleBriefBuilder,
     RolePermission,
     evaluate_idiom_review_trigger,
+    evaluate_modularity_review_trigger,
 )
 from harness_state.sensors.fail_first import (
     verify_fail_first_green,
     verify_fail_first_red,
 )
+from harness_state.sensors.modularity_sensor import ModularitySensorReport
 from harness_state.spec.lifecycle import (
     extract_yaml_frontmatter,
     load_change_proposal,
@@ -355,6 +357,8 @@ class PydanticCoderRunner:
         target_files: list[Path],
         extra_feedback: str = "",
         active_provider: str | None = None,
+        repo_dir: Path | None = None,
+        modularity_report: ModularitySensorReport | None = None,
     ) -> str:
         """Monta brief isolado acrescido de ferramentas MCP e feedback opcional."""
         brief = self.brief_builder.build(
@@ -363,6 +367,8 @@ class PydanticCoderRunner:
             target_files,
             diff=diff,
             active_provider=active_provider,
+            repo_dir=repo_dir,
+            modularity_report=modularity_report,
         )
         if extra_feedback.strip():
             brief = f"{brief}\n\n## Feedback da Rodada Anterior\n{extra_feedback.strip()}"
@@ -385,10 +391,17 @@ class PydanticCoderRunner:
         diff: str,
         target_files: list[Path],
         extra_feedback: str = "",
+        modularity_report: ModularitySensorReport | None = None,
     ) -> RoleStepResult:
         """Executa um único papel com seu brief isolado."""
         brief = self._build_role_brief(
-            role, change, diff, target_files, extra_feedback=extra_feedback
+            role,
+            change,
+            diff,
+            target_files,
+            extra_feedback=extra_feedback,
+            repo_dir=spoke_dir if spoke_dir.is_dir() else None,
+            modularity_report=modularity_report,
         )
         permission = ROLE_PERMISSIONS[role]
         if self.role_executor is not None:
@@ -549,6 +562,46 @@ class PydanticCoderRunner:
         )
         return bool(recheck.get("passed", True))
 
+    def _run_modularity_review_loop(
+        self,
+        change: ChangeProposal,
+        spoke_dir: Path,
+        diff: str,
+        target_files: list[Path],
+        req_ids: list[str],
+        modularity_report: ModularitySensorReport | None,
+        results: list[RoleStepResult],
+    ) -> bool:
+        """Executa `MODULARITY_REVIEWER` (máx. 1 volta estrutural) e revalida sensores/Green."""
+        review_step = self._invoke_role(
+            AgentRole.MODULARITY_REVIEWER,
+            change,
+            spoke_dir,
+            diff,
+            target_files,
+            modularity_report=modularity_report,
+        )
+        results.append(review_step)
+        if not output_has_must_findings(review_step.output):
+            return True
+        results.append(
+            self._invoke_role(
+                AgentRole.CODER,
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                extra_feedback=review_step.output,
+            )
+        )
+        post_sensors_ok = self._run_post_coder_sensors(
+            change, spoke_dir, diff, target_files, results
+        )
+        post_green_ok = self._run_fail_first_green_gate(
+            change, spoke_dir, diff, target_files, req_ids, results
+        )
+        return post_sensors_ok and post_green_ok
+
     def _run_idiom_review_loop(
         self,
         change: ChangeProposal,
@@ -636,6 +689,23 @@ class PydanticCoderRunner:
             change, spoke_dir, diff, target_files, req_ids, results
         )
         self._last_pipeline_passed = red_ok and sensors_ok and green_ok
+
+        mod_decision = evaluate_modularity_review_trigger(
+            diff=diff,
+            language=self.brief_builder.language,
+            repo_dir=spoke_dir if spoke_dir.is_dir() else None,
+        )
+        if mod_decision.should_invoke:
+            mod_ok = self._run_modularity_review_loop(
+                change,
+                spoke_dir,
+                diff,
+                target_files,
+                req_ids,
+                mod_decision.report,
+                results,
+            )
+            self._last_pipeline_passed = self._last_pipeline_passed and mod_ok
 
         decision = evaluate_idiom_review_trigger(
             diff, language=self.brief_builder.language

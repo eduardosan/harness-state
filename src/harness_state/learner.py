@@ -88,16 +88,49 @@ def count_bugs_by_capability(bug_events: list[dict[str, Any]]) -> dict[str, int]
     return counts
 
 
+def classify_modularity_event(event: dict[str, Any]) -> tuple[int, EscapeStage, str] | None:
+    """Classifica eventos do ``MODULARITY_REVIEWER`` em P2 (Language Pack) ou P4 (Role Prompt)."""
+    tool = str(event.get("tool") or "").strip().lower()
+    violation = str(event.get("violation_type") or event.get("code") or "").strip().upper()
+    is_modularity = tool == "modularity_reviewer" or violation.startswith(
+        ("MOD_", "PARNAS", "OUSTERHOUT", "CONNASCENCE", "LCOM4", "DIVERGENT_CHANGE")
+    )
+    if not is_modularity:
+        return None
+    raw_stage = str(event.get("escape_stage") or "").strip().lower()
+    if raw_stage == EscapeStage.ROLE_PROMPT_GAP.value:
+        return 4, EscapeStage.ROLE_PROMPT_GAP, "src/harness_state/runtimes/roles.py"
+    lang = str(event.get("language") or "python").strip().lower() or "python"
+    return 2, EscapeStage.LANGUAGE_PACK_GAP, f"src/harness_state/catalog/languages/{lang}/"
+
+
 def collect_sensor_proposals(
     sensor_events: list[dict[str, Any]],
 ) -> list[LearningProposal]:
-    """Gera propostas de Prioridade 1 a partir de violações recorrentes de sensores."""
+    """Gera propostas a partir de violações recorrentes de sensores e modularidade."""
     proposals: list[LearningProposal] = []
     for event in sensor_events:
         violation = str(event.get("violation_type") or event.get("code") or "unknown")
         tool = str(event.get("tool") or "sensor")
         count = int(event.get("count") or 1)
         repo = str(event.get("target_repo") or "harness-state")
+        mod_class = classify_modularity_event(event)
+        if mod_class is not None:
+            priority, stage, target_path = mod_class
+            proposals.append(
+                LearningProposal(
+                    priority=priority,
+                    escape_stage=stage,
+                    target_repo=repo,
+                    target_path=target_path,
+                    summary=(
+                        f"Reforçar regra preventiva de modularidade para {violation} "
+                        f"({tool}) após {count} ocorrência(s)."
+                    ),
+                    evidence_count=count,
+                )
+            )
+            continue
         proposals.append(
             LearningProposal(
                 priority=1,
