@@ -22,8 +22,8 @@ from harness_state.spec_router import (
 
 CATALOG_ROOT = Path(__file__).resolve().parent.parent / "catalog"
 DEFAULT_RCA_FALLBACK = (
-    "Aplique Triagem de Esporadicidade, Diagrama de Ishikawa e 5 Porquês. "
-    "Proibido mascarar falhas com except: pass ou || true."
+    "Apply Sporadicity Triage, Ishikawa Diagram (6 axes), and 5 Whys. "
+    "Masking failures with except: pass or || true is strictly prohibited."
 )
 
 
@@ -72,14 +72,14 @@ ROLE_TOKEN_BUDGETS: dict[AgentRole, int] = {
 }
 
 ROLE_OBJECTIVES: dict[AgentRole, str] = {
-    AgentRole.NAVIGATOR: "Navegar capabilities, code_owners e dependências sem editar arquivos.",
-    AgentRole.SPEC_ARCHITECT: "Refinar Change Proposals, REQ-IDs, Gherkin e contratos públicos.",
-    AgentRole.TEST_ENGINEER: "Escrever testes TDD Fail-First com @pytest.mark.spec e docstring Business Rule:.",
-    AgentRole.RCA_INVESTIGATOR: "Investigar causa raiz (read-only), classificar escape_stage e propor prevenção.",
-    AgentRole.CODER: "Implementar o mínimo necessário para passar os testes e sensores da linguagem.",
-    AgentRole.MODULARITY_REVIEWER: "Avaliar fronteiras modulares (read-only) com Parnas/Ousterhout/Connascence e emitir plano + coaching educativo.",
-    AgentRole.IDIOM_REVIEWER: "Revisar o diff (read-only) contra specs roteadas emitindo findings must|nit.",
-    AgentRole.VERIFIER: "Executar sensores determinísticos, rastreabilidade, drift e Judge por REQ-ID.",
+    AgentRole.NAVIGATOR: "Navigate capabilities, code_owners, and dependencies without editing files.",
+    AgentRole.SPEC_ARCHITECT: "Refine Change Proposals, REQ-IDs, Gherkin scenarios, and public contracts.",
+    AgentRole.TEST_ENGINEER: "Write TDD Fail-First tests with @pytest.mark.spec and Business Rule docstrings.",
+    AgentRole.RCA_INVESTIGATOR: "Investigate root cause (read-only), classify escape_stage, and propose prevention.",
+    AgentRole.CODER: "Implement the minimal change required to pass tests and language sensors.",
+    AgentRole.MODULARITY_REVIEWER: "Evaluate modular boundaries (read-only) with Parnas/Ousterhout/Connascence and emit a split plan plus educational coaching.",
+    AgentRole.IDIOM_REVIEWER: "Review the diff (read-only) against routed specs emitting must|nit findings.",
+    AgentRole.VERIFIER: "Execute deterministic sensors, traceability, drift, and per-REQ-ID Judge checks.",
 }
 
 
@@ -393,7 +393,7 @@ def resolve_default_rca_guidelines_path() -> Path | None:
 def format_target_files_summary(target_files: list[Path]) -> str:
     """Formata a lista de arquivos alvo em Markdown enxuto."""
     if not target_files:
-        return "- (nenhum arquivo alvo explícito)"
+        return "- (no explicit target files)"
     return "\n".join(f"- `{path}`" for path in target_files)
 
 
@@ -406,14 +406,14 @@ def format_change_summary(change: ChangeProposal) -> str:
     ]
     unique_reqs = list(dict.fromkeys(req_ids))
     prompts_line = (
-        f"\n- Prompts governados (Langfuse SSOT — baixar última versão do Langfuse como 1º passo obrigatório): {', '.join(change.prompts)}"
+        f"\n- Governed prompts (Langfuse SSOT — fetch latest version from Langfuse as mandatory 1st step): {', '.join(change.prompts)}"
         if change.prompts
         else ""
     )
     return (
         f"- Change: `{change.change_id}` ({change.change_type}, status: {change.status})\n"
-        f"- Capability principal: `{change.primary_capability}`\n"
-        f"- Requisitos: {', '.join(unique_reqs) or '(nenhum)'}"
+        f"- Primary capability: `{change.primary_capability}`\n"
+        f"- Requirements: {', '.join(unique_reqs) or '(none)'}"
         f"{prompts_line}"
     )
 
@@ -423,32 +423,32 @@ def build_coder_sections(
     diff: str,
 ) -> list[str]:
     """Monta seções de prevenção + deep specs roteadas para o `CODER`."""
-    sections: list[str] = ["## Regras Core (Language Pack)"]
+    sections: list[str] = ["## Core Rules (Language Pack)"]
     for rule_label, content in pack.load_core_rules().items():
         sections.append(f"### {rule_label}\n{content.strip()}")
 
     routed_specs = pack.load_routed_specs(diff=diff)
     if routed_specs:
-        sections.append("## Deep Specs Roteadas")
+        sections.append("## Routed Deep Specs")
         for spec_id, content in routed_specs.items():
             sections.append(f"### {spec_id}\n{content.strip()}")
 
     prevention_rule = pack.load_modularity_prevention_rule()
     if prevention_rule:
-        sections.append("## Regras Preventivas de Modularidade (Camada 4)")
+        sections.append("## Modularity Prevention Rules (Layer 4)")
         sections.append(prevention_rule)
 
-    sections.append(f"## Sensores AST\n- {', '.join(pack.ast_sensors)}")
+    sections.append(f"## AST Sensors\n- {', '.join(pack.ast_sensors)}")
     return sections
 
 
 def format_modularity_report_summary(report: ModularitySensorReport | None) -> str:
     """Formata resumo compacto do ``ModularitySensorReport`` para o brief."""
     if report is None or not report.files:
-        return "- (nenhum arquivo acionou revisão modular)"
+        return "- (no files triggered modularity review)"
     lines: list[str] = []
     if report.cycles:
-        lines.append(f"- **Ciclos detectados (Tarjan SCC):** `{report.cycles}`")
+        lines.append(f"- **Detected cycles (Tarjan SCC):** `{report.cycles}`")
     for item in report.files:
         lines.append(
             f"- `{item.file_path}`: gate={item.gate}, LCOM4={item.lcom4}, "
@@ -477,25 +477,25 @@ def build_modularity_reviewer_sections(
     prevention = pack.load_modularity_prevention_rule()
     sections = [
         f"Max Rounds: {max_rounds}",
-        "## Critérios Obrigatórios (Camada 1)",
+        "## Mandatory Criteria (Layer 1)",
         (
-            "1. **Parnas (*Information Hiding*):** divida apenas por decisões voláteis distintas.\n"
-            "2. **Ousterhout (*Deep vs. Shallow Modules*):** rejeite splits que criem wrappers rasos (`decision: keep`).\n"
-            "3. **Connascence & Histórico:** respeite pares `anti_split_pair` da Camada 3 e mantenha acoplamento forte local.\n"
-            "4. **Invariante de Contratos:** se o split mover símbolo registrado em `contracts:` / `code_owners`, "
-            "exija re-export estável na fachada original ou sinalize `propose_spec_amendment`."
+            "1. **Parnas (*Information Hiding*):** split only along distinct volatile design decisions.\n"
+            "2. **Ousterhout (*Deep vs. Shallow Modules*):** reject splits that create shallow wrappers (`decision: keep`).\n"
+            "3. **Connascence & History:** respect `anti_split_pair` pairs from Layer 3 and keep strong coupling local.\n"
+            "4. **Contract Invariant:** if a split moves a symbol registered in `contracts:` / `code_owners`, "
+            "require a stable re-export on the original facade or signal `propose_spec_amendment`."
         ),
-        "## ModularitySensorReport (Camadas 2 + 3)",
+        "## ModularitySensorReport (Layers 2 + 3)",
         format_modularity_report_summary(report),
-        "## Contrato de Saída Educativo (`ModularityReviewVerdict`)",
+        "## Educational Output Contract (`ModularityReviewVerdict`)",
         (
-            "Emita JSON com `decision` (`keep | split | extract_boundary`) e `findings` contendo "
-            "`severity` (`must | nit`), `principle`, `why_split`, `why_keep_together`, `split_plan` "
-            "e `behavioral_guidance` (`do`, `dont`, `rationale`) instruindo o `CODER`."
+            "Return JSON with `decision` (`keep | split | extract_boundary`) and `findings` containing "
+            "`severity` (`must | nit`), `principle`, `why_split`, `why_keep_together`, `split_plan`, "
+            "and `behavioral_guidance` (`do`, `dont`, `rationale`) coaching the `CODER`."
         ),
     ]
     if prevention:
-        sections.extend(["## Fronteiras da Linguagem (Camada 4)", prevention])
+        sections.extend(["## Language Boundaries (Layer 4)", prevention])
     return sections
 
 
@@ -511,7 +511,7 @@ def build_rca_sections(rca_path: Path | None) -> list[str]:
     return [
         "## RCA Guidelines (`rca_guidelines.md`)",
         rca_text,
-        "## Taxonomia `escape_stage`",
+        "## `escape_stage` Taxonomy",
         escape_values,
     ]
 
@@ -529,7 +529,7 @@ def build_idiom_reviewer_sections(
         f"Triggered groups: {', '.join(decision.triggered_groups) or '(none)'}",
     ]
     if routed_specs:
-        sections.append("## Deep Specs Roteadas")
+        sections.append("## Routed Deep Specs")
         for spec_id, content in routed_specs.items():
             sections.append(f"### {spec_id}\n{content.strip()}")
     return sections
@@ -598,9 +598,9 @@ class RoleBriefBuilder:
             f"Permission: {permission.value}",
             budget_line,
             f"Objective: {ROLE_OBJECTIVES[role]}",
-            "## Contexto da Mudança",
+            "## Change Context",
             format_change_summary(change),
-            "## Arquivos Alvo",
+            "## Target Files",
             format_target_files_summary(target_files),
         ]
 

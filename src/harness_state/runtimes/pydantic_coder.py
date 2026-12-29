@@ -371,14 +371,14 @@ class PydanticCoderRunner:
             modularity_report=modularity_report,
         )
         if extra_feedback.strip():
-            brief = f"{brief}\n\n## Feedback da Rodada Anterior\n{extra_feedback.strip()}"
+            brief = f"{brief}\n\n## Previous Round Feedback\n{extra_feedback.strip()}"
         if self.mcp_server is not None:
             tool_names = [
                 str(tool["name"]) for tool in self.mcp_server.list_tools()
             ]
             brief = (
                 f"{brief}\n\n"
-                "## MCP Tools Disponíveis (harness-mcp)\n"
+                "## Available MCP Tools (harness-mcp)\n"
                 f"- {', '.join(tool_names)}"
             )
         return brief
@@ -482,8 +482,8 @@ class PydanticCoderRunner:
                 diff,
                 target_files,
                 extra_feedback=(
-                    f"Fail-First Red não comprovado (exit={exit_code}): {output}. "
-                    "Escreva um teste @pytest.mark.spec que falhe antes da implementação."
+                    f"Fail-First Red not proven (exit={exit_code}): {output}. "
+                    "Write a @pytest.mark.spec test that fails before implementation."
                 ),
             )
         )
@@ -517,8 +517,8 @@ class PydanticCoderRunner:
                 diff,
                 target_files,
                 extra_feedback=(
-                    f"Fail-First Green falhou (exit={exit_code}): {output}. "
-                    "Ajuste src/ até que os testes @pytest.mark.spec passem."
+                    f"Fail-First Green failed (exit={exit_code}): {output}. "
+                    "Adjust src/ until @pytest.mark.spec tests pass."
                 ),
             )
         )
@@ -554,7 +554,7 @@ class PydanticCoderRunner:
                 spoke_dir,
                 diff,
                 target_files,
-                extra_feedback=f"Corrigir violações dos sensores: {violations}",
+                extra_feedback=f"Fix sensor violations: {violations}",
             )
         )
         recheck = self.mcp_server.call_tool(
@@ -788,7 +788,7 @@ class PydanticCoderRunner:
         """
         if not feedback:
             return CODER_SYSTEM_INSTRUCTION
-        return f"{CODER_SYSTEM_INSTRUCTION}\n\n[Feedback Anterior a Corrigir]:\n{feedback}"
+        return f"{CODER_SYSTEM_INSTRUCTION}\n\n[Previous Feedback to Fix]:\n{feedback}"
 
     def build_rca_prompt(self, diagnostic_context: str = "") -> str:
         """Monta a instrução do subagente especialista em Root Cause Analysis.
@@ -801,5 +801,5 @@ class PydanticCoderRunner:
         """
         if not diagnostic_context:
             return RCA_SUBAGENT_INSTRUCTION
-        return f"{RCA_SUBAGENT_INSTRUCTION}\n\n[Falha para Análise]:\n{diagnostic_context}"
+        return f"{RCA_SUBAGENT_INSTRUCTION}\n\n[Failure to Analyze]:\n{diagnostic_context}"
 

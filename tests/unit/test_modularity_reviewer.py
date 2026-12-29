@@ -260,7 +260,7 @@ def test_coder_brief_includes_layer4_modularity_prevention_for_all_languages(
         change=make_change_proposal(),
         target_files=[],
     )
-    assert "Regras Preventivas de Modularidade" in brief
+    assert "Modularity Prevention Rules" in brief
     assert expected_marker in brief
 
 
@@ -341,3 +341,40 @@ def test_learner_synthesizes_modularity_must_findings_into_prevention_proposals(
         prop.priority == 4 and prop.escape_stage == EscapeStage.ROLE_PROMPT_GAP
         for prop in proposals
     )
+
+
+@pytest.mark.spec("REQ-AR-02")
+def test_all_agent_prompts_are_in_english() -> None:
+    """Business Rule: Todos os prompts de agentes, briefs e diretrizes de RCA devem estar em inglês."""
+    from harness_state.runtimes.roles import ROLE_OBJECTIVES
+
+    forbidden_pt_markers = (
+        "Você é",
+        "Regras Estritas",
+        "Somente leitura",
+        "Proibição de Mascaramento",
+        "Diagrama de Ishikawa",
+        "5 Porquês",
+        "Deep Specs Roteadas",
+        "Regras Preventivas",
+    )
+    repo_root = Path(__file__).resolve().parents[2]
+    prompt_files = [
+        *sorted((repo_root / "src/harness_state/catalog/agents").glob("harness-*.md")),
+        repo_root / "src/harness_state/catalog/prompts/rca_guidelines.md",
+        repo_root / "specs/prompts/rca_guidelines.md",
+        repo_root / "specs/prompts/python_guidelines.md",
+        repo_root / "specs/prompts/spec_guidelines.md",
+        *sorted((repo_root / "src/harness_state/catalog/languages").glob("*/modularity_prevention.md")),
+    ]
+    assert len(prompt_files) >= 14
+    for pfile in prompt_files:
+        text = pfile.read_text(encoding="utf-8")
+        for marker in forbidden_pt_markers:
+            assert marker not in text, f"{marker!r} encontrado em {pfile}"
+
+    for role, objective in ROLE_OBJECTIVES.items():
+        for marker in forbidden_pt_markers:
+            assert marker not in objective, f"{marker!r} encontrado em ROLE_OBJECTIVES[{role}]"
+    for marker in forbidden_pt_markers:
+        assert marker not in SUPERPOWERS_GUIDELINES_BLOCK

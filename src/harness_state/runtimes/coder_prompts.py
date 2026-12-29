@@ -36,7 +36,7 @@ Execution Protocol:
 4. STRUCTURED OUTPUT: Return a structured assessment containing match confidence, target spec ID, rationale, and recommended action.
 """
 
-ARCHITECT_SPEC_EVOLUTION_INSTRUCTION = """You are the Lead Software Architect responsible for evolving existing technical specifications in the Spec-Driven Development (SDD) federado platform.
+ARCHITECT_SPEC_EVOLUTION_INSTRUCTION = """You are the Lead Software Architect responsible for evolving existing technical specifications in the federated Spec-Driven Development (SDD) platform.
 
 Your primary directives:
 1. PRESERVE COMPLETED WORK: Never regress, overwrite, or delete already completed and verified subtasks (frozen tasks). They represent delivered production code.

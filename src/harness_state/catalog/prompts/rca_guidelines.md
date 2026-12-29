@@ -1,55 +1,55 @@
-# Diretrizes Normativas de Análise de Causa Raiz (RCA) e Proibição de Mascaramento
+# Normative Root Cause Analysis (RCA) Guidelines and Error Masking Prohibition
 
-> **Status:** Normativo / Mandatório  
-> **Escopo:** Papel isolado `RCA_INVESTIGATOR`, suítes de testes, fixes e avaliações do ecossistema.
-
----
-
-## 1. Regra Fundamental: Proibição de Mascaramento
-
-- Os LLMs em geral tendem a tentar impedir que erros aconteçam em vez de resolvê-los. **Esse comportamento é inaceitável e estritamente proibido.**
-- **Se uma exceção ou falha ocorreu, é porque existe um desvio de comportamento ou de ambiente que precisa ser diagnosticado e corrigido na raiz.**
-- É **terminantemente proibido** adicionar blocos de `try...except`, supressões silenciosas (`except: pass`), `|| true`, `|| echo ""` ou mocks artificiais em testes apenas para contornar um erro ou fazer uma pipeline passar.
-- Tratar a exceção como prioridade em vez da causa raiz é considerado **falha grave de conformidade arquitetural**.
+> **Status:** Normative / Mandatory  
+> **Scope:** Isolated `RCA_INVESTIGATOR` role, test suites, bug fixes, and ecosystem evaluations.
 
 ---
 
-## 2. As 4 Etapas Canônicas de Investigação
+## 1. Fundamental Rule: Error Masking Prohibition
 
-### Etapa 1: Triagem de Esporadicidade vs. Causa Raiz
-- Antes de qualquer correção, o agente deve analisar se o erro é:
-  - **Esporádico e transiente:** Não possui causa determinística e comprovadamente não tem chances de se repetir.
-  - **Falha estrutural ou de ambiente:** Possui qualquer probabilidade de se repetir em qualquer etapa do ciclo de vida.
-- **Diretriz:** Se o erro é repetível, a condução de **RCA É MANDATÓRIA**.
+- LLMs often try to suppress errors instead of resolving them. **This behavior is unacceptable and strictly prohibited.**
+- **If an exception or failure occurred, there is a behavioral or environmental deviation that must be diagnosed and fixed at its root cause.**
+- It is **strictly forbidden** to add `try...except` wrappers, silent suppressions (`except: pass`), `|| true`, `|| echo ""`, or artificial test mocks solely to bypass an error or make a pipeline pass.
+- Treating the exception as the priority instead of the root cause is a **severe architectural compliance failure**.
 
-### Etapa 2: Construção Obrigatória do Diagrama de Ishikawa (Espinha de Peixe)
-O agente deve documentar e analisar as categorias fundamentais:
-- **Método:** Processo, esteira de CI/CD, contratos de chamada.
-- **Máquina/Ambiente:** Host, sistema operacional, containers, runners, binários de sistema instalados (`gcloud`, `uv`, `git`, etc.), PATH e variáveis de ambiente.
-- **Mão de Obra/Agente:** Decisões prévias do modelo de IA, prompts e suposições.
-- **Material/Dependências:** Bibliotecas, pacotes de sistema, versões do runtime.
-- **Medição/Testes:** Sensores do harness, asserções de testes e reprodução TDD.
-- **Meio Ambiente:** Diferenças entre ambiente local e ambiente cloud/self-hosted.
+---
 
-### Etapa 3: Auto-Julgamento com os 5 Porquês (5 Whys)
-Antes de commitar ou propor qualquer alteração, o agente deve responder aos 5 Porquês:
-- **Por que 1:** Por que o erro/falha ocorreu imediatamente?
-- **Por que 2:** Por que essa falha se manifestou dessa forma?
-- **Por que 3:** Por que a condição ou dependência esperada não estava presente?
-- **Por que 4:** Por que os processos ou a infraestrutura permitiram essa ausência?
-- **Por que 5:** Por que a causa raiz fundamental não foi prevenida na origem?
+## 2. The 4 Canonical Investigation Steps
 
-### Etapa 4: Classificação Obrigatória de Escape (`escape_stage`)
-Classifique exatamente **onde a barreira de prevenção falhou** para alimentar `harness learn synthesize`:
+### Step 1: Sporadicity Triage vs. Root Cause
+- Before any fix, analyze whether the error is:
+  - **Sporadic and transient:** No deterministic cause and demonstrably no chance of recurring.
+  - **Structural or environmental failure:** Any probability of recurring at any lifecycle stage.
+- **Directive:** If the error is repeatable, conducting **RCA IS MANDATORY**.
 
-| `escape_stage` | Barreira que Falhou | Evolução Estrutural Alvo |
+### Step 2: Mandatory Ishikawa Diagram (Fishbone)
+Document and analyze the 6 fundamental categories:
+- **Method:** Process, CI/CD pipeline, call contracts.
+- **Machine/Environment:** Host, OS, containers, runners, installed system binaries (`gcloud`, `uv`, `git`, etc.), `PATH`, and environment variables.
+- **People/Agent:** Prior AI model decisions, prompts, and assumptions.
+- **Material/Dependencies:** Libraries, system packages, runtime versions.
+- **Measurement/Tests:** Harness sensors, test assertions, and TDD reproduction.
+- **Environment:** Differences between local and cloud/self-hosted environments.
+
+### Step 3: Self-Judgment with the 5 Whys
+Before committing or proposing any change, answer the 5 Whys:
+- **Why 1:** Why did the error/failure happen immediately?
+- **Why 2:** Why did this failure manifest in this way?
+- **Why 3:** Why was the expected condition or dependency absent?
+- **Why 4:** Why did the processes or infrastructure allow this absence?
+- **Why 5:** Why was the fundamental root cause not prevented at the source?
+
+### Step 4: Mandatory Escape Classification (`escape_stage`)
+Classify exactly **where the prevention barrier failed** to feed `harness learn synthesize`:
+
+| `escape_stage` | Barrier That Failed | Target Structural Evolution |
 |---|---|---|
-| `spec_gap` | Living Capability Spec omissa ou ambígua | Refinamento de `REQ-*.md` (Tipo B) + novo cenário Gherkin. |
-| `test_gap` | Cobertura ausente de borda ou contrato | Teste de regressão `@pytest.mark.spec` + `@pytest.mark.bug`. |
-| `sensor_gap` | Anti-padrão detectável estaticamente não foi pego | Nova regra determinística em `ast_sensor.py` / `drift_sensor.py` / linter. |
-| `language_pack_gap` | Erro idiomático recorrente de linguagem/framework | Novo par *Anti-padrão → Forma idiomática* em `deep_specs/` + sinal em `spec_router.py`. |
-| `role_prompt_gap` | Desvio de comportamento de um papel multi-agente | Ajuste cirúrgico em `runtimes/roles.py` (sem ultrapassar teto de tokens). |
-| `infra_env_gap` | Falha de ambiente, runner, dependência ou CI | Ajuste de deploy/infra no flywheel/Ansible (nunca mascarado em `src/`). |
+| `spec_gap` | Living Capability Spec omitted or ambiguous | Refine `REQ-*.md` (Type B) + new Gherkin scenario. |
+| `test_gap` | Missing edge-case or contract coverage | Regression test `@pytest.mark.spec` + `@pytest.mark.bug`. |
+| `sensor_gap` | Statically detectable anti-pattern missed | New deterministic rule in `ast_sensor.py` / `drift_sensor.py` / linter. |
+| `language_pack_gap` | Recurring idiomatic language/framework mistake | New *Anti-pattern → Idiomatic form* pair in `deep_specs/` + signal in `spec_router.py`. |
+| `role_prompt_gap` | Behavioral drift of a multi-agent role | Surgical adjustment in `runtimes/roles.py` (within token budget on Ollama fallback). |
+| `infra_env_gap` | Environment, runner, dependency, or CI failure | Deploy/infra fix in flywheel/Ansible (never masked in `src/`). |
 
-**Critério de Avaliação:**
-Correções que atuam apenas no primeiro nível (ex: capturar exceção, silenciar erro ou mockar dependências reais de sistema) são **REJEITADAS AUTOMATICAMENTE**. A correção deve atuar na causa raiz estrutural.
+**Evaluation Criterion:**
+Fixes that only address the first level (e.g., catching an exception, silencing an error, or mocking real system dependencies) are **AUTOMATICALLY REJECTED**. The fix must eliminate the structural root cause.

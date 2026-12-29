@@ -1,6 +1,6 @@
-# Regras Preventivas de Modularidade — TypeScript (Camada 4)
+# Modularity Prevention Rules — TypeScript (Layer 4)
 
-- **Feature slices e barrel controlado:** organize módulos por domínio e exponha somente o contrato público pelo entrypoint `index.ts`.
-- **Bloqueio de deep imports:** consumidores devem importar apenas a partir da raiz do módulo (`index.ts`), evitando caminhos relativos profundos (`../../internals/...`).
-- **Módulos profundos (Ousterhout) & coesão:** evite fragmentação excessiva em arquivos minúsculos de *pass-through* e evite arquivos genéricos `utils.ts`/`helpers.ts`.
-- **Invariante de contratos do Spec Hub:** se um *split* mover símbolos registrados em `contracts:` / `code_owners`, re-exporte-os em `index.ts` (ou proponha emenda via `propose_spec_amendment`).
+- **Feature slices and controlled barrel:** organize modules by domain and expose only the public contract via the `index.ts` entrypoint.
+- **No deep imports:** consumers must import only from the module root (`index.ts`), avoiding deep relative paths (`../../internals/...`).
+- **Deep modules (Ousterhout) & cohesion:** avoid over-fragmenting into tiny *pass-through* files and avoid generic `utils.ts`/`helpers.ts` dumping grounds.
+- **Spec Hub contract invariant:** if a split moves symbols registered in `contracts:` / `code_owners`, re-export them from `index.ts` (or propose an amendment via `propose_spec_amendment`).

@@ -494,9 +494,9 @@ class HarnessMCPServer:
                     repo_meta.repo or repo_meta.name for repo_meta in restricted_repos
                 )
                 result["upstream_fork_warning"] = (
-                    "Política de preservação upstream/vendor ativa: evite alterações nos "
-                    f"repositórios restritos ({repo_labels}) a menos que haja solicitação "
-                    "explícita ou impossibilidade de resolver na camada proprietária."
+                    "Upstream/vendor preservation policy active: avoid modifying "
+                    f"restricted repositories ({repo_labels}) unless explicitly requested "
+                    "or impossible to resolve in the proprietary layer."
                 )
         return result
 
