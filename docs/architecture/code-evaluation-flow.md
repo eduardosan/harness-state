@@ -117,7 +117,7 @@ sequenceDiagram
     participant LocalSensors as AST Sensor & Linters
     participant Actions as GitHub Actions / Runner
     participant Judge as Judge Orchestrator (judge.py)
-    participant Ollama as Pydantic AI Judge (agentic-qwen / opencode/glm-5.3-flash-free)
+    participant Ollama as Pydantic AI Judge (opencode-go/deepseek-v4.1-flash / openrouter / agentic-qwen)
 
     Dev->>LocalSensors: Executa 'just verify'
     LocalSensors-->>Dev: Falha imediata se PYF001-PYF007 violado (Fail-Fast)
@@ -173,7 +173,7 @@ O `spec_router.py` processa o diff textual unificado utilizando expressões regu
 
 ### 3.3. Camada 3: Avaliador LLM em Etapas Especializadas (`judge.py`)
 
-O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando **Pydantic AI** (`PydanticValidatorRunner` / `pydantic-ai-slim[openai]` com `PromptedOutput` e escala inteira `0–100`). Os tiers são resolvidos pela config de servidor (envs canônicas): primário `LLM_JUDGE_MODEL` (neste repositório, `agentic-qwen`), fallback `LLM_JUDGE_FALLBACK_MODEL`; `opencode/glm-5.3-flash-free` permanece apenas como constante de último recurso `JUDGE_DEFAULT_MODEL`:
+O `judge.py` atua como o juiz final no Cross-Repo Gate utilizando **Pydantic AI** (`PydanticValidatorRunner` / `pydantic-ai-slim[openai]` com `PromptedOutput` e escala inteira `0–100`). Os tiers são resolvidos pela cadeia canônica `opencode → openrouter → ollama` (envs `LLM_JUDGE_MODEL`, `OPENROUTER_MODEL`, `LLM_JUDGE_FALLBACK_MODEL`); `opencode-go/deepseek-v4.1-flash` é a constante de último recurso `JUDGE_DEFAULT_MODEL`:
 
 #### Etapa 1: Avaliação de Conformidade Funcional (Bateria de Regras Negativas)
 - **Métrica:** `build_gate_metric` devolve uma `FunctionalRuleBattery`: uma `PydanticRuleMetric` de

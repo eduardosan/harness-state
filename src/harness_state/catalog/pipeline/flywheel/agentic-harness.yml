@@ -66,7 +66,7 @@ jobs:
       es_index: ${{ vars.ES_INDEX }}
       llm_internal_base_url: ${{ vars.LLM_INTERNAL_BASE_URL || vars.OPENAI_BASE_URL }}
       llm_external_base_url: ${{ vars.LLM_EXTERNAL_BASE_URL }}
-      llm_default_model: ${{ vars.LLM_DEFAULT_MODEL || 'opencode/glm-5.3-flash-free' }}
+      llm_default_model: ${{ vars.LLM_DEFAULT_MODEL || 'opencode-go/deepseek-v4.1-flash' }}
       llm_judge_model: ${{ vars.LLM_JUDGE_MODEL }}
       llm_judge_fallback_model: ${{ vars.LLM_JUDGE_FALLBACK_MODEL }}
       langfuse_host: ${{ vars.LANGFUSE_HOST }}
