@@ -1,11 +1,14 @@
 """Carregamento de manifestos, produtos e políticas de repositórios restritos do Spec Hub."""
 
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "WIKILINK_REGEX",
@@ -53,7 +56,8 @@ def extract_markdown_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     body = "\n".join(lines[end_idx + 1 :])
     try:
         parsed = yaml.safe_load(yaml_block)
-    except yaml.YAMLError:
+    except yaml.YAMLError as exc:
+        LOGGER.warning("Invalid YAML frontmatter ignored: %s", exc)
         return {}, text
     if isinstance(parsed, dict):
         return parsed, body

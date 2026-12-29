@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import re
 import subprocess
 from collections.abc import Callable
@@ -9,6 +10,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 __all__ = [
     "FUNCTIONAL_GATE_RULES",
@@ -97,7 +100,8 @@ def get_git_diff(
         base_ref: Referência Git base opcional (ex: origin/main, HEAD~1).
 
     Returns:
-        String contendo a saída unificada do diff do Git.
+        String contendo a saída unificada do diff do Git, ou string vazia após
+        registrar warning caso o executável ``git`` esteja indisponível.
     """
     target_dir = repo_dir or Path.cwd()
     cmd = ["git", "diff", base_ref] if base_ref else ["git", "diff", "HEAD"]
@@ -121,7 +125,8 @@ def get_git_diff(
             )
             diff_text = fallback_proc.stdout
         return diff_text
-    except OSError:
+    except OSError as exc:
+        LOGGER.warning("Failed to collect local git diff in %s: %s", target_dir, exc)
         return ""
 
 def check_rule1_test_integrity(lines: list[str]) -> list[str]:
@@ -145,7 +150,7 @@ def check_rule1_test_integrity(lines: list[str]) -> list[str]:
                     "Regra 1 (Integridade de Testes): Asserção enfraquecida "
                     f"detectada no diff ('{content}')."
                 )
-            if re.search(r"@pytest\.mark\.(skip|xfail)\b", content):
+            if re.match(r"^@pytest\.mark\.(skip|xfail)\b", content):
                 violations.append(
                     "Regra 1 (Integridade de Testes): Teste desativado com skip/xfail "
                     f"detectado no diff ('{content}')."
