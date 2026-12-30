@@ -120,6 +120,8 @@ def test_guidelines_block_compact_mcp_first() -> None:
     lines = SUPERPOWERS_GUIDELINES_BLOCK.splitlines()
     assert len(lines) <= 25, f"Esperado <= 25 linhas, encontrado {len(lines)}"
     assert "harness-mcp" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "workspace-sync" in SUPERPOWERS_GUIDELINES_BLOCK
+    assert "harness workspace sync" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "CODER" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "RCA_INVESTIGATOR" in SUPERPOWERS_GUIDELINES_BLOCK
     assert "IDIOM_REVIEWER" in SUPERPOWERS_GUIDELINES_BLOCK

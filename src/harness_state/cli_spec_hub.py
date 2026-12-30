@@ -48,6 +48,8 @@ __all__ = [
     "sync_code_to_spec_cmd",
     "sync_group",
     "warn_restricted_capability_owners",
+    "workspace_group",
+    "workspace_sync_cmd",
 ]
 
 
@@ -1390,13 +1392,44 @@ def hub_migrate_cmd(
     default=None,
     help="Diretório opcional do spec-hub para sincronizar regras do ecossistema",
 )
+@click.option(
+    "--workspace-only",
+    is_flag=True,
+    default=False,
+    help="Sincroniza apenas instruções, skills multi-linguagem, agentes e configs MCP na raiz do workspace",
+)
+@click.option(
+    "--all-languages",
+    is_flag=True,
+    default=False,
+    help="Instala todas as skills de linguagem do catálogo no modo --workspace-only",
+)
 def install_cmd(
     project_path: Path,
     with_superpowers: bool,
     ci: bool,
     spec_hub_dir: Path | None = None,
+    workspace_only: bool = False,
+    all_languages: bool = False,
 ) -> None:
     """Instala templates de harness, skills de hub/spoke e Superpowers."""
+    if workspace_only:
+        from harness_state.workspace_sync import sync_workspace_context
+
+        ws_res = sync_workspace_context(
+            workspace_root=project_path,
+            spec_hub_dir=spec_hub_dir,
+            sync_git=False,
+            with_superpowers=False if ci else with_superpowers,
+            all_languages=all_languages,
+            include_mcp_config=not ci,
+        )
+        console.print(
+            f"[bold green]✓ Contexto de workspace sincronizado em {ws_res.workspace_root} "
+            f"(linguagens: {', '.join(ws_res.languages)})[/bold green]"
+        )
+        return
+
     from harness_state.installer import install_module_harness
 
     res = install_module_harness(
@@ -1407,6 +1440,120 @@ def install_cmd(
     console.print(
         f"[bold green]✓ Harness instalado com sucesso em {res.project_root} (linguagem: {res.language})[/bold green]"
     )
+
+
+@click.group(name="workspace")
+def workspace_group() -> None:
+    """Gerencia sincronização de instruções, skills multi-linguagem e pré-voo do workspace."""
+
+
+@workspace_group.command(name="sync")
+@click.option(
+    "--path",
+    "workspace_path",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do workspace onde instruções e skills serão sincronizadas",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório opcional do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--sync-git/--no-sync-git",
+    "sync_git",
+    default=True,
+    show_default=True,
+    help="Executa pull --ff-only seguro em repos em main limpa (fetch nos demais)",
+)
+@click.option(
+    "--with-superpowers/--no-superpowers",
+    "with_superpowers",
+    default=True,
+    show_default=True,
+    help="Garante skills upstream do Superpowers quando ausentes ou com --force",
+)
+@click.option(
+    "--all-languages",
+    is_flag=True,
+    default=False,
+    help="Instala todas as skills de linguagem do catálogo",
+)
+@click.option(
+    "--mcp-config/--no-mcp-config",
+    "include_mcp_config",
+    default=True,
+    show_default=True,
+    help="Provisiona opencode.json e .mcp.json apontando para harness-mcp",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="Ignora o cache de fingerprint e regrava todos os artefatos",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite o relatório estruturado em JSON",
+)
+def workspace_sync_cmd(
+    workspace_path: Path,
+    spec_hub_dir: Path | None,
+    sync_git: bool,
+    with_superpowers: bool,
+    all_languages: bool,
+    include_mcp_config: bool,
+    force: bool,
+    json_output: bool,
+) -> None:
+    """Sincroniza instruções, skills multi-linguagem, agentes e configs MCP no workspace."""
+    from harness_state.workspace_sync import sync_workspace_context
+
+    result = sync_workspace_context(
+        workspace_root=workspace_path,
+        spec_hub_dir=spec_hub_dir,
+        sync_git=sync_git,
+        with_superpowers=with_superpowers,
+        all_languages=all_languages,
+        include_mcp_config=include_mcp_config,
+        force=force,
+    )
+    if json_output:
+        payload = {
+            "workspace_root": str(result.workspace_root),
+            "spec_hub_dir": str(result.spec_hub_dir) if result.spec_hub_dir else "",
+            "languages": result.languages,
+            "fingerprint": result.fingerprint,
+            "instructions_updated": result.instructions_updated,
+            "installed_skills_count": len(result.installed_skills),
+            "updated_guidelines": result.updated_guidelines,
+            "mcp_configs": result.mcp_configs,
+            "git_results": [
+                {
+                    "repo_name": item.repo_name,
+                    "repo_path": str(item.repo_path),
+                    "action": item.action,
+                    "updated": item.updated,
+                    "message": item.message,
+                }
+                for item in result.git_results
+            ],
+        }
+        click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+
+    status = "atualizado" if result.instructions_updated else "já atualizado"
+    console.print(
+        f"[bold green]✓ Workspace {status} em {result.workspace_root}[/bold green] "
+        f"(linguagens: {', '.join(result.languages)}; fingerprint: {result.fingerprint[:12]})"
+    )
+    for git_item in result.git_results:
+        console.print(f"  - git {git_item.repo_name}: {git_item.action} ({git_item.message})")
 
 @click.command(name="map-all")
 @click.option(

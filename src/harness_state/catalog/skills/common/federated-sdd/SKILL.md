@@ -13,7 +13,7 @@ Ponte operacional entre **Superpowers** e a **Plataforma Federada SDD** (`harnes
 
 ## 1. Princípios Inegociáveis
 
-1. **Superpowers & Control Plane Único:** Inicie sempre por `using-superpowers` → `hub-orchestration`. Use `harness-mcp` (11 tools) ou CLI `harness` para todas as transições determinísticas.
+1. **Superpowers, Workspace Sync & Control Plane Único:** Execute `workspace-sync` (`harness workspace sync` ou MCP `workspace_sync`) antes de qualquer agente e inicie sempre por `using-superpowers` → `hub-orchestration`. Use `harness-mcp` (12 tools) ou CLI `harness` para todas as transições determinísticas.
 2. **Múltiplos Agentes Isolados (Obrigatório em Claude & Gemini):**
    - **Claude Code:** delegue via tool `Agent`/`Task` para os subagentes `.claude/agents/harness-*.md` (`harness-navigator`, `harness-spec-architect`, `harness-test-engineer`, `harness-rca-investigator`, `harness-coder`, `harness-idiom-reviewer`, `harness-verifier`).
    - **Gemini / Antigravity:** delegue via `invoke_subagent` (com `EnableWriteTools=false` para papéis `READ_ONLY` e `EnableWriteTools=true` para `SPEC_ARCHITECT`, `TEST_ENGINEER`, `CODER`) usando `harness-mcp::get_role_brief`.

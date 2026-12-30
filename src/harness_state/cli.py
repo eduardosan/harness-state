@@ -76,6 +76,8 @@ from harness_state.cli_spec_hub import (
     sync_code_to_spec_cmd,
     sync_group,
     warn_restricted_capability_owners,
+    workspace_group,
+    workspace_sync_cmd,
 )
 from harness_state.client import StateStore, StateStoreProtocol
 from harness_state.models import SpecRun, SubTask, TaskState
@@ -156,6 +158,8 @@ __all__ = [
     "sync_group",
     "verify_cmd",
     "warn_restricted_capability_owners",
+    "workspace_group",
+    "workspace_sync_cmd",
 ]
 
 console = Console()
@@ -1527,6 +1531,7 @@ main.add_command(mcp_group)
 main.add_command(learn_group)
 main.add_command(change_group)
 main.add_command(hub_group)
+main.add_command(workspace_group)
 main.add_command(bug_group)
 main.add_command(flywheel_group)
 main.add_command(install_cmd)
