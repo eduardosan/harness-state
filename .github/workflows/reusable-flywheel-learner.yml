@@ -72,8 +72,7 @@ on:
         type: string
       spec_hub_repo:
         description: "Repositório do Spec Hub (12-Factor config)"
-        required: false
-        default: ""
+        required: true
         type: string
       flywheel_repo:
         description: "Repositório do Flywheel chamador (12-Factor config)"
@@ -157,7 +156,7 @@ jobs:
 
       - name: Gerar Token de Instalação da GitHub App
         id: app-token
-        if: inputs.spec_hub_repo != '' && secrets.BOT_APP_ID != '' && secrets.BOT_PRIVATE_KEY != ''
+        if: secrets.BOT_APP_ID != '' && secrets.BOT_PRIVATE_KEY != ''
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ secrets.BOT_APP_ID }}
@@ -165,7 +164,6 @@ jobs:
           owner: ${{ inputs.spec_hub_org || github.repository_owner }}
 
       - name: Checkout do Spec Hub
-        if: inputs.spec_hub_repo != ''
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.spec_hub_repo }}
@@ -181,7 +179,6 @@ jobs:
         env:
           DAYS: ${{ inputs.days }}
           APPLY_HOTSPOTS: ${{ inputs.apply_hotspots }}
-          SPEC_HUB_REPO: ${{ inputs.spec_hub_repo }}
           TARGET_GUIDE_DEPRECATED: ${{ inputs.target_guide }}
           ROUTE_EXTERNAL_PRS_DEPRECATED: ${{ inputs.route_external_prs }}
         run: |
@@ -192,13 +189,8 @@ jobs:
           if [ "$ROUTE_EXTERNAL_PRS_DEPRECATED" = "true" ]; then
             echo "::warning::Input route_external_prs está DEPRECATED (CHG-017) e será ignorado no Learner v2."
           fi
-          if [ -z "$SPEC_HUB_REPO" ]; then
-            echo "Spec Hub não configurado neste run; registrando saída vazia do Learner v2."
-            echo '{"new": [], "reinforced": [], "tier": ""}' > learned_proposals.json
-            exit 0
-          fi
           if [ ! -d "spec-hub" ]; then
-            echo "Erro: checkout do spec-hub ausente em ./spec-hub." >&2
+            echo "Erro: spec_hub_repo é obrigatório para sintetizar aprendizados duráveis." >&2
             exit 1
           fi
           SYNTH_ARGS=(
@@ -215,7 +207,6 @@ jobs:
           cat learned_proposals.json
 
       - name: Abrir PR de Aprendizados no Spec Hub
-        if: inputs.spec_hub_repo != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           SPEC_HUB_REPO: ${{ inputs.spec_hub_repo }}

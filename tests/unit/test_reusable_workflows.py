@@ -615,9 +615,12 @@ def test_reusable_flywheel_learner_invokes_harness_learn_synthesize() -> None:
     assert secrets["BOT_APP_ID"].get("required") is False
     assert secrets["BOT_PRIVATE_KEY"].get("required") is False
 
-    assert '{"new": [], "reinforced": [], "tier": ""}' in raw
-    assert "exit 0" in raw
-    assert "spec_hub_repo é obrigatório" not in raw
+    assert inputs["spec_hub_repo"]["required"] is True
+    assert "default" not in inputs["spec_hub_repo"]
+
+    assert 'if [ ! -d "spec-hub" ]' in raw
+    assert "exit 1" in raw
+    assert '{"new": [], "reinforced": [], "tier": ""}' not in raw
 
     validator = CICDValidator(repo_root)
     validator.validate_file(wf_path)
