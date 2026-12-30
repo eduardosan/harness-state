@@ -25,9 +25,11 @@ from harness_state.change_orchestrator import run_change_wave
 from harness_state.cli_spec_hub import resolve_spec_hub_directory
 from harness_state.github_tracking import (
     close_tracking_issue,
+    comment_artifact_tracking_issue,
     ensure_change_tracking_issue,
     extract_tracking_issue,
     resolve_hub_github_repo,
+    sync_artifact_tracking_issue,
 )
 from harness_state.models import EscapeStage
 from harness_state.prompt_promotion import promote_prompts_to_production
@@ -525,12 +527,27 @@ def bug_run_cmd(
         return
 
     workspace_root = repo_dir.resolve().parent
+    try:
+        sync_artifact_tracking_issue(bug_path, spec_hub_dir=target_hub)
+    except OSError:
+        pass
     result = run_change_wave(
         change_path=bug_path,
         spec_hub_dir=target_hub,
         workspace_root=workspace_root,
         live_execution=not skip_agent,
     )
+    try:
+        status_note = (
+            "bloqueada" if result.get("blocked") else f"exit={result.get('exit_code')}"
+        )
+        comment_artifact_tracking_issue(
+            bug_path,
+            f"🐛 Execução de bugfix ({agent_name or 'pydantic-coder'}): {status_note}.",
+            spec_hub_dir=target_hub,
+        )
+    except OSError:
+        pass
     click.echo(
         json.dumps(
             {

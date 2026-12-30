@@ -34,7 +34,12 @@ from harness_state.change_orchestrator import (
     verify_change_wave,
 )
 from harness_state.contracts import verify_contracts_against_ast
-from harness_state.github_tracking import ensure_change_tracking_issue
+from harness_state.github_tracking import (
+    close_artifact_tracking_issue,
+    comment_artifact_tracking_issue,
+    ensure_change_tracking_issue,
+    sync_artifact_tracking_issue,
+)
 from harness_state.learner import (
     apply_hotspot_proposals,
     fetch_es_sensor_events,
@@ -90,6 +95,10 @@ __all__ = [
     "hub_migrate_cmd",
     "hub_update_cmd",
     "install_cmd",
+    "issue_close_cmd",
+    "issue_comment_cmd",
+    "issue_group",
+    "issue_sync_cmd",
     "learn_group",
     "learn_synthesize_cmd",
     "map_all_cmd",
@@ -1015,6 +1024,18 @@ def change_approve_cmd(
         workspace_root=resolved_ws,
         spec_hub_repo=spec_hub_repo,
     )
+    try:
+        issue_num, issue_url = sync_artifact_tracking_issue(
+            change_path,
+            repo=spec_hub_repo or None,
+            spec_hub_dir=target_hub,
+            comment="✅ Gate 2 aprovado (`APPROVED`).",
+        )
+        if issue_num is not None:
+            result["tracking_issue"] = issue_num
+            result["tracking_issue_url"] = issue_url
+    except OSError:
+        pass
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
 
 @change_group.command(name="run")
@@ -1080,6 +1101,16 @@ def change_run_cmd(
         enforce_fail_first=not no_fail_first,
         allow_upstream_fork=allow_upstream_fork,
     )
+    try:
+        wave_num = result.get("wave")
+        status_label = "bloqueada" if result.get("blocked") else f"exit={result.get('exit_code')}"
+        comment_artifact_tracking_issue(
+            change_path,
+            f"🔄 Execução da onda `{wave_num}` ({status_label}).",
+            spec_hub_dir=target_hub,
+        )
+    except OSError:
+        pass
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
     if result.get("blocked"):
         raise SystemExit(2)
@@ -1200,6 +1231,145 @@ def change_finish_cmd(
         wave_number=wave,
     )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+@click.group(name="issue")
+def issue_group() -> None:
+    """Sincroniza, comenta e fecha Issues GitHub de Specs, Changes e Bugs."""
+
+
+@issue_group.command(name="sync")
+@click.argument("artifact_path", type=click.Path(path_type=Path))
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--repo",
+    default="",
+    help="Repositório GitHub explícito (owner/repo)",
+)
+@click.option(
+    "--comment",
+    default="",
+    help="Comentário opcional a registrar após sincronizar a Issue",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite resultado estruturado em JSON",
+)
+def issue_sync_cmd(
+    artifact_path: Path,
+    spec_hub_dir: Path | None,
+    repo: str,
+    comment: str,
+    json_output: bool,
+) -> None:
+    """Cria/reutiliza e sincroniza corpo completo da Issue GitHub do artefato."""
+    issue_num: int | None = None
+    issue_url: str | None = None
+    try:
+        issue_num, issue_url = sync_artifact_tracking_issue(
+            artifact_path,
+            repo=repo or None,
+            spec_hub_dir=spec_hub_dir,
+            comment=comment,
+        )
+    except OSError:
+        issue_num, issue_url = None, None
+    if json_output:
+        click.echo(
+            json.dumps(
+                {
+                    "tracking_issue": issue_num,
+                    "tracking_issue_url": issue_url,
+                    "synced": issue_num is not None,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return
+    if issue_num is not None and issue_url:
+        console.print(
+            f"[bold green]✓[/bold green] Issue GitHub sincronizada: "
+            f"[cyan]#{issue_num}[/cyan] {issue_url}"
+        )
+    else:
+        console.print(
+            "[yellow]⚠[/yellow] Nenhuma Issue GitHub vinculada/sincronizada."
+        )
+
+
+@issue_group.command(name="comment")
+@click.argument("artifact_path", type=click.Path(path_type=Path))
+@click.argument("comment")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option("--repo", default="", help="Repositório GitHub explícito (owner/repo)")
+def issue_comment_cmd(
+    artifact_path: Path,
+    comment: str,
+    spec_hub_dir: Path | None,
+    repo: str,
+) -> None:
+    """Publica comentário na Issue GitHub vinculada ao artefato."""
+    ok = False
+    try:
+        ok = comment_artifact_tracking_issue(
+            artifact_path,
+            comment,
+            repo=repo or None,
+            spec_hub_dir=spec_hub_dir,
+        )
+    except OSError:
+        ok = False
+    if ok:
+        console.print("[bold green]✓[/bold green] Comentário publicado na Issue.")
+    else:
+        console.print("[yellow]⚠[/yellow] Não foi possível comentar na Issue.")
+
+
+@issue_group.command(name="close")
+@click.argument("artifact_path", type=click.Path(path_type=Path))
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option("--repo", default="", help="Repositório GitHub explícito (owner/repo)")
+@click.option("--comment", default="", help="Comentário final opcional na Issue")
+def issue_close_cmd(
+    artifact_path: Path,
+    spec_hub_dir: Path | None,
+    repo: str,
+    comment: str,
+) -> None:
+    """Fecha a Issue GitHub vinculada ao artefato."""
+    closed: int | None = None
+    try:
+        closed = close_artifact_tracking_issue(
+            artifact_path,
+            comment,
+            repo=repo or None,
+            spec_hub_dir=spec_hub_dir,
+        )
+    except OSError:
+        closed = None
+    if closed is not None:
+        console.print(f"[bold green]✓[/bold green] Issue #{closed} encerrada.")
+    else:
+        console.print("[yellow]⚠[/yellow] Nenhuma Issue GitHub encerrada.")
+
 
 @click.group(name="hub")
 def hub_group() -> None:

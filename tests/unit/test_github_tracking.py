@@ -3,16 +3,22 @@
 import json
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 
 from harness_state.change_orchestrator import finish_change_wave
+from harness_state.cli import main
 from harness_state.github_tracking import (
+    close_artifact_tracking_issue,
     close_tracking_issue,
+    comment_artifact_tracking_issue,
     ensure_change_tracking_issue,
     extract_tracking_issue,
     record_tracking_issue_in_frontmatter,
     resolve_hub_github_repo,
+    sync_artifact_tracking_issue,
 )
 from harness_state.spec.proposals import extract_yaml_frontmatter
 
@@ -236,3 +242,125 @@ def test_finish_change_wave_closes_tracking_issue_on_consolidation(
         is True
     )
     assert close_calls[0][:4] == ["gh", "issue", "close", "55"]
+
+
+@pytest.mark.spec("REQ-LC-03")
+def test_spec_artifact_sync_comment_and_close(tmp_path: Path) -> None:
+    """Business Rule: SPEC-*.md suporta create, sync_body, comment e close."""
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = specs_dir / "SPEC-123-demo.md"
+    spec_path.write_text(
+        "---\n"
+        "spec_id: SPEC-123\n"
+        "title: Demo Spec\n"
+        "status: DRAFT\n"
+        "prompts: []\n"
+        "---\n\n"
+        "# SPEC-123: Demo Spec\n\n"
+        "Conteúdo inicial da spec.\n",
+        encoding="utf-8",
+    )
+    calls: list[list[str]] = []
+
+    def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout="https://github.com/eduardosan/harness-spec-hub/issues/512\n",
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    num, url = ensure_change_tracking_issue(
+        spec_path,
+        repo="eduardosan/harness-spec-hub",
+        spec_hub_dir=tmp_path,
+        runner=fake_runner,
+    )
+    assert num == 512
+    assert url == "https://github.com/eduardosan/harness-spec-hub/issues/512"
+    create_cmd = next(c for c in calls if c[:3] == ["gh", "issue", "create"])
+    assert "spec" in create_cmd
+    assert "[SPEC-123]" in create_cmd[create_cmd.index("--title") + 1]
+
+    # Atualiza o corpo e sincroniza via sync_artifact_tracking_issue
+    updated_text = spec_path.read_text(encoding="utf-8") + "\nSeção refinada.\n"
+    spec_path.write_text(updated_text, encoding="utf-8")
+    sync_num, sync_url = sync_artifact_tracking_issue(
+        spec_path,
+        repo="eduardosan/harness-spec-hub",
+        spec_hub_dir=tmp_path,
+        comment="✏️ Refinada na thread",
+        runner=fake_runner,
+    )
+    assert (sync_num, sync_url) == (512, url)
+    edit_cmd = next(c for c in calls if c[:3] == ["gh", "issue", "edit"])
+    assert "Seção refinada." in edit_cmd[edit_cmd.index("--body") + 1]
+    comment_cmd = next(c for c in calls if c[:3] == ["gh", "issue", "comment"])
+    assert "Refinada" in comment_cmd[comment_cmd.index("--body") + 1]
+
+    assert (
+        comment_artifact_tracking_issue(
+            spec_path,
+            "Gate 2 aprovado",
+            repo="eduardosan/harness-spec-hub",
+            spec_hub_dir=tmp_path,
+            runner=fake_runner,
+        )
+        is True
+    )
+    assert (
+        close_artifact_tracking_issue(
+            spec_path,
+            "Gate 5 concluído",
+            repo="eduardosan/harness-spec-hub",
+            spec_hub_dir=tmp_path,
+            runner=fake_runner,
+        )
+        == 512
+    )
+    assert any(c[:4] == ["gh", "issue", "close", "512"] for c in calls)
+
+
+@pytest.mark.spec("REQ-LC-03")
+def test_cli_issue_sync_json_output(tmp_path: Path) -> None:
+    """Business Rule: `harness issue sync --json-output` emite contrato JSON."""
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = specs_dir / "SPEC-200-cli.md"
+    spec_path.write_text(
+        "---\nspec_id: SPEC-200\ntitle: CLI Sync\n---\n\n# SPEC-200: CLI Sync\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    with patch(
+        "harness_state.cli_spec_hub.sync_artifact_tracking_issue",
+        return_value=(77, "https://github.com/eduardosan/harness-spec-hub/issues/77"),
+    ) as mock_sync:
+        result = runner.invoke(
+            main,
+            [
+                "issue",
+                "sync",
+                str(spec_path),
+                "--repo",
+                "eduardosan/harness-spec-hub",
+                "--comment",
+                "Atualizado",
+                "--json-output",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload == {
+        "tracking_issue": 77,
+        "tracking_issue_url": "https://github.com/eduardosan/harness-spec-hub/issues/77",
+        "synced": True,
+    }
+    mock_sync.assert_called_once()
