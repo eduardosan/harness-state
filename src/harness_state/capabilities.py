@@ -488,11 +488,38 @@ def build_catalog(
             }
         )
 
+    from harness_state.baseline_marker import (
+        SUPPORTED_BASELINE_LANGUAGES,
+        has_complete_baseline_marker,
+        normalize_baseline_language,
+    )
+
+    workspace_root = spec_hub_dir.resolve().parent
+    repo_baselines: dict[str, str] = {}
+    for repo_meta in manifest_cfg.repositories:
+        if repo_meta.role == "hub":
+            repo_baselines[repo_meta.name] = "not_applicable"
+            continue
+        if is_restricted_repo(repo_meta):
+            repo_baselines[repo_meta.name] = "skipped_restricted"
+            continue
+        norm_lang = normalize_baseline_language(repo_meta.language)
+        if norm_lang not in SUPPORTED_BASELINE_LANGUAGES:
+            repo_baselines[repo_meta.name] = "not_applicable"
+            continue
+        repo_dir = workspace_root / repo_meta.name
+        repo_baselines[repo_meta.name] = (
+            "complete"
+            if repo_dir.is_dir() and has_complete_baseline_marker(repo_dir)
+            else "pending"
+        )
+
     catalog: dict[str, Any] = {
         "version": "2.0",
         "project": manifest_cfg.project,
         "capability_dag": capability_dag,
         "repo_dag": repo_dag,
+        "repo_baselines": repo_baselines,
         "capabilities": cap_entries,
     }
 

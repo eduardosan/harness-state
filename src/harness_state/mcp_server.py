@@ -247,7 +247,7 @@ class HarnessMCPServer:
         self.tools = self._register_tools()
 
     def _register_tools(self) -> dict[str, MCPToolDefinition]:
-        """Registra as 12 tools canônicas com paridade ao motor Python da CLI."""
+        """Registra as 14 tools canônicas com paridade ao motor Python da CLI."""
         definitions = [
             MCPToolDefinition(
                 name="cap_tree",
@@ -412,6 +412,34 @@ class HarnessMCPServer:
                     },
                 },
                 handler=self._tool_workspace_sync,
+            ),
+            MCPToolDefinition(
+                name="baseline_status",
+                description="Executa diagnóstico 0-token de baseline (modularização e harness da linguagem) no workspace.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "workspace_root": {"type": "string"},
+                        "repo_path": {"type": "string"},
+                        "include_restricted": {"type": "boolean"},
+                    },
+                },
+                handler=self._tool_baseline_status,
+            ),
+            MCPToolDefinition(
+                name="baseline_plan",
+                description="Planeja ondas de baseline (`CHG-XXX`) para repositórios proprietários sem marcador completo.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "workspace_root": {"type": "string"},
+                        "repo_filter": {"type": "string"},
+                        "batch_size": {"type": "integer"},
+                        "include_restricted": {"type": "boolean"},
+                        "write_file": {"type": "boolean"},
+                    },
+                },
+                handler=self._tool_baseline_plan,
             ),
         ]
         return {tool.name: tool for tool in definitions}
@@ -765,6 +793,7 @@ class HarnessMCPServer:
             "installed_skills_count": len(result.installed_skills),
             "updated_guidelines": result.updated_guidelines,
             "mcp_configs": result.mcp_configs,
+            "pending_baseline_repos": result.pending_baseline_repos,
             "git_results": [
                 {
                     "repo_name": item.repo_name,
@@ -776,6 +805,43 @@ class HarnessMCPServer:
                 for item in result.git_results
             ],
         }
+
+    def _tool_baseline_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Executa diagnóstico 0-token de baseline no repositório ou workspace."""
+        from harness_state.baseline import scan_repo_baseline, scan_workspace_baselines
+
+        include_restricted = bool(args.get("include_restricted", False))
+        repo_raw = args.get("repo_path")
+        if repo_raw:
+            reports = [
+                scan_repo_baseline(
+                    Path(str(repo_raw)), include_restricted=include_restricted
+                )
+            ]
+        else:
+            target_ws = Path(str(args.get("workspace_root") or self.workspace_root))
+            reports = scan_workspace_baselines(
+                target_ws,
+                spec_hub_dir=self.spec_hub_dir,
+                include_restricted=include_restricted,
+            )
+        return {"repositories": [rep.to_dict() for rep in reports]}
+
+    def _tool_baseline_plan(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Gera ou simula um Change Proposal de baseline em ondas pequenas."""
+        from harness_state.baseline import create_baseline_change_proposal
+
+        target_ws = Path(str(args.get("workspace_root") or self.workspace_root))
+        repo_filter = str(args["repo_filter"]) if args.get("repo_filter") else None
+        plan = create_baseline_change_proposal(
+            spec_hub_dir=self.spec_hub_dir,
+            workspace_root=target_ws,
+            repo_filter=repo_filter,
+            batch_size=int(args.get("batch_size", 3)),
+            include_restricted=bool(args.get("include_restricted", False)),
+            write_file=bool(args.get("write_file", False)),
+        )
+        return plan.to_dict()
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Retorna metadados das tools registradas no formato MCP."""

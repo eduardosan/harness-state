@@ -13,6 +13,10 @@ from harness_state.spec.discovery import SpecDiscoveryEngine
 console = Console()
 
 __all__ = [
+    "baseline_apply_cmd",
+    "baseline_group",
+    "baseline_plan_cmd",
+    "baseline_status_cmd",
     "cap_build_catalog_cmd",
     "cap_change_cmd",
     "cap_check_drift_cmd",
@@ -1533,6 +1537,7 @@ def workspace_sync_cmd(
             "installed_skills_count": len(result.installed_skills),
             "updated_guidelines": result.updated_guidelines,
             "mcp_configs": result.mcp_configs,
+            "pending_baseline_repos": result.pending_baseline_repos,
             "git_results": [
                 {
                     "repo_name": item.repo_name,
@@ -1554,6 +1559,248 @@ def workspace_sync_cmd(
     )
     for git_item in result.git_results:
         console.print(f"  - git {git_item.repo_name}: {git_item.action} ({git_item.message})")
+    if result.pending_baseline_repos:
+        joined = ", ".join(result.pending_baseline_repos)
+        console.print(
+            f"[yellow]⚠ Baseline pendente (não-bloqueante):[/yellow] {joined}. "
+            "Execute `harness baseline plan` para abrir CHG-XXX."
+        )
+
+
+@click.group(name="baseline")
+def baseline_group() -> None:
+    """Gerencia o baseline inicial 1x de modularização e harness da linguagem."""
+
+
+@baseline_group.command(name="status")
+@click.option(
+    "--path",
+    "repo_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Audita apenas um repositório específico",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório opcional do spec-hub",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do workspace de repositórios",
+)
+@click.option(
+    "--include-restricted",
+    is_flag=True,
+    default=False,
+    help="Inclui repositórios upstream-fork/restritos na auditoria",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite o diagnóstico estruturado em JSON",
+)
+def baseline_status_cmd(
+    repo_path: Path | None,
+    spec_hub_dir: Path | None,
+    workspace_root: Path,
+    include_restricted: bool,
+    json_output: bool,
+) -> None:
+    """Executa diagnóstico 0-token de modularização e harness da linguagem."""
+    from harness_state.baseline import scan_repo_baseline, scan_workspace_baselines
+
+    reports = (
+        [scan_repo_baseline(repo_path, include_restricted=include_restricted)]
+        if repo_path is not None
+        else scan_workspace_baselines(
+            workspace_root,
+            spec_hub_dir=spec_hub_dir,
+            include_restricted=include_restricted,
+        )
+    )
+    if json_output:
+        click.echo(
+            json.dumps(
+                {"repositories": [rep.to_dict() for rep in reports]},
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return
+
+    for rep in reports:
+        console.print(
+            f"  [{rep.status}] [bold]{rep.repo_name}[/bold] ({rep.language}): "
+            f"files={rep.total_source_files}, ast={rep.ast_violation_count}, "
+            f"cc={rep.complexity_violation_count}, "
+            f"mod_review={len(rep.modularity_review_files)}, "
+            f"cycles={len(rep.modularity_cycles)}"
+        )
+
+
+@baseline_group.command(name="plan")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do workspace de repositórios",
+)
+@click.option(
+    "--repo",
+    "repo_filter",
+    default=None,
+    help="Filtra o planejamento para um único repositório",
+)
+@click.option(
+    "--batch-size",
+    type=int,
+    default=3,
+    show_default=True,
+    help="Quantidade máxima de arquivos por onda",
+)
+@click.option(
+    "--include-restricted",
+    is_flag=True,
+    default=False,
+    help="Inclui repositórios upstream-fork/restritos",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Simula o plano sem gravar o arquivo em changes/active/",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite o plano estruturado em JSON",
+)
+def baseline_plan_cmd(
+    spec_hub_dir: Path | None,
+    workspace_root: Path,
+    repo_filter: str | None,
+    batch_size: int,
+    include_restricted: bool,
+    dry_run: bool,
+    json_output: bool,
+) -> None:
+    """Gera um Change Proposal (`CHG-XXX`) em ondas para repos sem baseline."""
+    from harness_state.baseline import create_baseline_change_proposal
+
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    plan = create_baseline_change_proposal(
+        spec_hub_dir=target_hub,
+        workspace_root=workspace_root,
+        repo_filter=repo_filter,
+        batch_size=batch_size,
+        include_restricted=include_restricted,
+        write_file=not dry_run,
+    )
+    if json_output:
+        click.echo(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False))
+        return
+    if not plan.batches:
+        console.print("[bold green]✓ Nenhum repositório pendente de baseline.[/bold green]")
+        return
+    target = str(plan.change_path) if plan.change_path else "(dry-run)"
+    console.print(
+        f"[bold green]✓ Plano {plan.change_id}[/bold green] com {len(plan.batches)} onda(s): {target}"
+    )
+
+
+@baseline_group.command(name="apply")
+@click.option(
+    "--path",
+    "repo_path",
+    type=click.Path(path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Raiz do repositório alvo",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório opcional do spec-hub",
+)
+@click.option(
+    "--mark-only",
+    is_flag=True,
+    default=False,
+    help="Apenas valida sensores e grava .harness/baseline.json sem instalar arquivos",
+)
+@click.option(
+    "--accept-residual",
+    is_flag=True,
+    default=False,
+    help="Permite certificar quando restarem apenas modularity_review_files",
+)
+@click.option(
+    "--live",
+    "live_execution",
+    is_flag=True,
+    default=False,
+    help="Ativa execução de ondas via runner configurado",
+)
+@click.option(
+    "--max-waves",
+    type=int,
+    default=1,
+    show_default=True,
+    help="Máximo de ondas executadas no modo --live",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite o resultado estruturado em JSON",
+)
+def baseline_apply_cmd(
+    repo_path: Path,
+    spec_hub_dir: Path | None,
+    mark_only: bool,
+    accept_residual: bool,
+    live_execution: bool,
+    max_waves: int,
+    json_output: bool,
+) -> None:
+    """Instala harness da linguagem, valida sensores e certifica `.harness/baseline.json`."""
+    from harness_state.baseline import apply_repo_baseline
+
+    result = apply_repo_baseline(
+        repo_dir=repo_path,
+        spec_hub_dir=spec_hub_dir,
+        mark_only=mark_only,
+        accept_residual=accept_residual,
+        live_execution=live_execution,
+        max_waves=max_waves,
+    )
+    if json_output:
+        click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    if result["certified"]:
+        console.print(
+            f"[bold green]✓ Baseline certificado em {result['marker_path']}[/bold green]"
+        )
+        return
+    console.print(
+        f"[yellow]⚠ Baseline não certificado[/yellow] — bloqueadores: "
+        f"{', '.join(result['blockers'])}"
+    )
 
 @click.command(name="map-all")
 @click.option(

@@ -24,6 +24,8 @@ EXPECTED_MCP_TOOLS = {
     "propose_spec_amendment",
     "advance_gate",
     "workspace_sync",
+    "baseline_status",
+    "baseline_plan",
 }
 
 

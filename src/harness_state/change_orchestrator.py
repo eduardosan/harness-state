@@ -537,6 +537,8 @@ def run_change_wave(
             spoke_dir=spoke_dir,
         )
     )
+    from harness_state.baseline_marker import find_pending_baseline_repo_names
+
     return {
         "change_id": proposal.change_id,
         "wave": wave.wave,
@@ -545,6 +547,9 @@ def run_change_wave(
         "output": output,
         "lockfile_path": str(lockfile_path) if lockfile_path is not None else "",
         "langfuse_synced_prompts": prompt_sync["synced"],
+        "pending_baseline_repos": find_pending_baseline_repo_names(
+            workspace_root, spec_hub_dir=spec_hub_dir
+        ),
         "blocked": False,
     }
 

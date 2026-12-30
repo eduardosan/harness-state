@@ -41,6 +41,10 @@ from harness_state.cli_ops import (
     verify_cmd,
 )
 from harness_state.cli_spec_hub import (
+    baseline_apply_cmd,
+    baseline_group,
+    baseline_plan_cmd,
+    baseline_status_cmd,
     cap_build_catalog_cmd,
     cap_change_cmd,
     cap_check_drift_cmd,
@@ -98,6 +102,10 @@ from harness_state.workspace import find_manifest_path
 __all__ = [
     "STANDALONE_FALLBACK_SUBCOMMANDS",
     "audit_cmd",
+    "baseline_apply_cmd",
+    "baseline_group",
+    "baseline_plan_cmd",
+    "baseline_status_cmd",
     "bug_finish_cmd",
     "bug_group",
     "bug_logs_cmd",
@@ -1532,6 +1540,7 @@ main.add_command(learn_group)
 main.add_command(change_group)
 main.add_command(hub_group)
 main.add_command(workspace_group)
+main.add_command(baseline_group)
 main.add_command(bug_group)
 main.add_command(flywheel_group)
 main.add_command(install_cmd)
