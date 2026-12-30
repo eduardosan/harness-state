@@ -1,6 +1,10 @@
-name: Reusable Dependency Update (Bump Core Package)
+name: Reusable Dependency Update (Auto-Release on Green / PR HITL on Failure)
 
-# Pipeline canônico de bump HITL do pacote core harness-state via PR (SPEC-006 §3.D4 / SPEC-016).
+# Pipeline canônico de bump do pacote core harness-state:
+# - Sincroniza artefatos do harness (agentes, skills e diretrizes) com a nova versão.
+# - Executa testes e sensores com o core novo.
+# - Se verde e auto_release=true: push direto na main para disparar nova release do Flywheel.
+# - Se falhar (ou auto_release=false): abre PR solicitando autorização manual (SPEC-006 / SPEC-016).
 
 on:
   workflow_call:
@@ -25,6 +29,36 @@ on:
         required: false
         default: ""
         type: string
+      auto_release:
+        description: "Quando true e os testes passam, faz push direto na target_branch para disparar nova release"
+        required: false
+        default: true
+        type: boolean
+      sync_harness_assets:
+        description: "Sincroniza .claude/agents, .claude/skills e AGENTS/CLAUDE/GEMINI a partir do novo core"
+        required: false
+        default: true
+        type: boolean
+      src_dir:
+        description: "Diretório fonte para sensores AST, ruff e isort"
+        required: false
+        default: "src"
+        type: string
+      test_path:
+        description: "Caminho da suíte de testes pytest"
+        required: false
+        default: "tests/unit"
+        type: string
+      run_pyright:
+        description: "Executar checagem estática com pyright antes do release"
+        required: false
+        default: false
+        type: boolean
+      target_branch:
+        description: "Branch alvo para push automático quando os testes passam"
+        required: false
+        default: "main"
+        type: string
     secrets:
       BOT_APP_ID:
         description: "App ID da GitHub App do ecossistema"
@@ -39,7 +73,7 @@ permissions:
 
 jobs:
   bump-dependency:
-    name: "Bump de Dependência Core (PR HITL)"
+    name: "Bump de Dependência Core (Auto-Release / PR HITL)"
     runs-on: ubuntu-latest
     steps:
       - name: Gerar token de instalação da GitHub App
@@ -89,36 +123,184 @@ jobs:
           uv lock --upgrade-package "$PACKAGE_NAME"
           grep "$PACKAGE_NAME" pyproject.toml
 
-      - name: Abrir PR do bump (aguardando revisão do operador)
+      - name: Sincronizar ambiente e artefatos do harness
+        id: sync-assets
+        env:
+          SYNC_HARNESS_ASSETS: ${{ inputs.sync_harness_assets }}
+        run: |
+          set -eo pipefail
+          uv sync --all-groups
+          if [ "${SYNC_HARNESS_ASSETS}" = "true" ]; then
+            uv run python -c "
+          from pathlib import Path
+          from harness_state.installer import (
+              copy_skill_group,
+              get_catalog_root,
+              install_agent_guidelines,
+              install_claude_agents,
+          )
+
+          root = Path.cwd()
+          if (root / '.claude' / 'agents').is_dir():
+              agents = install_claude_agents(root)
+              print(f'Agentes sincronizados: {len(agents)}')
+          skills_dir = root / '.claude' / 'skills'
+          if skills_dir.is_dir():
+              catalog_skills = get_catalog_root() / 'skills'
+              copied = 0
+              for group in ('common', 'python'):
+                  copied += len(copy_skill_group(catalog_skills / group, skills_dir, root))
+              print(f'Arquivos de skills sincronizados: {copied}')
+          if (root / 'AGENTS.md').is_file():
+              updated = install_agent_guidelines(root)
+              print(f'Diretrizes atualizadas: {updated}')
+          "
+          fi
+
+      - name: Detectar alterações pendentes
+        id: changes
+        run: |
+          set -eo pipefail
+          git status --porcelain
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Executar testes e sensores antes do release
+        id: verify
+        if: steps.changes.outputs.has_changes == 'true'
+        env:
+          SRC_DIR: ${{ inputs.src_dir }}
+          TEST_PATH: ${{ inputs.test_path }}
+          RUN_PYRIGHT: ${{ inputs.run_pyright }}
+        run: |
+          set -eo pipefail
+          LOG_FILE="/tmp/dependency-update-verify.log"
+          # Business Rule: Falha nos testes/sensores durante o bump automático deve ser capturada para abrir PR solicitando autorização manual do operador.
+          if (
+            set -eo pipefail
+            if [ "${RUN_PYRIGHT}" = "true" ]; then
+              uv run pyright
+            fi
+            if [ -d "${SRC_DIR}" ]; then
+              uv run python -m harness_state.sensors.ast_sensor "${SRC_DIR}"
+            fi
+            if [ -d "${TEST_PATH}" ]; then
+              uv run pytest "${TEST_PATH}" --no-header -q
+            fi
+            TARGETS=""
+            if [ -d "${SRC_DIR}" ]; then TARGETS="${TARGETS} ${SRC_DIR}"; fi
+            if [ -d "${TEST_PATH}" ]; then TARGETS="${TARGETS} ${TEST_PATH}"; fi
+            if [ -n "${TARGETS}" ]; then
+              uv run ruff check ${TARGETS}
+              uv run isort --check-only ${TARGETS}
+            fi
+          ) > "${LOG_FILE}" 2>&1; then
+            cat "${LOG_FILE}"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            cat "${LOG_FILE}"
+            tail -n 80 "${LOG_FILE}" > /tmp/dependency-update-failure-summary.txt
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push direto na branch alvo para disparar nova release
+        id: auto-release
+        if: >-
+          steps.changes.outputs.has_changes == 'true' &&
+          steps.verify.outputs.passed == 'true' &&
+          inputs.auto_release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          NEW_VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -eo pipefail
+          git config user.name "harness-agent"
+          git config user.email "bot@cloud-harness.local"
+          git add -A
+          git commit \
+            -m "chore(deps): ${PACKAGE_NAME} ${NEW_VERSION}" \
+            -m "Co-Authored-By: harness-agent <bot@cloud-harness.local>"
+          AUTH_HEADER=$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w 0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+            push origin "HEAD:${TARGET_BRANCH}"
+          OPEN_PRS=$(gh pr list --head "chore/bump-${PACKAGE_NAME}" --state open --json number --jq '.[].number')
+          for OLD_PR in ${OPEN_PRS}; do
+            gh pr comment "${OLD_PR}" --body "✅ Superseded pela atualização automática de \`${PACKAGE_NAME}\` para \`${NEW_VERSION}\` diretamente na \`${TARGET_BRANCH}\` (testes aprovados — nova release do Flywheel acionada automaticamente)."
+            gh pr close "${OLD_PR}" --delete-branch
+          done
+
+      - name: Abrir PR do bump (autorização manual necessária)
         id: bump-pr
+        if: >-
+          steps.changes.outputs.has_changes == 'true' &&
+          (steps.verify.outputs.passed != 'true' || !inputs.auto_release)
         uses: peter-evans/create-pull-request@v8
         with:
           branch: chore/bump-${{ inputs.package_name }}
           title: "chore(deps): ${{ inputs.package_name }} ${{ steps.version.outputs.version }}"
           body: |
-            GERADO PELA ESTEIRA — requer revisão do operador (SPEC-006 §3.D1).
+            GERADO PELA ESTEIRA — **autorização manual do operador necessária** (SPEC-006 §3.D1).
 
             Bump automático da dependência do core público `${{ inputs.package_name }}` para `${{ steps.version.outputs.version }}`.
 
-            NÃO mergeado automaticamente — merge é do operador.
+            Quando os testes/sensores falham (ou `auto_release=false`), a release automática é abortada e o merge fica condicionado à revisão e autorização manual do operador.
           commit-message: |
             chore(deps): ${{ inputs.package_name }} ${{ steps.version.outputs.version }}
 
             Co-Authored-By: harness-agent <bot@cloud-harness.local>
           token: ${{ steps.app-token.outputs.token }}
 
-      - name: Comentar gate da aplicação completa no PR
+      - name: Comentar gate/falha no PR
         if: steps.bump-pr.outputs.pull-request-number != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ steps.bump-pr.outputs.pull-request-number }}
           CORE_VERSION: ${{ steps.version.outputs.version }}
           PACKAGE_NAME: ${{ inputs.package_name }}
+          TESTS_PASSED: ${{ steps.verify.outputs.passed }}
         run: |
           set -eo pipefail
-          gh pr comment "$PR_NUMBER" --body "$(cat <<TXT
+          COMMENT_FILE="/tmp/dependency-update-pr-comment.md"
+          if [ "${TESTS_PASSED}" != "true" ]; then
+            {
+              echo "⚠️ **Testes falharam — autorização manual necessária**"
+              echo ""
+              echo "A atualização automática de \`${PACKAGE_NAME}\` para \`${CORE_VERSION}\` falhou na suíte de testes/sensores."
+              echo "A nova release do Flywheel **não foi disparada automaticamente** — revise a falha abaixo e conceda autorização manual antes do merge."
+              echo ""
+              echo "<details>"
+              echo "<summary>Últimas linhas do log de falha</summary>"
+              echo ""
+              echo '```text'
+              if [ -f /tmp/dependency-update-failure-summary.txt ]; then
+                cat /tmp/dependency-update-failure-summary.txt
+              fi
+              echo '```'
+              echo "</details>"
+            } > "${COMMENT_FILE}"
+          else
+            cat <<TXT > "${COMMENT_FILE}"
           🔬 **Gate da aplicação completa**
           Esta PR sobe \`${PACKAGE_NAME}\` para \`${CORE_VERSION}\` — a CI desta PR roda a suíte de testes e sensores **com o core novo**, validando o harness completo antes do release do consumidor.
           Aprovada, o merge corta o release do consumidor.
           TXT
-          )"
+          fi
+          gh pr comment "${PR_NUMBER}" --body-file "${COMMENT_FILE}"
+
+      - name: Falhar job quando testes falharam
+        if: >-
+          steps.changes.outputs.has_changes == 'true' &&
+          steps.verify.outputs.passed != 'true'
+        env:
+          PR_NUMBER: ${{ steps.bump-pr.outputs.pull-request-number }}
+          CORE_VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          set -eo pipefail
+          echo "::error::Testes/sensores falharam no bump de ${PACKAGE_NAME} para ${CORE_VERSION}. PR #${PR_NUMBER} aberto solicitando autorização manual."
+          exit 1

@@ -1083,3 +1083,46 @@ def test_reusable_spec_ci_skips_when_tests_evals_directory_absent() -> None:
     assert validator.violations == [], f"reusable-spec-ci.yml: {validator.violations}"
 
 
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_dependency_update_auto_releases_on_green_and_opens_pr_on_failure() -> (
+    None
+):
+    """Business Rule: reusable-dependency-update publica na main com testes verdes e abre PR HITL se falhar."""
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-dependency-update.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+    assert isinstance(parsed, dict)
+
+    on_block = parsed.get("on") or parsed.get(True)
+    assert isinstance(on_block, dict)
+    inputs = on_block["workflow_call"]["inputs"]
+    assert inputs["auto_release"]["default"] is True
+    assert inputs["sync_harness_assets"]["default"] is True
+    assert "src_dir" in inputs
+    assert "test_path" in inputs
+    assert "run_pyright" in inputs
+    assert inputs["target_branch"]["default"] == "main"
+
+    assert "install_claude_agents" in raw
+    assert "copy_skill_group" in raw
+    assert "install_agent_guidelines" in raw
+
+    assert "harness_state.sensors.ast_sensor" in raw
+    assert "uv run pytest" in raw
+    assert "uv run ruff check" in raw
+    assert "uv run isort --check-only" in raw
+
+    assert 'push origin "HEAD:${TARGET_BRANCH}"' in raw
+    assert "chore/bump-${PACKAGE_NAME}" in raw
+    assert "peter-evans/create-pull-request@v8" in raw
+    assert "autorização manual" in raw.lower()
+    assert "exit 1" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == [], f"reusable-dependency-update.yml: {validator.violations}"
+
+
+
