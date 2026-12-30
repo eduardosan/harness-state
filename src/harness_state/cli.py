@@ -70,6 +70,10 @@ from harness_state.cli_spec_hub import (
     hub_migrate_cmd,
     hub_update_cmd,
     install_cmd,
+    issue_close_cmd,
+    issue_comment_cmd,
+    issue_group,
+    issue_sync_cmd,
     learn_group,
     learn_synthesize_cmd,
     map_all_cmd,
@@ -89,6 +93,11 @@ from harness_state.cli_spec_hub import (
     workspace_sync_cmd,
 )
 from harness_state.client import StateStore, StateStoreProtocol
+from harness_state.github_tracking import (
+    close_artifact_tracking_issue,
+    ensure_change_tracking_issue,
+    sync_artifact_tracking_issue,
+)
 from harness_state.models import SpecRun, SubTask, TaskState
 from harness_state.orchestrator import HarnessOrchestrator, parse_spec_with_waves
 from harness_state.spec.discovery import SpecDiscoveryEngine
@@ -148,6 +157,10 @@ __all__ = [
     "hub_migrate_cmd",
     "hub_update_cmd",
     "install_cmd",
+    "issue_close_cmd",
+    "issue_comment_cmd",
+    "issue_group",
+    "issue_sync_cmd",
     "judge_cmd",
     "learn_group",
     "learn_synthesize_cmd",
@@ -602,6 +615,51 @@ def enforce_plan_upstream_fork_guard(
     )
     raise SystemExit(1)
 
+def sync_spec_issue_best_effort(
+    spec_path: Path,
+    *,
+    comment: str = "",
+    sync_body: bool = True,
+    repo: str = "",
+) -> None:
+    """Cria/sincroniza Issue GitHub de uma spec sem quebrar fluxo local/offline."""
+    if not spec_path.is_file():
+        return
+    try:
+        if sync_body or comment:
+            issue_num, issue_url = sync_artifact_tracking_issue(
+                spec_path, repo=repo or None, comment=comment
+            )
+        else:
+            issue_num, issue_url = ensure_change_tracking_issue(
+                spec_path, repo=repo or None
+            )
+    except OSError:
+        return
+    if issue_num is not None and issue_url:
+        console.print(
+            f"  • Issue GitHub vinculada: [cyan]#{issue_num}[/cyan] {issue_url}"
+        )
+
+
+def close_spec_issue_best_effort(
+    spec_path: Path,
+    spec_id: str,
+    spec_hub_dir: Path | None,
+) -> None:
+    """Encerra Issue GitHub vinculada à spec ao concluir Gate 5."""
+    try:
+        closed_num = close_artifact_tracking_issue(
+            spec_path,
+            comment=f"🎉 Spec `{spec_id}` finalizada no Gate 5.",
+            spec_hub_dir=spec_hub_dir,
+        )
+    except OSError:
+        return
+    if closed_num is not None:
+        console.print(f"  • Issue GitHub encerrada: [cyan]#{closed_num}[/cyan]")
+
+
 async def run_plan(
     spec_file: str | None = None,
     spec_id: str | None = None,
@@ -666,6 +724,8 @@ async def run_plan(
                 f"[bold green]✓[/bold green] Plano para [bold cyan]{target_spec_id}[/bold cyan] "
                 f"atualizado com sucesso ({len(existing.tasks)} subtarefas)."
             )
+            if spec_file is not None:
+                sync_spec_issue_best_effort(Path(spec_file), sync_body=True)
             return
 
         new_spec = SpecRun(
@@ -679,6 +739,8 @@ async def run_plan(
             f"[bold green]✓[/bold green] Plano para [bold cyan]{target_spec_id}[/bold cyan] "
             f"registrado com sucesso ({len(parsed_subtasks)} subtarefas)."
         )
+        if spec_file is not None:
+            sync_spec_issue_best_effort(Path(spec_file), sync_body=True)
 
 async def run_resume(
     spec_id: str,
@@ -1035,6 +1097,11 @@ def run_spec_update(
         f"evoluída para versão [bold cyan]{plan.target_version}[/bold cyan] "
         f"({len(plan.frozen_tasks)} congeladas, {len(plan.tasks_to_execute)} a executar)."
     )
+    sync_spec_issue_best_effort(
+        resolved_file,
+        comment=f"✏️ Spec evoluída para {plan.target_version}: {user_prompt[:200]}",
+        sync_body=True,
+    )
 
 @main.group(name="spec")
 def spec_group() -> None:
@@ -1140,12 +1207,15 @@ def execute_spec_pipeline_cmd(
     )
     if outcome.feedback:
         console.print(outcome.feedback)
-    if (
+    pipeline_failed = (
         outcome.task_status != TaskState.READY
         and not outcome.all_waves_complete
         and not outcome.blocked_by_dep
         and not outcome.is_awaiting_closure
-    ):
+    )
+    if closure_only and not pipeline_failed:
+        close_spec_issue_best_effort(resolved_file, outcome.spec_id, spec_hub_dir)
+    if pipeline_failed:
         raise SystemExit(1)
 
 @spec_group.command(name="start")
@@ -1157,7 +1227,22 @@ def execute_spec_pipeline_cmd(
     default=None,
     help="Diretório onde a spec será criada (padrão: spec-hub/specs)",
 )
-def spec_start_cmd(title: str, specs_dir: Path | None) -> None:
+@click.option(
+    "--create-issue/--no-create-issue",
+    default=True,
+    help="Cria/reutiliza Issue de rastreamento no repositório GitHub do Spec Hub",
+)
+@click.option(
+    "--repo",
+    default="",
+    help="Repositório GitHub explícito (owner/repo) para a Issue de rastreamento",
+)
+def spec_start_cmd(
+    title: str,
+    specs_dir: Path | None,
+    create_issue: bool = True,
+    repo: str = "",
+) -> None:
     """Inicia uma nova especificação técnica (criação de rascunho em DRAFT)."""
     manifest = find_manifest_path(workspace_root=Path("."))
     resolved_dir = resolve_specs_directory(
@@ -1170,6 +1255,8 @@ def spec_start_cmd(title: str, specs_dir: Path | None) -> None:
         "[bold green]✓[/bold green] Nova especificação criada: "
         f"[bold cyan]{spec_file}[/bold cyan]"
     )
+    if create_issue:
+        sync_spec_issue_best_effort(spec_file, sync_body=False, repo=repo)
     console.print("  • Status inicial: [bold yellow]DRAFT[/bold yellow]")
     console.print(
         "  • Para aprovar após refinar com IA: "
@@ -1401,6 +1488,11 @@ def spec_approve_cmd(
             f"[bold green]✓[/bold green] Spec [bold cyan]{spec_target}[/bold cyan] "
             "aprovada e mapa de capacidades sincronizado."
         )
+        sync_spec_issue_best_effort(
+            resolved_file,
+            comment="✅ Gate 2 aprovado (`APPROVED`).",
+            sync_body=True,
+        )
 
 @spec_group.command(name="sync-hub")
 @click.option(
@@ -1542,6 +1634,7 @@ main.add_command(hub_group)
 main.add_command(workspace_group)
 main.add_command(baseline_group)
 main.add_command(bug_group)
+main.add_command(issue_group)
 main.add_command(flywheel_group)
 main.add_command(install_cmd)
 main.add_command(map_all_cmd)
