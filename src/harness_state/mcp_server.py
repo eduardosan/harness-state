@@ -247,7 +247,7 @@ class HarnessMCPServer:
         self.tools = self._register_tools()
 
     def _register_tools(self) -> dict[str, MCPToolDefinition]:
-        """Registra as 11 tools canônicas com paridade ao motor Python da CLI."""
+        """Registra as 12 tools canônicas com paridade ao motor Python da CLI."""
         definitions = [
             MCPToolDefinition(
                 name="cap_tree",
@@ -396,6 +396,22 @@ class HarnessMCPServer:
                     },
                 },
                 handler=self._tool_validate_diff,
+            ),
+            MCPToolDefinition(
+                name="workspace_sync",
+                description="Sincroniza instruções, skills multi-linguagem, agentes, configs MCP e repos Git seguros no workspace.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "workspace_root": {"type": "string"},
+                        "sync_git": {"type": "boolean"},
+                        "with_superpowers": {"type": "boolean"},
+                        "all_languages": {"type": "boolean"},
+                        "include_mcp_config": {"type": "boolean"},
+                        "force": {"type": "boolean"},
+                    },
+                },
+                handler=self._tool_workspace_sync,
             ),
         ]
         return {tool.name: tool for tool in definitions}
@@ -724,6 +740,41 @@ class HarnessMCPServer:
             "approved": approved,
             "score": avg_score,
             "evaluations": evaluations,
+        }
+
+    def _tool_workspace_sync(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Executa sincronização canônica de contexto e pré-voo no workspace."""
+        from harness_state.workspace_sync import sync_workspace_context
+
+        target_root = Path(str(args.get("workspace_root") or self.workspace_root))
+        result = sync_workspace_context(
+            workspace_root=target_root,
+            spec_hub_dir=self.spec_hub_dir,
+            sync_git=bool(args.get("sync_git", False)),
+            with_superpowers=bool(args.get("with_superpowers", False)),
+            all_languages=bool(args.get("all_languages", False)),
+            include_mcp_config=bool(args.get("include_mcp_config", True)),
+            force=bool(args.get("force", False)),
+        )
+        return {
+            "workspace_root": str(result.workspace_root),
+            "spec_hub_dir": str(result.spec_hub_dir) if result.spec_hub_dir else "",
+            "languages": result.languages,
+            "fingerprint": result.fingerprint,
+            "instructions_updated": result.instructions_updated,
+            "installed_skills_count": len(result.installed_skills),
+            "updated_guidelines": result.updated_guidelines,
+            "mcp_configs": result.mcp_configs,
+            "git_results": [
+                {
+                    "repo_name": item.repo_name,
+                    "repo_path": str(item.repo_path),
+                    "action": item.action,
+                    "updated": item.updated,
+                    "message": item.message,
+                }
+                for item in result.git_results
+            ],
         }
 
     def list_tools(self) -> list[dict[str, Any]]:

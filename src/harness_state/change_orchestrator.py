@@ -421,6 +421,7 @@ def run_change_wave(
     latest_release_resolver: Callable[[str], str | None] | None = None,
     prompt_fetcher: Callable[[str], tuple[str, int]] | None = None,
     allow_upstream_fork: bool = False,
+    sync_workspace: bool = True,
 ) -> dict[str, Any]:
     """Executa uma onda aprovada de `ChangeProposal` com lockfile, release_gate e runner MCP."""
     proposal = load_change_proposal(change_path)
@@ -498,6 +499,21 @@ def run_change_wave(
         }
 
     lockfile_path = write_wave_lockfile(proposal, wave, spec_hub_dir, workspace_root)
+
+    if (
+        sync_workspace
+        and workspace_root.is_dir()
+        and workspace_root.resolve() != spec_hub_dir.resolve()
+    ):
+        from harness_state.workspace_sync import sync_workspace_context
+
+        sync_workspace_context(
+            workspace_root=workspace_root,
+            spec_hub_dir=spec_hub_dir,
+            sync_git=False,
+            with_superpowers=False,
+            include_mcp_config=False,
+        )
 
     active_runner = runner or PydanticCoderRunner(
         live_execution=live_execution,

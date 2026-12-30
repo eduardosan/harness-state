@@ -14,7 +14,8 @@ Alinhado a `docs/architecture/federated-sdd-platform.md`.
 ## As 6 Atividades Canônicas Simétricas (MCP ↔ CLI ↔ Cloud CT 109)
 
 1. **`init`:**
-   - `harness install --path . [--ci] [--no-superpowers]` (instala skills, `.claude/agents/harness-*.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` e sensores) e `harness mcp config --format opencode|mcp-json`.
+   - Execute `workspace-sync` (`harness workspace sync --path .` ou MCP `workspace_sync`) antes de qualquer agente para atualizar instruções, skills multi-linguagem, subagentes e configs MCP na raiz do workspace.
+   - `harness install --path . [--ci] [--no-superpowers] [--workspace-only]` (instala skills, `.claude/agents/harness-*.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` e sensores) e `harness mcp config --format opencode|mcp-json`.
    - Sincronize o Spec Hub e spokes na `main` e crie branch dedicada (`change/<CHG|BUG-ID>` ou `feat/...`).
 2. **`propose / plan`:**
    - Invoque `using-superpowers` → `hub-orchestration` → `brainstorming`.

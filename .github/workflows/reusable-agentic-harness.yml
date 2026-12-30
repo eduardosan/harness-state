@@ -441,6 +441,8 @@ jobs:
             if [ -d "../spec-hub" ]; then
               # Business Rule: Instalação de sensores locais é idempotente; ausência de catálogo global não bloqueia se o repositório já possui sensores.
               harness install --path . --no-superpowers --spec-hub-dir ../spec-hub || true
+              # Business Rule: Sincroniza instruções e skills multi-linguagem na raiz do workspace pai antes de iniciar o agente.
+              harness workspace sync --path .. --spec-hub-dir ../spec-hub --no-sync-git --no-superpowers --no-mcp-config || true
             else
               # Business Rule: Instalação de sensores locais é idempotente; ausência de catálogo global não bloqueia se o repositório já possui sensores.
               harness install --path . --no-superpowers || true

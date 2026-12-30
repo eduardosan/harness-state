@@ -23,6 +23,7 @@ EXPECTED_MCP_TOOLS = {
     "check_drift",
     "propose_spec_amendment",
     "advance_gate",
+    "workspace_sync",
 }
 
 

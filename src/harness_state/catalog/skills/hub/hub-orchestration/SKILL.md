@@ -13,9 +13,10 @@ Esta skill orienta qualquer agente operando no **Spec Hub** (`<project>-spec-hub
 
 ## 1. Disciplina Base (MCP-First + Multi-Agente + LLM Tiers)
 
-1. **Superpowers e Simetria CLI ↔ `harness-mcp`:**
+1. **Superpowers, Workspace Sync e Simetria CLI ↔ `harness-mcp`:**
+   - Execute `workspace-sync` (`harness workspace sync` ou tool MCP `workspace_sync`) como Passo 0 antes de qualquer execução de agente para manter instruções, skills multi-linguagem, subagentes e configs MCP atualizados na raiz do workspace.
    - Invoque `using-superpowers` no início de toda sessão.
-   - Use **`harness-mcp`** (`harness mcp serve`, 11 tools) ou a CLI **`harness`** para toda descoberta, validação e transição de estado — **nunca** simule manualmente gates, lockfiles, Redis, WIF ou Langfuse.
+   - Use **`harness-mcp`** (`harness mcp serve`, 12 tools) ou a CLI **`harness`** para toda descoberta, validação e transição de estado — **nunca** simule manualmente gates, lockfiles, Redis, WIF ou Langfuse.
    - **Fronteira de Desacoplamento:** 100% das regras, schemas, papéis, Language Packs e sensores vivem em `harness-state`; `agentic-flywheel` é exclusivamente execução/deploy.
 2. **Orquestração Multi-Agente Real Obrigatória (Claude Code & Gemini/Antigravity):**
    - **Proibido** executar papéis especialistas inline no coordenador. Sempre delegue via `harness-mcp::get_role_brief(role, change_path, ...)`:
