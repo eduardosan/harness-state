@@ -5,6 +5,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+import warnings
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -578,3 +579,65 @@ def apply_hotspot_proposals(
         updated.append(spec_hub_dir / "catalog.yaml")
         updated.append(generate_obsidian_base(spec_hub_dir))
     return updated
+
+
+def group_proposals_by_target_repo(
+    proposals: list[LearningProposal],
+) -> dict[str, list[LearningProposal]]:
+    """Agrupa propostas de melhoria contínua pelo repositório alvo do PR HITL.
+
+    Deprecated:
+        Mantido apenas por compatibilidade retroativa (CHG-017). Prefira o
+        fluxo de registros duráveis em `harness_state.learning`.
+    """
+    warnings.warn(
+        "group_proposals_by_target_repo está depreciado (CHG-017); "
+        "prefira os registros duráveis em harness_state.learning.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    grouped: dict[str, list[LearningProposal]] = {}
+    for proposal in proposals:
+        repo_key = proposal.target_repo.strip() or "harness-state"
+        grouped.setdefault(repo_key, []).append(proposal)
+    return grouped
+
+
+def write_routed_learning_reports(
+    proposals: list[LearningProposal],
+    out_dir: Path,
+) -> dict[str, Path]:
+    """Grava relatórios Markdown e JSON separados por repositório alvo.
+
+    Deprecated:
+        Mantido apenas por compatibilidade retroativa (CHG-017). Prefira
+        `harness learn synthesize --write-learnings`.
+    """
+    warnings.warn(
+        "write_routed_learning_reports está depreciado (CHG-017); "
+        "prefira 'harness learn synthesize --write-learnings'.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    grouped = group_proposals_by_target_repo(proposals)
+    written: dict[str, Path] = {}
+    for repo_key, items in sorted(grouped.items()):
+        safe_name = repo_key.replace("/", "_")
+        report_path = out_dir / f"{safe_name}.md"
+        report_path.write_text(
+            format_learning_proposals_markdown(items) + "\n",
+            encoding="utf-8",
+        )
+        json_path = out_dir / f"{safe_name}.json"
+        json_path.write_text(
+            json.dumps(
+                [item.model_dump(mode="json") for item in items],
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        written[repo_key] = report_path
+    return written

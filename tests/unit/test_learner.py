@@ -16,14 +16,17 @@ from harness_state.learner import (
     LearnerTelemetryUnavailableError,
     apply_hotspot_flag,
     fetch_es_sensor_events,
+    group_proposals_by_target_repo,
     load_archived_bug_events,
     resolve_learner_epoch,
     synthesize_learning_proposals,
+    write_routed_learning_reports,
 )
 from harness_state.learning.agent import LearnerVerdict
 from harness_state.learning.registry import load_learnings, upsert_learning
 from harness_state.models import (
     EscapeStage,
+    LearningProposal,
     LearningRecord,
     LearningStatus,
 )
@@ -570,3 +573,93 @@ def test_cli_learn_discard_updates_status_and_reason(tmp_path: Path) -> None:
     assert len(records) == 1
     assert records[0].status == LearningStatus.DISCARDED
     assert records[0].discard_reason == "falso positivo"
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_cli_learn_synthesize_accepts_deprecated_out_dir_with_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: `harness learn synthesize --out-dir` permanece aceito como flag depreciada emitindo aviso em stderr."""
+    monkeypatch.setenv("LEARNER_EPOCH", "2026-12-30T00:00:00+00:00")
+    write_archived_bug(
+        tmp_path,
+        "BUG-001-deprecated-out-dir.md",
+        "BUG-001",
+        "finished_at: '2026-12-30T10:00:00+00:00'\n",
+    )
+    monkeypatch.setattr(
+        "harness_state.learning.agent.run_learner",
+        fake_run_learner_default,
+    )
+    out_dir = tmp_path / "legacy_reports"
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        [
+            "learn",
+            "synthesize",
+            "--days",
+            "7",
+            "--spec-hub-dir",
+            str(tmp_path),
+            "--out-dir",
+            str(out_dir),
+            "--json-output",
+        ],
+    )
+
+    assert res.exit_code == 0, res.output
+    stderr_lower = res.stderr.lower()
+    assert "--out-dir" in stderr_lower
+    assert "deprecat" in stderr_lower or "depreciad" in stderr_lower
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_deprecated_routed_report_helpers_emit_deprecation_warning(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Helpers públicos legados group_proposals_by_target_repo e write_routed_learning_reports emitem DeprecationWarning preservando retorno original."""
+    proposals = [
+        LearningProposal(
+            priority=1,
+            escape_stage=EscapeStage.SENSOR_GAP,
+            target_repo="harness-state",
+            target_path="src/harness_state/sensors/",
+            summary="Adicionar regra AST.",
+            evidence_count=2,
+        ),
+        LearningProposal(
+            priority=3,
+            escape_stage=EscapeStage.SPEC_GAP,
+            target_repo="harness-spec-hub",
+            target_path="capabilities/",
+            summary="Atualizar spec da capability.",
+            evidence_count=1,
+        ),
+    ]
+
+    with pytest.warns(DeprecationWarning):
+        grouped = group_proposals_by_target_repo(proposals)
+
+    assert isinstance(grouped, dict)
+    assert set(grouped.keys()) == {"harness-state", "harness-spec-hub"}
+    assert all(isinstance(items, list) for items in grouped.values())
+    assert all(
+        isinstance(item, LearningProposal)
+        for items in grouped.values()
+        for item in items
+    )
+
+    out_dir = tmp_path / "reports"
+    with pytest.warns(DeprecationWarning):
+        reports = write_routed_learning_reports(proposals, out_dir)
+
+    assert isinstance(reports, dict)
+    assert set(reports.keys()) == {"harness-state", "harness-spec-hub"}
+    for repo_key, report_path in reports.items():
+        assert isinstance(report_path, Path)
+        assert report_path.is_file()
+        assert report_path.suffix == ".md"
+        assert (out_dir / f"{repo_key.replace('/', '_')}.json").is_file()

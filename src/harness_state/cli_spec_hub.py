@@ -937,6 +937,12 @@ def learn_group() -> None:
     help="Persiste novos/reforçados registros LRN-*.md em <spec-hub>/learnings/",
 )
 @click.option(
+    "--out-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="DEPRECATED (CHG-017): mantido apenas por compatibilidade CLI; ignorado no Learner v2 (use --write-learnings).",
+)
+@click.option(
     "--json-output",
     is_flag=True,
     default=False,
@@ -950,8 +956,14 @@ def learn_synthesize_cmd(
     apply_hotspots: bool,
     write_learnings: bool,
     json_output: bool,
+    out_dir: Path | None = None,
 ) -> None:
     """Sintetiza aprendizados duráveis (`LRN-*`) via agente `LEARNER`."""
+    if out_dir is not None:
+        click.echo(
+            "⚠️ Aviso: --out-dir está depreciado no Learner v2 e será ignorado; use --write-learnings.",
+            err=True,
+        )
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     try:
         payload = synthesize_learnings(
