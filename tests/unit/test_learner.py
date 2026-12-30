@@ -3,6 +3,7 @@
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,12 +19,14 @@ from harness_state.learner import (
     fetch_es_sensor_events,
     group_proposals_by_target_repo,
     load_archived_bug_events,
+    load_hub_repository_scope,
     resolve_learner_epoch,
     synthesize_learning_proposals,
     write_routed_learning_reports,
 )
 from harness_state.learning.agent import LearnerVerdict
 from harness_state.learning.registry import load_learnings, upsert_learning
+from harness_state.learning.service import synthesize_learnings
 from harness_state.models import (
     EscapeStage,
     LearningProposal,
@@ -92,6 +95,70 @@ def fake_run_learner_contract_regression(
         ),
         make_fake_tier(),
     )
+
+
+class DummyESResponse:
+    """Resposta HTTP sintética para testes de consulta ao Elasticsearch."""
+
+    def __init__(self, payload: Mapping[str, object]) -> None:
+        self.payload = payload
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return
+
+    def read(self) -> bytes:
+        """Serializa o payload JSON como bytes UTF-8."""
+        return json.dumps(self.payload).encode("utf-8")
+
+
+class ESUrlOpenCaptureStub:
+    """Captura o corpo JSON enviado a `urllib.request.urlopen`."""
+
+    def __init__(self, response_payload: Mapping[str, object]) -> None:
+        self.response_payload = response_payload
+        self.captured_bodies: list[dict[str, object]] = []
+
+    def __call__(
+        self, req: urllib.request.Request, timeout: int = 10
+    ) -> DummyESResponse:
+        """Armazena o payload da requisição e retorna resposta simulada."""
+        if req.data is not None:
+            raw_body = bytes(req.data) if isinstance(req.data, (bytes, bytearray)) else b""
+            self.captured_bodies.append(json.loads(raw_body.decode("utf-8")))
+        return DummyESResponse(self.response_payload)
+
+
+class RunLearnerSpy:
+    """Espião invocável para `run_learner` permitindo configurar veredito."""
+
+    def __init__(self, verdict: LearnerVerdict) -> None:
+        self.verdict = verdict
+        self.calls: list[str] = []
+
+    def __call__(self, context: str) -> tuple[LearnerVerdict, LLMTierSpec]:
+        """Registra o contexto recebido e devolve `(verdict, fake_tier)`."""
+        self.calls.append(context)
+        return self.verdict, make_fake_tier()
+
+
+def write_hub_manifest_single_repo(hub_dir: Path) -> Path:
+    """Grava `manifest.yaml` declarando apenas `paralax-ia/paralax-agents-common`."""
+    hub_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = hub_dir / "manifest.yaml"
+    manifest_path.write_text(
+        "version: '1.0'\n"
+        "project: paralax\n"
+        "repositories:\n"
+        "  - name: paralax-agents-common\n"
+        "    repo: paralax-ia/paralax-agents-common\n"
+        "    role: lib\n"
+        "    language: python\n",
+        encoding="utf-8",
+    )
+    return manifest_path
 
 
 def write_archived_bug(
@@ -663,3 +730,169 @@ def test_deprecated_routed_report_helpers_emit_deprecation_warning(
         assert report_path.is_file()
         assert report_path.suffix == ".md"
         assert (out_dir / f"{repo_key.replace('/', '_')}.json").is_file()
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_load_hub_repository_scope_reads_manifest_and_handles_missing(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: load_hub_repository_scope deve extrair name, repo completo e sufixo após '/' em lowercase, ou retornar set() quando manifest.yaml não existe."""
+    empty_hub = tmp_path / "empty-hub"
+    empty_hub.mkdir()
+    assert load_hub_repository_scope(empty_hub) == set()
+
+    hub_dir = tmp_path / "paralax-spec-hub"
+    hub_dir.mkdir()
+    (hub_dir / "manifest.yaml").write_text(
+        "version: '1.0'\n"
+        "project: paralax\n"
+        "repositories:\n"
+        "  - name: Agents-Lib\n"
+        "    repo: Paralax-IA/paralax-agents-common\n"
+        "    role: lib\n"
+        "    language: python\n",
+        encoding="utf-8",
+    )
+
+    scope = load_hub_repository_scope(hub_dir)
+    assert scope == {
+        "agents-lib",
+        "paralax-ia/paralax-agents-common",
+        "paralax-agents-common",
+    }
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_fetch_es_sensor_events_filters_by_allowed_repos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: fetch_es_sensor_events com allowed_repos deve filtrar query.bool.must via terms e descartar buckets fora do escopo."""
+    allowed_repos = {"paralax-agents-common", "paralax-ia/paralax-agents-common"}
+    es_payload = {
+        "aggregations": {
+            "by_violation": {
+                "buckets": [
+                    {
+                        "key": "PYF006",
+                        "doc_count": 3,
+                        "by_tool": {"buckets": [{"key": "ast_sensor"}]},
+                        "by_repo": {"buckets": [{"key": "paralax-agents-common"}]},
+                    },
+                    {
+                        "key": "PYF001",
+                        "doc_count": 9,
+                        "by_tool": {"buckets": [{"key": "ast_sensor"}]},
+                        "by_repo": {"buckets": [{"key": "harness-state"}]},
+                    },
+                ]
+            }
+        }
+    }
+    stub = ESUrlOpenCaptureStub(es_payload)
+    monkeypatch.setattr(urllib.request, "urlopen", stub)
+
+    events = fetch_es_sensor_events(
+        es_url="http://example.invalid:9200",
+        days=7,
+        allowed_repos=allowed_repos,
+    )
+
+    assert len(stub.captured_bodies) == 1
+    query = stub.captured_bodies[0]["query"]
+    assert isinstance(query, dict)
+    must_clauses = query["bool"]["must"]
+    assert {"terms": {"repository.keyword": sorted(allowed_repos)}} in must_clauses
+    assert events == [
+        {
+            "violation_type": "PYF006",
+            "tool": "ast_sensor",
+            "count": 3,
+            "target_repo": "paralax-agents-common",
+        }
+    ]
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_synthesize_learnings_skips_learner_when_only_out_of_scope_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: synthesize_learnings não deve invocar run_learner quando todos os eventos de sensores estão fora do escopo do manifest.yaml e não há bugs no hub."""
+    hub_dir = tmp_path / "paralax-spec-hub"
+    write_hub_manifest_single_repo(hub_dir)
+    events_file = tmp_path / "sensor_events.json"
+    events_file.write_text(
+        json.dumps(
+            [
+                {
+                    "violation_type": "PYF001",
+                    "tool": "ast_sensor",
+                    "count": 5,
+                    "target_repo": "harness-state",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    spy = RunLearnerSpy(make_fake_verdict())
+    monkeypatch.setattr("harness_state.learning.agent.run_learner", spy)
+
+    result = synthesize_learnings(
+        hub_dir,
+        days=7,
+        sensor_events_file=events_file,
+        write_learnings=True,
+    )
+
+    assert spy.calls == []
+    assert result == {"new": [], "reinforced": [], "tier": ""}
+    assert list((hub_dir / "learnings").glob("LRN-*.md")) == []
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_synthesize_learnings_blocks_out_of_scope_target_repo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Business Rule: synthesize_learnings deve bloquear persistência de LRN-*.md e avisar em stderr quando run_learner retorna target_repo fora de allowed_repos."""
+    hub_dir = tmp_path / "paralax-spec-hub"
+    write_hub_manifest_single_repo(hub_dir)
+    events_file = tmp_path / "sensor_events.json"
+    events_file.write_text(
+        json.dumps(
+            [
+                {
+                    "violation_type": "PYF006",
+                    "tool": "ast_sensor",
+                    "count": 3,
+                    "target_repo": "paralax-agents-common",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    out_of_scope_verdict = LearnerVerdict(
+        title="Proposta fora do escopo do hub",
+        signature="sensor_gap:out_of_scope_sensor",
+        summary="Sugestão indevida para repositório externo ao manifest.",
+        escape_stage=EscapeStage.SENSOR_GAP,
+        affected_components=["harness-state/sensors"],
+        target_repo="harness-state",
+        confidence=0.9,
+        reasoning="Regressão de isolamento de escopo.",
+    )
+    spy = RunLearnerSpy(out_of_scope_verdict)
+    monkeypatch.setattr("harness_state.learning.agent.run_learner", spy)
+
+    result = synthesize_learnings(
+        hub_dir,
+        days=7,
+        sensor_events_file=events_file,
+        write_learnings=True,
+    )
+    captured = capsys.readouterr()
+
+    assert result["new"] == []
+    assert list((hub_dir / "learnings").glob("LRN-*.md")) == []
+    assert captured.err.strip() != ""

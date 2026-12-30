@@ -1,13 +1,18 @@
 """Serviços compartilhados entre CLI e MCP para o ciclo de vida do Learner v2."""
 
 import json
+import sys
+from collections.abc import Collection
 from pathlib import Path
 
 from harness_state.learner import (
     apply_hotspot_proposals,
     extract_bug_event_from_file,
     fetch_es_sensor_events,
+    filter_sensor_events_by_scope,
+    is_repo_in_scope,
     load_archived_bug_events,
+    load_hub_repository_scope,
     synthesize_learning_proposals,
 )
 from harness_state.learning import agent as learning_agent
@@ -114,15 +119,26 @@ def load_sensor_events_input(
     sensor_events_file: Path | None,
     from_es: bool,
     days: int,
+    allowed_repos: Collection[str] | None = None,
 ) -> list[dict[str, object]]:
     """Carrega eventos de sensores de arquivo JSON local ou do Elasticsearch."""
     if sensor_events_file is not None and sensor_events_file.is_file():
         loaded: object = json.loads(sensor_events_file.read_text(encoding="utf-8"))
         if isinstance(loaded, list):
-            return [item for item in loaded if isinstance(item, dict)]
+            events = [item for item in loaded if isinstance(item, dict)]
+            return (
+                filter_sensor_events_by_scope(events, allowed_repos)
+                if allowed_repos
+                else events
+            )
         return []
     if from_es:
-        return fetch_es_sensor_events(days=days)
+        events = fetch_es_sensor_events(days=days, allowed_repos=allowed_repos)
+        return (
+            filter_sensor_events_by_scope(events, allowed_repos)
+            if allowed_repos
+            else events
+        )
     return []
 
 
@@ -164,8 +180,14 @@ def synthesize_learnings(
     Returns:
         Dicionário contendo `new`, `reinforced` e `tier`.
     """
-    sensor_events = load_sensor_events_input(sensor_events_file, from_es, days)
+    allowed_repos = load_hub_repository_scope(spec_hub_dir)
+    sensor_events = load_sensor_events_input(
+        sensor_events_file, from_es, days, allowed_repos=allowed_repos
+    )
     bug_events = load_archived_bug_events(spec_hub_dir, days=days)
+    if allowed_repos and not sensor_events and not bug_events:
+        return {"new": [], "reinforced": [], "tier": ""}
+
     proposals = synthesize_learning_proposals(sensor_events, bug_events)
     if apply_hotspots and proposals:
         apply_hotspot_proposals(spec_hub_dir, proposals)
@@ -175,21 +197,32 @@ def synthesize_learnings(
         bug_events=bug_events,
         existing_learnings=load_learnings(spec_hub_dir),
         mode="synthesize",
+        allowed_repos=allowed_repos,
     )
     verdict, tier = learning_agent.run_learner(context)
     new_ids: list[str] = []
     reinforced_ids: list[str] = []
     if write_learnings and verdict.should_learn:
-        _, stored_record, created = persist_learner_verdict(
-            spec_hub_dir=spec_hub_dir,
-            verdict=verdict,
-            tier=tier,
-            source_events=collect_source_events(bug_events, sensor_events),
-        )
-        if created:
-            new_ids.append(stored_record.learning_id)
+        if (
+            allowed_repos
+            and verdict.target_repo.strip()
+            and not is_repo_in_scope(verdict.target_repo, allowed_repos)
+        ):
+            sys.stderr.write(
+                f"Aviso: aprendizado ignorado pois target_repo '{verdict.target_repo}' "
+                "está fora do escopo do manifest do Spec Hub.\n"
+            )
         else:
-            reinforced_ids.append(stored_record.learning_id)
+            _, stored_record, created = persist_learner_verdict(
+                spec_hub_dir=spec_hub_dir,
+                verdict=verdict,
+                tier=tier,
+                source_events=collect_source_events(bug_events, sensor_events),
+            )
+            if created:
+                new_ids.append(stored_record.learning_id)
+            else:
+                reinforced_ids.append(stored_record.learning_id)
 
     return {
         "new": new_ids,

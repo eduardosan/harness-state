@@ -6,10 +6,12 @@ import sys
 import urllib.error
 import urllib.request
 import warnings
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, overload
+
+import yaml
 
 from harness_state.capabilities import build_catalog, generate_obsidian_base
 from harness_state.config import get_active_config
@@ -476,12 +478,94 @@ def resolve_es_target(
     return target_es, target_index
 
 
+def add_repo_scope_entries(scope: set[str], raw_name: object, raw_repo: object) -> None:
+    """Adiciona `name`, `repo` completo e sufixo após `/` em lowercase ao conjunto."""
+    if isinstance(raw_name, str) and raw_name.strip():
+        scope.add(raw_name.strip().lower())
+    if isinstance(raw_repo, str) and raw_repo.strip():
+        cleaned_repo = raw_repo.strip().lower()
+        scope.add(cleaned_repo)
+        if "/" in cleaned_repo:
+            suffix = cleaned_repo.rsplit("/", 1)[-1].strip()
+            if suffix:
+                scope.add(suffix)
+
+
+def load_hub_repository_scope(spec_hub_dir: Path) -> set[str]:
+    """Carrega o conjunto de repositórios permitidos declarados em `manifest.yaml`.
+
+    Args:
+        spec_hub_dir: Diretório raiz do `<project>-spec-hub`.
+
+    Returns:
+        Conjunto lowercase contendo `name`, `repo` completo e sufixo após `/`
+        de cada entrada em `repositories`, ou `set()` quando ausente/inválido.
+    """
+    manifest_path = spec_hub_dir / "manifest.yaml"
+    if not manifest_path.is_file():
+        return set()
+    try:
+        parsed: object = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return set()
+    if not isinstance(parsed, dict):
+        return set()
+    repositories = parsed.get("repositories")
+    if not isinstance(repositories, list):
+        return set()
+    scope: set[str] = set()
+    for entry in repositories:
+        if isinstance(entry, dict):
+            add_repo_scope_entries(scope, entry.get("name"), entry.get("repo"))
+    return scope
+
+
+def is_repo_in_scope(repo_name: str, allowed_repos: Collection[str]) -> bool:
+    """Verifica se `repo_name` pertence ao escopo permitido do Spec Hub.
+
+    Args:
+        repo_name: Nome curto ou slug `owner/repo` a verificar.
+        allowed_repos: Coleção de identificadores permitidos (vazia = sem restrição).
+
+    Returns:
+        True quando `allowed_repos` está vazia ou `repo_name` (ou seu sufixo)
+        corresponde em lowercase a uma entrada permitida.
+    """
+    normalized_allowed = {
+        item.strip().lower() for item in allowed_repos if item.strip()
+    }
+    if not normalized_allowed:
+        return True
+    cleaned = repo_name.strip().lower()
+    if cleaned in normalized_allowed:
+        return True
+    if "/" in cleaned:
+        suffix = cleaned.rsplit("/", 1)[-1].strip()
+        return suffix in normalized_allowed
+    return False
+
+
+def filter_sensor_events_by_scope(
+    sensor_events: list[dict[str, Any]],
+    allowed_repos: Collection[str],
+) -> list[dict[str, Any]]:
+    """Filtra eventos de sensores mantendo apenas os do escopo do Spec Hub."""
+    if not allowed_repos:
+        return sensor_events
+    return [
+        event
+        for event in sensor_events
+        if is_repo_in_scope(str(event.get("target_repo") or ""), allowed_repos)
+    ]
+
+
 def fetch_es_sensor_events(
     es_url: str = "",
     token: str | None = None,
     days: int = 7,
     index_name: str = "",
     environ: Mapping[str, str] | None = None,
+    allowed_repos: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Consulta violações agregadas de sensores no Elasticsearch (12-Factor).
 
@@ -491,6 +575,7 @@ def fetch_es_sensor_events(
         days: Janela temporal em dias (limitada por `LEARNER_EPOCH`).
         index_name: Nome do índice (default: `harness-sensor-telemetry`).
         environ: Mapa opcional de variáveis de ambiente.
+        allowed_repos: Escopo opcional de repositórios permitidos no Spec Hub.
 
     Returns:
         Lista de eventos `{violation_type, tool, count, target_repo}` ou `[]`
@@ -509,23 +594,28 @@ def fetch_es_sensor_events(
         return []
 
     window_start = compute_learner_window_start(days=days, environ=env_map)
-    query_body = {
-        "size": 0,
-        "query": {
-            "bool": {
-                "must": [
-                    {
-                        "range": {
-                            "@timestamp": {
-                                "gte": window_start.isoformat(),
-                                "lte": "now",
-                            }
-                        }
-                    },
-                    {"terms": {"status.keyword": ["FAILURE", "FAILED", "REJECTED"]}},
-                ]
+    must_clauses: list[dict[str, Any]] = [
+        {
+            "range": {
+                "@timestamp": {
+                    "gte": window_start.isoformat(),
+                    "lte": "now",
+                }
             }
         },
+        {"terms": {"status.keyword": ["FAILURE", "FAILED", "REJECTED"]}},
+    ]
+    sorted_allowed = (
+        sorted({item.strip().lower() for item in allowed_repos if item.strip()})
+        if allowed_repos
+        else []
+    )
+    if sorted_allowed:
+        must_clauses.append({"terms": {"repository.keyword": sorted_allowed}})
+
+    query_body = {
+        "size": 0,
+        "query": {"bool": {"must": must_clauses}},
         "aggs": {
             "by_violation": {
                 "terms": {"field": "primary_violation_type.keyword", "size": 10},
@@ -554,7 +644,10 @@ def fetch_es_sensor_events(
         ) from exc
     if not isinstance(raw_payload, dict):
         return []
-    return parse_es_sensor_aggregations(raw_payload)
+    events = parse_es_sensor_aggregations(raw_payload)
+    if sorted_allowed:
+        return filter_sensor_events_by_scope(events, sorted_allowed)
+    return events
 
 
 def apply_hotspot_proposals(
