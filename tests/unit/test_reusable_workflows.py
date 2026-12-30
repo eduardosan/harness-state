@@ -1265,4 +1265,45 @@ def test_reusable_learning_workflows_capture_ls_remote_exit_code_without_negatio
         assert validator.violations == [], f"{wf_name}: {validator.violations}"
 
 
+@pytest.mark.spec("REQ-BL-02")
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_flywheel_learner_supports_standalone_spec_hub_caller() -> None:
+    """Business Rule: reusable-flywheel-learner.yml deve executar standalone em Spec Hubs sem pyproject.toml em ubuntu-latest via uv run --no-project."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-learner.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+    assert isinstance(parsed, dict)
+
+    on_block = parsed.get("on") or parsed.get(True)
+    assert isinstance(on_block, dict)
+    inputs = on_block["workflow_call"]["inputs"]
+    assert "harness_state_ref" in inputs
+    assert inputs["harness_state_ref"].get("required") is False
+    assert inputs["harness_state_ref"].get("default") == "main"
+
+    steps = parsed["jobs"]["synthesize-rules"]["steps"]
+    setup_uv_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("astral-sh/setup-uv@v7")
+    ]
+    assert len(setup_uv_steps) == 1
+    assert "inputs.runs_on != 'self-hosted'" in str(setup_uv_steps[0].get("if", ""))
+
+    assert (
+        'if [ -f pyproject.toml ]' in raw or 'if [ -f "pyproject.toml" ]' in raw
+    )
+    assert (
+        'uv run --no-project --with '
+        '"harness-state @ git+https://github.com/eduardosan/harness-state.git'
+        '@${HARNESS_STATE_REF}"'
+    ) in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == [], f"reusable-flywheel-learner.yml: {validator.violations}"
+
+
 
