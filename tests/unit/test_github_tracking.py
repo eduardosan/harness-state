@@ -364,3 +364,35 @@ def test_cli_issue_sync_json_output(tmp_path: Path) -> None:
         "synced": True,
     }
     mock_sync.assert_called_once()
+
+
+@pytest.mark.spec("REQ-LC-03")
+def test_cli_issue_sync_emits_warning_on_oserror(tmp_path: Path) -> None:
+    """Business Rule: Falha OSError ao sincronizar Issue emite aviso sem mascarar."""
+    specs_dir = tmp_path / "specs"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = specs_dir / "SPEC-201-err.md"
+    spec_path.write_text(
+        "---\nspec_id: SPEC-201\ntitle: CLI Err\n---\n\n# SPEC-201: CLI Err\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    with patch(
+        "harness_state.cli_spec_hub.sync_artifact_tracking_issue",
+        side_effect=OSError("gh unavailable"),
+    ):
+        result = runner.invoke(
+            main,
+            [
+                "issue",
+                "sync",
+                str(spec_path),
+                "--repo",
+                "eduardosan/harness-spec-hub",
+                "--json-output",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "gh unavailable" in result.output
+    assert '"synced": false' in result.output

@@ -127,7 +127,11 @@ def bug_plan_cmd(
                 repo=repo or None,
                 spec_hub_dir=target_hub,
             )
-        except OSError:
+        except OSError as exc:
+            click.echo(
+                f"⚠️ Aviso: falha ao criar Issue GitHub para {bug_path.name}: {exc}",
+                err=True,
+            )
             tracking_issue_num, tracking_issue_url = None, None
     click.echo(
         json.dumps(
@@ -529,8 +533,11 @@ def bug_run_cmd(
     workspace_root = repo_dir.resolve().parent
     try:
         sync_artifact_tracking_issue(bug_path, spec_hub_dir=target_hub)
-    except OSError:
-        pass
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: falha ao sincronizar Issue GitHub para {bug_path.name}: {exc}",
+            err=True,
+        )
     result = run_change_wave(
         change_path=bug_path,
         spec_hub_dir=target_hub,
@@ -546,8 +553,11 @@ def bug_run_cmd(
             f"🐛 Execução de bugfix ({agent_name or 'pydantic-coder'}): {status_note}.",
             spec_hub_dir=target_hub,
         )
-    except OSError:
-        pass
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: falha ao comentar Issue GitHub para {bug_path.name}: {exc}",
+            err=True,
+        )
     click.echo(
         json.dumps(
             {

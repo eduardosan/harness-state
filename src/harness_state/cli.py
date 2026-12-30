@@ -634,7 +634,11 @@ def sync_spec_issue_best_effort(
             issue_num, issue_url = ensure_change_tracking_issue(
                 spec_path, repo=repo or None
             )
-    except OSError:
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: falha ao sincronizar Issue GitHub para {spec_path.name}: {exc}",
+            err=True,
+        )
         return
     if issue_num is not None and issue_url:
         console.print(
@@ -654,7 +658,11 @@ def close_spec_issue_best_effort(
             comment=f"🎉 Spec `{spec_id}` finalizada no Gate 5.",
             spec_hub_dir=spec_hub_dir,
         )
-    except OSError:
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: falha ao encerrar Issue GitHub para {spec_id}: {exc}",
+            err=True,
+        )
         return
     if closed_num is not None:
         console.print(f"  • Issue GitHub encerrada: [cyan]#{closed_num}[/cyan]")
