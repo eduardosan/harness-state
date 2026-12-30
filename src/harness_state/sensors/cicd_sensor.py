@@ -7,6 +7,7 @@ passos do Google Cloud Build (cloudbuild*.yaml) garantindo que:
 * ``CICD001``: Mascaramento de erro (`|| true`, `|| :`) sem `# Business Rule:`.
 * ``CICD002``: Uso de `continue-on-error: true` sem justificativa `# Business Rule:`.
 * ``CICD003``: Shell multiline sem fail-fast (`set -e` ou `set -eo pipefail`).
+* ``CICD004``: Referência direta ao contexto `secrets.*` em expressão `if:` do GitHub Actions.
 
 A saída segue o formato padronizado (arquivo:linha:coluna: CODIGO mensagem)
 para consumo direto pelo format_feedback.sh.
@@ -30,6 +31,9 @@ SHELL_MULTILINE_START_PATTERN = re.compile(
     re.IGNORECASE,
 )
 SET_E_PATTERN = re.compile(r"\bset\s+-[a-zA-Z]*e[a-zA-Z]*\b")
+SECRETS_IN_IF_PATTERN = re.compile(
+    r"^\s*if\s*:\s*.*(?<![a-zA-Z0-9_.-])secrets\.", re.IGNORECASE
+)
 
 
 class CICDValidator:
@@ -249,6 +253,19 @@ class CICDValidator:
 
         for idx, line in enumerate(lines, start=1):
             stripped = line.strip()
+            if not stripped.startswith("#") and SECRETS_IN_IF_PATTERN.search(line):
+                self.violations.append(
+                    CICDViolation(
+                        file_path=file_path,
+                        line_number=idx,
+                        col_number=1,
+                        code="CICD004",
+                        message=(
+                            "Uso direto de `secrets.*` em expressão `if:` é inválido "
+                            "no GitHub Actions; avalie via `env:` + `$GITHUB_OUTPUT`."
+                        ),
+                    )
+                )
             self._check_single_line_patterns(file_path, lines, idx, line)
 
             in_multiline_script, script_has_set_e = self._update_multiline_script_state(
