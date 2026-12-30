@@ -1,7 +1,7 @@
 """Agente cognitivo `AgentRole.LEARNER` com saída tipada e failover LLM (REQ-AR-02, REQ-BL-02)."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +31,7 @@ LEARNER_SYSTEM_PROMPT = (
     "(4) role_prompt_gap -> role brief refinement. "
     "Always emit a normalized signature in the form '<escape_stage>:<short_slug>'. "
     "When checking a new bug against existing learnings, populate matched_learning_ids. "
+    "When allowed_repos is provided, keep all proposals strictly scoped to repositories listed in allowed_repos. "
     "If evidence does not justify a new or reinforced learning, set should_learn=false. "
     "Never recommend error masking (except: pass, nested try-except, or || true)."
 )
@@ -45,6 +46,7 @@ class LearnerVerdict(BaseModel):
     summary: str = ""
     proposed_action: str = ""
     escape_stage: EscapeStage = EscapeStage.SENSOR_GAP
+    target_repo: str = ""
     affected_components: list[str] = Field(default_factory=list)
     matched_learning_ids: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -57,6 +59,7 @@ def build_learner_context(
     existing_learnings: list[LearningRecord],
     *,
     mode: str = "synthesize",
+    allowed_repos: Collection[str] | None = None,
 ) -> str:
     """Consolida sensores, bugs/RCAs e aprendizados existentes em prompt estruturado.
 
@@ -65,6 +68,7 @@ def build_learner_context(
         bug_events: Eventos estruturados de bugs arquivados ou bug em análise.
         existing_learnings: Aprendizados duráveis já registrados no Spec Hub.
         mode: Modo de execução (`synthesize`, `check` ou `record`).
+        allowed_repos: Escopo opcional de repositórios permitidos no Spec Hub.
 
     Returns:
         Contexto textual pronto para envio ao agente `LEARNER`.
@@ -82,12 +86,14 @@ def build_learner_context(
         }
         for item in existing_learnings
     ]
-    payload = {
+    payload: dict[str, Any] = {
         "mode": mode,
         "sensor_events": sensor_events,
         "bug_events": bug_events,
         "existing_learnings": existing_payload,
     }
+    if allowed_repos:
+        payload["allowed_repos"] = sorted(allowed_repos)
     return f"[mode={mode}]\n{json.dumps(payload, indent=2, ensure_ascii=False)}"
 
 
@@ -163,7 +169,7 @@ def verdict_to_record(
         proposed_action=verdict.proposed_action.strip() or verdict.summary.strip(),
         escape_stage=verdict.escape_stage,
         priority=priority,
-        target_repo=target_repo,
+        target_repo=verdict.target_repo.strip() or target_repo,
         target_path=target_path,
         occurrences=1,
         affected_components=normalize_string_list(verdict.affected_components),
