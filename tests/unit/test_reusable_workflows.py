@@ -5,6 +5,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from harness_state.flywheel import (
+    LEGACY_FLYWHEEL_WORKFLOW_NAMES,
+    render_flywheel_workflows,
+)
+from harness_state.installer import get_catalog_root, install_module_harness
+from harness_state.sensors.cicd_sensor import CICDValidator
+
 
 def test_reusable_workflows_exist_and_are_valid_yaml() -> None:
     """Business Rule: Workflows reutilizáveis em .github/workflows/ devem existir e ter sintaxe YAML válida."""
@@ -161,7 +168,6 @@ def test_installer_provisions_bug_post_merge_with_bot_app_id(
     tmp_path: Path,
 ) -> None:
     """Business Rule: install_module_harness deve provisionar bug-post-merge.yml com autenticação BOT_APP_ID."""
-    from harness_state.installer import install_module_harness
 
     spoke_dir = tmp_path / "mock-spoke"
     spoke_dir.mkdir()
@@ -190,7 +196,6 @@ def test_reusable_capabilities_sync_uses_harness_state_directly_without_flywheel
     consumir `harness-state` diretamente via `uv`, auditar e sincronizar capabilities,
     restringir `add-paths` a `capabilities/` e passar no sensor de CI/CD sem violações.
     """
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflow_path = (
@@ -218,7 +223,6 @@ def test_reusable_capabilities_sync_uses_harness_state_directly_without_flywheel
 
 def test_reusable_spec_dispatch_and_lint_contracts() -> None:
     """Business Rule: reusable-spec-dispatch.yml e reusable-spec-lint.yml cumprem workflow_call e cicd-strictness."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     dispatch_path = repo_root / ".github" / "workflows" / "reusable-spec-dispatch.yml"
@@ -276,8 +280,6 @@ def test_reusable_test_and_release_support_flywheel_inputs() -> None:
 
 def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
     """Business Rule: Catálogo deve fornecer thin callers válidos de Hub e Flywheel com secrets explícitos."""
-    from harness_state.installer import get_catalog_root
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     catalog_pipeline = get_catalog_root() / "pipeline"
     expected_templates = {
@@ -332,7 +334,6 @@ def test_catalog_hub_and_flywheel_thin_caller_templates() -> None:
 
 def test_flywheel_operational_reusable_workflows_are_12factor_and_cicd_strict() -> None:
     """Business Rule: Workflows reutilizáveis operacionais do Flywheel cumprem 12-Factor e cicd-strictness."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -369,7 +370,6 @@ def test_flywheel_operational_reusable_workflows_are_12factor_and_cicd_strict() 
 
 def test_spec_016_critical_and_important_workflow_safeguards() -> None:
     """Business Rule: Workflows SPEC-016 garantem --repo no pr comment, gate closure sem mascaramento, checkout do hub, ES_TOKEN e coerção de tipos."""
-    from harness_state.installer import get_catalog_root
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -467,7 +467,6 @@ def test_reusable_spec_dispatch_uses_github_app_for_flywheel_and_no_ephemeral_re
 
 def test_reusable_hub_update_workflow_contract() -> None:
     """Business Rule: reusable-hub-update.yml atualiza skills/sensores do Hub via PR HITL sem secrets:inherit ou hardcoded."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-hub-update.yml"
@@ -495,7 +494,6 @@ def test_reusable_hub_update_workflow_contract() -> None:
 
 def test_release_workflow_dispatches_core_released_to_configured_spec_hubs() -> None:
     """Business Rule: release.yml despacha core-released para Spec Hubs via vars.SPEC_HUB_REPOS e matriz por owner."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "release.yml"
@@ -521,8 +519,6 @@ def test_release_workflow_dispatches_core_released_to_configured_spec_hubs() -> 
 @pytest.mark.spec("REQ-LC-02")
 def test_reusable_spec_dispatch_supports_change_proposals_and_spec_lockfile() -> None:
     """Business Rule: dispatch deve observar changes/active/** e emitir .harness/spec-lock.json com SHA do Spec Hub."""
-    from harness_state.installer import get_catalog_root
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     dispatch_path = repo_root / ".github" / "workflows" / "reusable-spec-dispatch.yml"
@@ -546,7 +542,6 @@ def test_reusable_spec_dispatch_supports_change_proposals_and_spec_lockfile() ->
 @pytest.mark.spec("REQ-QG-01")
 def test_reusable_cross_repo_gate_runs_deterministic_quality_gates_before_judge() -> None:
     """Business Rule: reusable-cross-repo-gate.yml deve rodar traceability, AST contracts e drift antes do LLM Judge."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     gate_path = repo_root / ".github" / "workflows" / "reusable-cross-repo-gate.yml"
@@ -568,7 +563,6 @@ def test_reusable_cross_repo_gate_runs_deterministic_quality_gates_before_judge(
 @pytest.mark.spec("REQ-QG-02")
 def test_reusable_capabilities_sync_builds_catalog_and_obsidian_base() -> None:
     """Business Rule: reusable-capabilities-sync.yml deve gerar catalog.yaml e Dashboard.base e incluí-los no PR automático."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     sync_path = repo_root / ".github" / "workflows" / "reusable-capabilities-sync.yml"
@@ -586,7 +580,6 @@ def test_reusable_capabilities_sync_builds_catalog_and_obsidian_base() -> None:
 @pytest.mark.spec("REQ-BL-02")
 def test_reusable_flywheel_learner_invokes_harness_learn_synthesize() -> None:
     """Business Rule: reusable-flywheel-learner.yml deve acionar `harness learn synthesize` e cumprir CICDValidator."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-learner.yml"
@@ -604,7 +597,6 @@ def test_reusable_flywheel_learner_invokes_harness_learn_synthesize() -> None:
 @pytest.mark.spec("REQ-AR-02")
 def test_reusable_agentic_harness_consumes_spec_lockfile() -> None:
     """Business Rule: reusable-agentic-harness.yml deve ler `.harness/spec-lock.json` e cumprir CICDValidator."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-agentic-harness.yml"
@@ -620,7 +612,6 @@ def test_reusable_agentic_harness_consumes_spec_lockfile() -> None:
 
 def test_create_pull_request_workflows_avoid_duplicate_auth_header() -> None:
     """Business Rule: Workflows com create-pull-request usam @v8 e persist-credentials: false no checkout@v7."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -673,7 +664,6 @@ def test_release_workflows_support_auditable_hitl_judge_override_on_dispatch_onl
     None
 ):
     """Business Rule: Override HITL do LLM Judge existe apenas via workflow_dispatch e preserva tests/pyright."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -712,7 +702,6 @@ def test_release_workflows_support_auditable_hitl_judge_override_on_dispatch_onl
 
 def test_reusable_flywheel_release_supports_auditable_judge_override() -> None:
     """Business Rule: flywheel release suporta override HITL auditável e tag eval sem DeepEval."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -745,7 +734,6 @@ def test_reusable_flywheel_release_supports_auditable_judge_override() -> None:
 @pytest.mark.spec("REQ-AR-04")
 def test_reusable_agentic_harness_provisions_mcp_and_enforces_locked_reqs() -> None:
     """Business Rule: reusable-agentic-harness provisiona MCP e aplica LOCKED_REQ_ARGS."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-agentic-harness.yml"
@@ -768,7 +756,6 @@ def test_reusable_agentic_harness_provisions_mcp_and_enforces_locked_reqs() -> N
 @pytest.mark.spec("REQ-QG-04")
 def test_reusable_operational_workflows_are_multi_flywheel_and_deepeval_free() -> None:
     """Business Rule: Workflows reutilizáveis são agnósticos de flywheel e sem DeepEval."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -824,9 +811,6 @@ def test_reusable_operational_workflows_are_multi_flywheel_and_deepeval_free() -
 @pytest.mark.spec("REQ-QG-04")
 def test_catalog_flywheel_and_common_templates_are_12factor_and_in_sync() -> None:
     """Business Rule: Templates do catálogo são 12-Factor e release inclui override."""
-    from harness_state.flywheel import render_flywheel_workflows
-    from harness_state.installer import get_catalog_root
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     rendered = render_flywheel_workflows("main")
@@ -857,9 +841,6 @@ def test_catalog_flywheel_and_common_templates_are_12factor_and_in_sync() -> Non
 @pytest.mark.spec("REQ-QG-04")
 def test_workflow_cleanup_zero_legacy_files_and_clean_catalog() -> None:
     """Business Rule: Zero workflows mortos, catálogo sem colisões e 100% CICDValidator verde."""
-    from harness_state.flywheel import LEGACY_FLYWHEEL_WORKFLOW_NAMES
-    from harness_state.installer import get_catalog_root
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -927,7 +908,6 @@ def test_workflow_cleanup_zero_legacy_files_and_clean_catalog() -> None:
 @pytest.mark.spec("REQ-BL-02")
 def test_reusable_workflows_chg_006_multi_repo_routing_and_fail_first() -> None:
     """Business Rule: Workflows reutilizáveis expõem enrich lockfile, hotspots/PRs externos, drift cross-repo e fail-first."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     workflows_dir = repo_root / ".github" / "workflows"
@@ -975,7 +955,6 @@ def test_reusable_flywheel_release_supports_non_packaged_execution_only_flywheel
     None
 ):
     """Business Rule: reusable-flywheel-release suporta flywheel sem [build-system]/dist."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-release.yml"
@@ -1073,7 +1052,6 @@ def test_create_github_app_token_uses_client_id_not_deprecated_app_id() -> None:
 @pytest.mark.spec("REQ-QG-04")
 def test_reusable_spec_ci_skips_when_tests_evals_directory_absent() -> None:
     """Business Rule: reusable-spec-ci dispensa evals locais e cache quando tests/evals está ausente."""
-    from harness_state.sensors.cicd_sensor import CICDValidator
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-spec-ci.yml"

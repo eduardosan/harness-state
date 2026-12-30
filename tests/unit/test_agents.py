@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from harness_state.agents import (
+    KNOWN_AGENTS,
     AgentDetector,
     AgentRunner,
     AgentSelector,
@@ -803,7 +804,6 @@ def test_agent_runner_qualifies_default_opencode_model(tmp_path: Path) -> None:
 
 def test_known_agents_contem_pydantic_coder_e_providers_pagos() -> None:
     """Business Rule: o catálogo deve incluir pydantic-coder e manter claude e antigravity."""
-    from harness_state.agents import KNOWN_AGENTS
     assert "pydantic-coder" in KNOWN_AGENTS
     coder = KNOWN_AGENTS["pydantic-coder"]
     assert "subagents" in coder.capabilities
@@ -908,7 +908,6 @@ def test_detect_antigravity_leaves_default_model_unset_without_env_var(
     tmp_path: Path,
 ) -> None:
     """Business Rule: Sem ANTIGRAVITY_MODEL definido ou com valor vazio, detect_antigravity não deve forçar modelo hardcoded e _build_antigravity_command deve omitir --model para usar o padrão do próprio CLI agy."""
-    from harness_state.agents import KNOWN_AGENTS
 
     fake_agy = tmp_path / "agy"
     fake_agy.write_text("#!/bin/sh\necho agy\n", encoding="utf-8")

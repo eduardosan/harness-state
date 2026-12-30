@@ -7,10 +7,12 @@ que executam pipelines reutilizáveis canônicos mantidos no `harness-state`.
 import os
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import tomli_w
 import yaml
 from rich.console import Console
 
@@ -328,7 +330,6 @@ def check_flywheel_status(path: Path) -> None:
 
     console.print(f"[bold cyan]Status do Flywheel: {path.name}[/bold cyan]")
 
-    import tomllib
 
     with open(path / "pyproject.toml", "rb") as f:
         pyproject = tomllib.load(f)
@@ -465,7 +466,6 @@ def rewrite_flywheel_pyproject_version(
             new_deps.append(dep)
 
     pyproject["project"]["dependencies"] = new_deps
-    import tomli_w
 
     with open(path / "pyproject.toml", "wb") as f:
         tomli_w.dump(pyproject, f)
@@ -505,7 +505,6 @@ def update_flywheel(
 
     console.print(f"[bold cyan]Atualizando Flywheel em {path}...[/bold cyan]")
 
-    import tomllib
 
     with open(pyproject_path, "rb") as f:
         pyproject = tomllib.load(f)

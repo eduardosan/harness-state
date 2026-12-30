@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from harness_state import gate_trigger
+from harness_state import gate_trigger, prompt_promotion
 from harness_state.gate_trigger import (
     dispatch_cross_repo_gate,
     is_spec_ready_for_gate,
@@ -232,9 +232,8 @@ class TransactionalGateClosure:
         """
         if not prompts:
             return False
-        from harness_state.prompt_promotion import promote_prompts_to_production
 
-        outcome = promote_prompts_to_production(prompts)
+        outcome = prompt_promotion.promote_prompts_to_production(prompts)
         prompts_promoted.extend(outcome.promoted)
         errors.extend(outcome.errors)
         return outcome.blocked

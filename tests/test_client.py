@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+import harness_state.state as hs_state
 from harness_state.client import (
     InMemoryStateStore,
     Settings,
@@ -176,7 +177,6 @@ async def test_state_store_reconnect_hook_e_client_factory() -> None:
 
 def test_harness_state_re_exports_em_state_module() -> None:
     """Business Rule: harness_state.state deve re-exportar os modelos e clientes canônicos (SPEC-009 §3 Onda 1)."""
-    import harness_state.state as hs_state
 
     assert hs_state.SpecRun is SpecRun
     assert hs_state.SubTask is SubTask

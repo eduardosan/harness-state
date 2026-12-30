@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from harness_state import baseline, judge
 from harness_state.capabilities import (
     build_catalog,
     find_restricted_repos_in_manifest,
@@ -15,7 +16,14 @@ from harness_state.capabilities import (
     load_manifest,
 )
 from harness_state.contracts import verify_contracts_against_ast
+from harness_state.mcp_config import (
+    build_mcp_client_config,
+    ensure_git_info_exclude,
+    resolve_git_exclude_path,
+    write_mcp_client_config,
+)
 from harness_state.models import RequirementSpec
+from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 from harness_state.runtimes.roles import (
     ROLE_PERMISSIONS,
     AgentRole,
@@ -26,17 +34,33 @@ from harness_state.sensors.ast_sensor import check_file as check_ast_file
 from harness_state.sensors.cicd_sensor import CICDValidator
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift,
+    check_spec_code_drift_for_files,
     check_traceability,
     contract_relevant_for_repo,
+    get_git_changed_python_files,
     has_matching_repo_owner,
 )
 from harness_state.sensors.modularity_sensor import analyze_diff_modularity
+from harness_state.spec.code_to_spec import sync_code_to_spec
 from harness_state.spec.discovery import SpecDiscoveryEngine
 from harness_state.spec.lifecycle import (
     create_change_proposal,
     load_change_proposal,
     record_wave_completion,
 )
+from harness_state.workspace_sync import sync_workspace_context
+
+__all__ = [
+    "HarnessMCPServer",
+    "MCPToolDefinition",
+    "build_mcp_client_config",
+    "create_mcp_server",
+    "ensure_git_info_exclude",
+    "make_jsonrpc_error",
+    "make_jsonrpc_response",
+    "resolve_git_exclude_path",
+    "write_mcp_client_config",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,41 +87,6 @@ def make_jsonrpc_error(request_id: Any, code: int, message: str) -> dict[str, An
     }
 
 
-def resolve_git_exclude_path(target_dir: Path) -> Path | None:
-    """Localiza `info/exclude` do repositório Git (diretório ou worktree)."""
-    current = target_dir.resolve()
-    for candidate in (current, *current.parents):
-        dot_git = candidate / ".git"
-        if dot_git.is_dir():
-            return dot_git / "info" / "exclude"
-        if dot_git.is_file():
-            raw = dot_git.read_text(encoding="utf-8").strip()
-            if raw.startswith("gitdir:"):
-                gitdir_raw = raw.split(":", 1)[1].strip()
-                gitdir_path = Path(gitdir_raw)
-                if not gitdir_path.is_absolute():
-                    gitdir_path = (candidate / gitdir_path).resolve()
-                return gitdir_path / "info" / "exclude"
-    return None
-
-
-def ensure_git_info_exclude(target_dir: Path, entry: str) -> None:
-    """Registra `entry` em `.git/info/exclude` de forma idempotente."""
-    exclude_path = resolve_git_exclude_path(target_dir)
-    if exclude_path is None:
-        return
-    exclude_path.parent.mkdir(parents=True, exist_ok=True)
-    existing_lines = (
-        exclude_path.read_text(encoding="utf-8").splitlines()
-        if exclude_path.is_file()
-        else []
-    )
-    if entry in existing_lines:
-        return
-    existing_lines.append(entry)
-    exclude_path.write_text("\n".join(existing_lines) + "\n", encoding="utf-8")
-
-
 def collect_sensor_python_targets(
     repo_dir: Path,
     files: list[str],
@@ -120,117 +109,6 @@ def collect_sensor_python_targets(
     return discovered
 
 
-def build_mcp_client_config(
-    spec_hub_dir: Path,
-    workspace_root: Path,
-    client_format: str = "opencode",
-    project_dir: Path | None = None,
-) -> dict[str, Any]:
-    """Gera a configuração JSON canônica do servidor `harness-mcp`.
-
-    Args:
-        spec_hub_dir: Raiz do `<project>-spec-hub`.
-        workspace_root: Raiz do workspace contendo os repositórios irmãos.
-        client_format: Formato do cliente MCP (`opencode` ou `mcp-json`).
-        project_dir: Diretório opcional de projeto `uv` para invocar `harness`.
-
-    Returns:
-        Dicionário pronto para serialização JSON no cliente alvo.
-
-    Raises:
-        ValueError: Quando `client_format` não é suportado.
-    """
-    fmt = client_format.strip().lower()
-    base_cmd = (
-        ["uv", "run", "--project", str(project_dir), "--frozen", "harness"]
-        if project_dir is not None
-        else ["harness"]
-    )
-    command = [
-        *base_cmd,
-        "mcp",
-        "serve",
-        "--spec-hub-dir",
-        str(spec_hub_dir),
-        "--workspace-root",
-        str(workspace_root),
-    ]
-    if fmt == "opencode":
-        return {
-            "mcp": {
-                "harness-mcp": {
-                    "type": "local",
-                    "command": command,
-                    "enabled": True,
-                }
-            }
-        }
-    if fmt == "mcp-json":
-        return {
-            "mcpServers": {
-                "harness-mcp": {
-                    "command": command[0],
-                    "args": command[1:],
-                }
-            }
-        }
-    raise ValueError(f"Formato MCP não suportado: {client_format}")
-
-
-def write_mcp_client_config(
-    target_dir: Path,
-    spec_hub_dir: Path,
-    workspace_root: Path,
-    client_format: str = "opencode",
-    project_dir: Path | None = None,
-    exclude_from_git: bool = True,
-) -> Path:
-    """Grava a configuração MCP no diretório alvo preservando chaves existentes.
-
-    Args:
-        target_dir: Diretório onde o arquivo de configuração será gravado.
-        spec_hub_dir: Raiz do `<project>-spec-hub`.
-        workspace_root: Raiz do workspace contendo os repositórios irmãos.
-        client_format: Formato do cliente MCP (`opencode` ou `mcp-json`).
-        project_dir: Diretório opcional de projeto `uv` para invocar `harness`.
-        exclude_from_git: Quando True, protege o arquivo em `.git/info/exclude`.
-
-    Returns:
-        Caminho do arquivo de configuração gerado.
-    """
-    fmt = client_format.strip().lower()
-    payload = build_mcp_client_config(
-        spec_hub_dir=spec_hub_dir,
-        workspace_root=workspace_root,
-        client_format=fmt,
-        project_dir=project_dir,
-    )
-    filename = "opencode.json" if fmt == "opencode" else ".mcp.json"
-    config_path = target_dir / filename
-    target_dir.mkdir(parents=True, exist_ok=True)
-
-    merged: dict[str, Any] = {}
-    if config_path.is_file():
-        loaded = json.loads(config_path.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            merged = loaded
-
-    section_key = "mcp" if fmt == "opencode" else "mcpServers"
-    existing_section = merged.get(section_key)
-    if not isinstance(existing_section, dict):
-        existing_section = {}
-    existing_section.update(payload[section_key])
-    merged[section_key] = existing_section
-
-    config_path.write_text(
-        json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    if exclude_from_git:
-        ensure_git_info_exclude(target_dir, filename)
-    return config_path
-
-
 class HarnessMCPServer:
     """Control Plane local expondo operações determinísticas via MCP stdio/JSON-RPC 2.0."""
 
@@ -247,7 +125,7 @@ class HarnessMCPServer:
         self.tools = self._register_tools()
 
     def _register_tools(self) -> dict[str, MCPToolDefinition]:
-        """Registra as 12 tools canônicas com paridade ao motor Python da CLI."""
+        """Registra as 14 tools canônicas com paridade ao motor Python da CLI."""
         definitions = [
             MCPToolDefinition(
                 name="cap_tree",
@@ -413,6 +291,34 @@ class HarnessMCPServer:
                 },
                 handler=self._tool_workspace_sync,
             ),
+            MCPToolDefinition(
+                name="baseline_status",
+                description="Executa diagnóstico 0-token de baseline (modularização e harness da linguagem) no workspace.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "workspace_root": {"type": "string"},
+                        "repo_path": {"type": "string"},
+                        "include_restricted": {"type": "boolean"},
+                    },
+                },
+                handler=self._tool_baseline_status,
+            ),
+            MCPToolDefinition(
+                name="baseline_plan",
+                description="Planeja ondas de baseline (`CHG-XXX`) para repositórios proprietários sem marcador completo.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "workspace_root": {"type": "string"},
+                        "repo_filter": {"type": "string"},
+                        "batch_size": {"type": "integer"},
+                        "include_restricted": {"type": "boolean"},
+                        "write_file": {"type": "boolean"},
+                    },
+                },
+                handler=self._tool_baseline_plan,
+            ),
         ]
         return {tool.name: tool for tool in definitions}
 
@@ -553,11 +459,6 @@ class HarnessMCPServer:
 
     def _tool_check_drift(self, args: dict[str, Any]) -> dict[str, Any]:
         """Executa AST Drift Sensor sobre o repositório informado."""
-        from harness_state.sensors.drift_sensor import (
-            check_spec_code_drift_for_files,
-            get_git_changed_python_files,
-        )
-
         repo_dir = Path(str(args["repo_dir"]))
         change_path_raw = args.get("change_path")
         active_change = (
@@ -593,9 +494,6 @@ class HarnessMCPServer:
         req_ids = [str(r) for r in args.get("req_ids", [])]
         repo_dir_raw = args.get("repo_dir")
         if repo_dir_raw:
-            from harness_state.sensors.drift_sensor import get_git_changed_python_files
-            from harness_state.spec.code_to_spec import sync_code_to_spec
-
             repo_dir = Path(str(repo_dir_raw))
             change_path_raw = args.get("change_path")
             existing_change = Path(str(change_path_raw)) if change_path_raw else None
@@ -698,12 +596,9 @@ class HarnessMCPServer:
 
     def _tool_validate_diff(self, args: dict[str, Any]) -> dict[str, Any]:
         """Avalia o diff atual via `PydanticValidatorRunner` (`AgentRole.VERIFIER`)."""
-        from harness_state.judge import get_git_diff
-        from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
-
         repo_dir = Path(str(args["repo_dir"]))
         req_ids = [str(item) for item in args.get("req_ids", [])]
-        diff_text = str(args.get("diff") or "") or get_git_diff(repo_dir)
+        diff_text = str(args.get("diff") or "") or judge.get_git_diff(repo_dir)
         runner = self.validator_runner or PydanticValidatorRunner()
 
         all_reqs = load_all_requirements(self.spec_hub_dir)
@@ -744,8 +639,6 @@ class HarnessMCPServer:
 
     def _tool_workspace_sync(self, args: dict[str, Any]) -> dict[str, Any]:
         """Executa sincronização canônica de contexto e pré-voo no workspace."""
-        from harness_state.workspace_sync import sync_workspace_context
-
         target_root = Path(str(args.get("workspace_root") or self.workspace_root))
         result = sync_workspace_context(
             workspace_root=target_root,
@@ -765,6 +658,7 @@ class HarnessMCPServer:
             "installed_skills_count": len(result.installed_skills),
             "updated_guidelines": result.updated_guidelines,
             "mcp_configs": result.mcp_configs,
+            "pending_baseline_repos": result.pending_baseline_repos,
             "git_results": [
                 {
                     "repo_name": item.repo_name,
@@ -776,6 +670,39 @@ class HarnessMCPServer:
                 for item in result.git_results
             ],
         }
+
+    def _tool_baseline_status(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Executa diagnóstico 0-token de baseline no repositório ou workspace."""
+        include_restricted = bool(args.get("include_restricted", False))
+        repo_raw = args.get("repo_path")
+        if repo_raw:
+            reports = [
+                baseline.scan_repo_baseline(
+                    Path(str(repo_raw)), include_restricted=include_restricted
+                )
+            ]
+        else:
+            target_ws = Path(str(args.get("workspace_root") or self.workspace_root))
+            reports = baseline.scan_workspace_baselines(
+                target_ws,
+                spec_hub_dir=self.spec_hub_dir,
+                include_restricted=include_restricted,
+            )
+        return {"repositories": [rep.to_dict() for rep in reports]}
+
+    def _tool_baseline_plan(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Gera ou simula um Change Proposal de baseline em ondas pequenas."""
+        target_ws = Path(str(args.get("workspace_root") or self.workspace_root))
+        repo_filter = str(args["repo_filter"]) if args.get("repo_filter") else None
+        plan = baseline.create_baseline_change_proposal(
+            spec_hub_dir=self.spec_hub_dir,
+            workspace_root=target_ws,
+            repo_filter=repo_filter,
+            batch_size=int(args.get("batch_size", 3)),
+            include_restricted=bool(args.get("include_restricted", False)),
+            write_file=bool(args.get("write_file", False)),
+        )
+        return plan.to_dict()
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Retorna metadados das tools registradas no formato MCP."""

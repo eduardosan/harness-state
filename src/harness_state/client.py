@@ -9,6 +9,7 @@ from types import TracebackType
 from typing import Any, Protocol, Self, runtime_checkable
 
 import redis.asyncio as aioredis
+import yaml
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from harness_state.models import ChangeProposal, SpecRun, TaskState
@@ -129,7 +130,6 @@ def resolve_hub_ecosystem(hub_dir: Path) -> str:
     Returns:
         Identificador do ecossistema para namespace no Redis.
     """
-    import yaml
 
     manifest_path = hub_dir / "manifest.yaml"
     manifest_data: dict[str, Any] = {}

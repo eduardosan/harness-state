@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 
 from rich.console import Console
 
+from harness_state import prompt_manager
+
 LOGGER = logging.getLogger(__name__)
 
 console = Console()
@@ -56,9 +58,8 @@ def promote_prompts_to_production(
     if not prompt_names:
         return PromptPromotionOutcome()
 
-    from harness_state.prompt_manager import LangfusePromptManager
 
-    prompt_mgr = LangfusePromptManager()
+    prompt_mgr = prompt_manager.LangfusePromptManager()
     if not prompt_mgr.is_configured:
         pending = ", ".join(prompt_names)
         console.print(

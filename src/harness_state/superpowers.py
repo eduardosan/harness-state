@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from harness_state.installer import (
+from harness_state.installer_assets import (
     copy_skill_group,
     get_catalog_root,
     install_agent_guidelines,

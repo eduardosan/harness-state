@@ -8,17 +8,24 @@ ferramentas de auditoria e conformidade.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pydantic_ai import Agent
+
 from harness_state.models import AffectedCapability, ChangeProposal, SubTask
 from harness_state.pyproject_packages import resolve_python_package_roots
 from harness_state.runtimes.coder_prompts import (
     CODER_SYSTEM_INSTRUCTION,
     RCA_SUBAGENT_INSTRUCTION,
+)
+from harness_state.runtimes.llm_tiers import (
+    build_tier_pydantic_model,
+    resolve_llm_tier_chain,
 )
 from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 from harness_state.runtimes.roles import (
@@ -201,7 +208,6 @@ class WorkspaceToolAdapter:
 
     def call_harness_mcp(self, tool_name: str, arguments_json: str = "{}") -> str:
         """Invoca uma tool do Control Plane `harness-mcp` in-process."""
-        import json
 
         if self.mcp_server is None:
             return "ERRO: harness-mcp não anexado."
@@ -289,12 +295,7 @@ class PydanticCoderRunner:
         O orçamento de tokens (`ROLE_TOKEN_BUDGETS`) é ativado exclusivamente
         quando a execução cai no fallback `ollama`.
         """
-        from pydantic_ai import Agent
 
-        from harness_state.runtimes.llm_tiers import (
-            build_tier_pydantic_model,
-            resolve_llm_tier_chain,
-        )
 
         if self.model_override is not None:
             agent: Agent[None, str] = Agent(

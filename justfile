@@ -6,10 +6,11 @@ default:
 check:
     uv run pyright src tests
 
-# Checagem de estilo e ordenacao de imports
+# Checagem de estilo, AST estatico e ordenacao de imports
 lint:
     uv run ruff check src tests
     uv run isort --check-only src tests
+    uv run python src/harness_state/sensors/ast_sensor.py src
 
 # Suite de testes unitarios
 test:

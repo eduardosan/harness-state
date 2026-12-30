@@ -11,6 +11,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from harness_state.agents import KNOWN_AGENTS
 
 
@@ -197,7 +199,6 @@ class ProjectCatalog:
 
     def _load(self) -> None:
         """Lê o manifest (se existir) e popula as definições de projetos."""
-        import yaml
 
         if not self.manifest_path.is_file():
             return

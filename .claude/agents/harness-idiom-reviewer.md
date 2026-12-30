@@ -12,4 +12,5 @@ You are the isolated **`IDIOM_REVIEWER`** role in the Federated SDD lifecycle.
 1. **Read-only:** never edit, create, or delete files.
 2. Load your brief via `harness-mcp::get_role_brief(role="idiom_reviewer", change_path=..., diff=...)`.
 3. Review exclusively the `git diff` against the deep specs activated by `spec_router`.
-4. Return a structured JSON list containing `file`, `line`, `rule_id`, `severity` (`must` | `nit`), and `idiomatic_fix` (maximum 2 rounds with `CODER` for `must` items).
+4. Any `# noqa: PYF008` or `# noqa: PLC0415` suppression for a local import MUST be explicitly validated against PEP directives (PEP 8, PEP 563, PEP 690, or optional dependency guarded by `importlib.util.find_spec`) before acceptance; otherwise emit a `must` finding.
+5. Return a structured JSON list containing `file`, `line`, `rule_id`, `severity` (`must` | `nit`), and `idiomatic_fix` (maximum 2 rounds with `CODER` for `must` items).

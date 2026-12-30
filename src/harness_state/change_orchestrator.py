@@ -1,12 +1,15 @@
 """Orquestrador local de `ChangeProposal` (`harness change ...`) para Living Capabilities."""
 
 import asyncio
+import os
 import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from harness_state import prompt_manager, prompt_promotion
+from harness_state.baseline_marker import find_pending_baseline_repo_names
 from harness_state.capabilities import (
     find_restricted_wave_repos,
     load_all_capability_nodes,
@@ -41,6 +44,7 @@ from harness_state.spec.lifecycle import (
     unblock_ready_waves,
     write_spec_lockfile,
 )
+from harness_state.workspace_sync import sync_workspace_context
 
 
 def resolve_change_proposal_path(change_ref: str, spec_hub_dir: Path) -> Path:
@@ -331,9 +335,8 @@ def sync_prompts_from_langfuse_before_wave(
 
     fetcher = prompt_fetcher
     if fetcher is None:
-        from harness_state.prompt_manager import LangfusePromptManager
 
-        mgr = LangfusePromptManager()
+        mgr = prompt_manager.LangfusePromptManager()
         if not mgr.is_configured:
             return {"synced": [], "skipped": list(prompts), "error": ""}
         fetcher = mgr.fetch_prompt
@@ -505,7 +508,6 @@ def run_change_wave(
         and workspace_root.is_dir()
         and workspace_root.resolve() != spec_hub_dir.resolve()
     ):
-        from harness_state.workspace_sync import sync_workspace_context
 
         sync_workspace_context(
             workspace_root=workspace_root,
@@ -537,6 +539,7 @@ def run_change_wave(
             spoke_dir=spoke_dir,
         )
     )
+
     return {
         "change_id": proposal.change_id,
         "wave": wave.wave,
@@ -545,6 +548,9 @@ def run_change_wave(
         "output": output,
         "lockfile_path": str(lockfile_path) if lockfile_path is not None else "",
         "langfuse_synced_prompts": prompt_sync["synced"],
+        "pending_baseline_repos": find_pending_baseline_repo_names(
+            workspace_root, spec_hub_dir=spec_hub_dir
+        ),
         "blocked": False,
     }
 
@@ -588,13 +594,11 @@ def promote_change_prompts_if_configured(
         ok, promoted = prompt_promoter(prompts)
         pending = [] if ok else list(prompts)
         return ok, promoted, pending
-    import os
 
     if not (os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY")):
         return True, [], list(prompts)
-    from harness_state.prompt_promotion import promote_prompts_to_production
 
-    outcome = promote_prompts_to_production(prompts)
+    outcome = prompt_promotion.promote_prompts_to_production(prompts)
     pending = [p for p in prompts if p not in outcome.promoted]
     return (not outcome.blocked), list(outcome.promoted), pending
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from harness_state.bug import BugPlan, send_bug_telemetry_to_es
 from harness_state.collector import (
     collect_diffs,
     discover_tasks,
@@ -150,7 +151,6 @@ def test_send_gate_telemetry_inclui_provedor_de_agente() -> None:
 
 def test_send_bug_telemetry_inclui_provedor_de_agente() -> None:
     """Business Rule: send_bug_telemetry_to_es deve registrar agent_id e duration no Elasticsearch."""
-    from harness_state.bug import BugPlan, send_bug_telemetry_to_es
 
     plan = BugPlan(
         title="[Bug] Erro no coletor",

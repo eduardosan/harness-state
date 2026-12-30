@@ -13,6 +13,7 @@ from harness_state.spec_parser import (
     parse_spec_tasks,
     resolve_short_spec_id,
 )
+from harness_state.workspace import find_manifest_path
 
 __all__ = [
     "build_subtask_from_target_repo_item",
@@ -411,7 +412,6 @@ def parse_spec_with_waves(
     origin_module = resolve_spec_origin_module(frontmatter, file_path)
 
     if manifest_path is None:
-        from harness_state.workspace import find_manifest_path
 
         manifest_path = find_manifest_path(workspace_root=file_path.resolve().parent)
 

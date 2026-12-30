@@ -1,5 +1,6 @@
 """Testes unitários para o servidor MCP harness-mcp e paridade com a CLI (REQ-AR-01)."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -8,10 +9,12 @@ from click.testing import CliRunner
 
 from harness_state.cli import main
 from harness_state.mcp_server import (
+    HarnessMCPServer,
     build_mcp_client_config,
     create_mcp_server,
     write_mcp_client_config,
 )
+from harness_state.runtimes.pydantic_validator import ValidationVerdict
 
 EXPECTED_MCP_TOOLS = {
     "cap_tree",
@@ -24,6 +27,8 @@ EXPECTED_MCP_TOOLS = {
     "propose_spec_amendment",
     "advance_gate",
     "workspace_sync",
+    "baseline_status",
+    "baseline_plan",
 }
 
 
@@ -230,7 +235,6 @@ class StubMCPValidatorRunner:
         diff_text: str,
         req_markdown: str = "",
     ) -> object:
-        from harness_state.runtimes.pydantic_validator import ValidationVerdict
 
         req_id = getattr(req, "req_id", "UNKNOWN")
         self.called_reqs.append(str(req_id))
@@ -246,9 +250,7 @@ def test_mcp_exposes_run_sensors_validate_diff_and_client_config(
     tmp_path: Path,
 ) -> None:
     """Business Rule: harness-mcp expõe run_sensors, validate_diff e config segura."""
-    import json
 
-    from harness_state.mcp_server import HarnessMCPServer
 
     hub_dir, ws_dir = setup_mcp_workspace(tmp_path)
     repo_dir = ws_dir / "demo-repo"

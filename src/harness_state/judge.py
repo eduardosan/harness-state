@@ -26,6 +26,7 @@ import yaml
 from pydantic_ai import Agent
 
 from harness_state import judge_local
+from harness_state.capabilities import load_all_requirements, strip_wikilink
 from harness_state.installer import get_catalog_root
 from harness_state.judge_local import (
     FUNCTIONAL_GATE_RULES,
@@ -39,6 +40,13 @@ from harness_state.judge_local import (
     validate_normative_rules,
 )
 from harness_state.models import RequirementSpec
+from harness_state.runtimes.llm_tiers import (
+    LLMTierKind,
+    build_tier_pydantic_model,
+    is_opencode_model_name,
+    is_openrouter_model_name,
+    resolve_llm_tier_chain,
+)
 from harness_state.runtimes.pydantic_validator import (
     VALIDATOR_DEFAULT_BASE_URL,
     PydanticValidatorConfig,
@@ -46,6 +54,7 @@ from harness_state.runtimes.pydantic_validator import (
     ValidationVerdict,
     build_pydantic_ai_model,
 )
+from harness_state.spec.lifecycle import load_change_proposal
 from harness_state.spec_router import (
     collect_fluent_python_guidelines,
     extract_added_lines,
@@ -1476,8 +1485,6 @@ def evaluate_requirement_diff(
 
 def collect_change_proposal_req_ids(change_path: Path) -> list[str]:
     """Coleta REQ-IDs únicos declarados em um `ChangeProposal`."""
-    from harness_state.capabilities import strip_wikilink
-    from harness_state.spec.lifecycle import load_change_proposal
 
     proposal = load_change_proposal(change_path)
     req_ids: list[str] = []
@@ -1544,8 +1551,6 @@ def evaluate_change_proposal_diff(
     Returns:
         `JudgeEvaluation` agregado a partir de cada `REQ-ID` afetado.
     """
-    from harness_state.capabilities import load_all_requirements
-    from harness_state.spec.lifecycle import load_change_proposal
 
     proposal = load_change_proposal(change_path)
     target_req_ids = collect_change_proposal_req_ids(change_path)
@@ -1591,13 +1596,6 @@ def build_judge_evaluation_stages(
     fallback_model: str,
 ) -> list[tuple[str, Any, bool]]:
     """Monta a sequência deduplicada de estágios do Judge (`opencode → openrouter → ollama`)."""
-    from harness_state.runtimes.llm_tiers import (
-        LLMTierKind,
-        build_tier_pydantic_model,
-        is_opencode_model_name,
-        is_openrouter_model_name,
-        resolve_llm_tier_chain,
-    )
 
     if (
         model

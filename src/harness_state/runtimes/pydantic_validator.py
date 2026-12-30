@@ -20,6 +20,13 @@ from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
+from harness_state.runtimes.llm_tiers import (
+    LLMTierKind,
+    LLMTierSpec,
+    build_tier_pydantic_model,
+    resolve_llm_tier_chain,
+)
+
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
@@ -375,11 +382,6 @@ class PydanticValidatorRunner:
 
     def _build_tier_chain(self) -> list[Any]:
         """Monta a cadeia ordenada de tiers `opencode → openrouter → ollama`."""
-        from harness_state.runtimes.llm_tiers import (
-            LLMTierKind,
-            LLMTierSpec,
-            resolve_llm_tier_chain,
-        )
 
         tiers = resolve_llm_tier_chain(
             for_judge=True,
@@ -440,7 +442,6 @@ class PydanticValidatorRunner:
         custom_executor: Callable[[str, str], ModelT] | None = None,
     ) -> ModelT:
         """Executa seguindo failover `opencode → openrouter → ollama`."""
-        from harness_state.runtimes.llm_tiers import build_tier_pydantic_model
 
         if self.model_override is not None and custom_executor is None:
             return run_typed_agent(

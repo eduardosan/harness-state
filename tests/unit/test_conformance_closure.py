@@ -1,5 +1,6 @@
 """Testes de conformidade E2E para fechamento dos gaps SDD v2 (Code ↔ Spec, Coder, Orchestrator, Bug CLI)."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,14 @@ from harness_state.change_orchestrator import (
     run_change_wave,
 )
 from harness_state.cli import main as cli_main
-from harness_state.client import InMemoryStateStore
+from harness_state.client import (
+    InMemoryStateStore,
+    derive_hub_ecosystem,
+    redis_bug_key,
+    redis_change_key,
+    redis_spec_key,
+    resolve_hub_ecosystem,
+)
 from harness_state.contracts import verify_contracts_against_ast
 from harness_state.models import ExecutionWave, SubTask
 from harness_state.runtimes.pydantic_coder import (
@@ -23,6 +31,7 @@ from harness_state.runtimes.roles import AgentRole, RolePermission
 from harness_state.spec.code_to_spec import sync_code_to_spec
 from harness_state.spec.lifecycle import (
     create_change_proposal,
+    load_change_proposal,
     record_wave_completion,
 )
 
@@ -132,7 +141,6 @@ def test_pydantic_coder_fail_first_nonzero_and_workspace_tool_permissions(
         enforce_fail_first=True,
         pytest_runner=always_red_pytest,
     )
-    import asyncio
 
     exit_code, _summary = asyncio.run(
         runner.run_task(
@@ -269,12 +277,6 @@ def test_native_harness_bug_cli_plan_and_finish(tmp_path: Path) -> None:
 @pytest.mark.spec("REQ-LC-02")
 def test_redis_keys_are_isolated_per_spec_hub_ecosystem(tmp_path: Path) -> None:
     """Business Rule: Chaves Redis de changes e bugs devem ser isoladas por namespace de spec-hub sem colisão."""
-    from harness_state.client import (
-        derive_hub_ecosystem,
-        redis_bug_key,
-        redis_change_key,
-        redis_spec_key,
-    )
 
     hub_a = tmp_path / "harness-spec-hub"
     hub_b = tmp_path / "paralax-spec-hub"
@@ -338,7 +340,6 @@ def test_resolve_hub_ecosystem_prefers_manifest_over_checkout_dirname(
     tmp_path: Path,
 ) -> None:
     """Business Rule: Em CI (checkout em spec-hub/), manifest.yaml::ecosystem deve ter precedência sobre o nome da pasta."""
-    from harness_state.client import resolve_hub_ecosystem
 
     ci_hub = tmp_path / "spec-hub"
     ci_hub.mkdir()
@@ -360,7 +361,6 @@ def test_resolve_hub_ecosystem_prefers_manifest_over_checkout_dirname(
 @pytest.mark.spec("REQ-LC-02")
 def test_load_change_proposal_normalizes_dict_prompts(tmp_path: Path) -> None:
     """Business Rule: load_change_proposal deve extrair o campo name quando prompts contém dicts."""
-    from harness_state.spec.lifecycle import load_change_proposal
 
     chg_file = tmp_path / "CHG-010-prompts.md"
     chg_file.write_text(

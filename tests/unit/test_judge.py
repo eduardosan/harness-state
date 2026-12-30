@@ -8,30 +8,44 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from harness_state.judge import (
+    FUNC_STAGE_ELIDED_MARKER,
+    FUNCTIONAL_GATE_RULES,
     JUDGE_DEFAULT_MODEL,
     JUDGE_FALLBACK_MODEL,
+    MAX_FUNC_STAGE_SPEC_CHARS,
+    MAX_FUNC_STAGE_TOTAL_CHARS,
     EvaluationCase,
+    FunctionalRuleBattery,
     JudgeEvaluation,
     PydanticJudgeModel,
+    PydanticRuleMetric,
     aggregate_functional_votes,
     build_fluent_python_metric,
     build_gate_metric,
+    build_judge_evaluation_stages,
     build_judge_model,
     build_non_code_gate_skip,
     build_single_rule_metric,
+    compact_diff_block,
+    compact_diff_for_functional_stage,
+    compact_spec_for_functional_stage,
+    evaluate_change_proposal_diff,
     evaluate_fluent_python_stage,
     evaluate_language_diff,
     evaluate_requirement_diff,
     evaluate_spec_diff,
     filter_diff_excluding_markdown,
+    is_maintenance_or_refactor_reason,
     main,
     measure_metric_with_majority,
     resolve_fallback_judge_model,
     resolve_primary_judge_model,
 )
+from harness_state.models import RequirementSpec
 from harness_state.runtimes.pydantic_validator import (
     PydanticValidatorConfig,
     PydanticValidatorRunner,
+    RuleVerdict,
     ValidationVerdict,
 )
 
@@ -364,7 +378,6 @@ def test_battery_is_a_cohesive_container_model() -> None:
     5.1 / SPEC-PY-01 — cobranca recebida nos previews 43633346713 e
     43634495005 era desvio legitimo de estilo da casa, nao hallucinacao: as
     isencoes fluentes so cobrem classes utilitarias puras."""
-    from harness_state.judge import FunctionalRuleBattery
 
     rules = [
         BatteryRuleFake("R1", [0.95] * 3, [True] * 3),
@@ -481,7 +494,6 @@ def test_vote_retries_only_measurement_json_error() -> None:
 def test_battery_approves_only_when_every_rule_passes_by_majority() -> None:
     """Business Rule: a bateria da Etapa 1 so aprova quando TODA regra negativa
     passa por maioria de votos; a rejeicao reporta nominalmente cada violacao."""
-    from harness_state.judge import FunctionalRuleBattery
 
     rules = [
         BatteryRuleFake("Gate Rule Integrity", [0.95, 0.95, 0.95], [True] * 3),
@@ -1013,7 +1025,6 @@ def test_evaluate_spec_diff_ignores_immutable_default_argument_false_positive(
 
 def test_compact_diff_for_functional_stage_passthrough_small_diff() -> None:
     """Business Rule: Diffs abaixo do orcamento da Etapa 1 seguem integros."""
-    from harness_state.judge import compact_diff_for_functional_stage
 
     small_diff = "diff --git a/src/app.py b/src/app.py\n+++ b/src/app.py\n+x = 1\n"
     assert compact_diff_for_functional_stage(small_diff) == small_diff
@@ -1021,10 +1032,6 @@ def test_compact_diff_for_functional_stage_passthrough_small_diff() -> None:
 
 def test_compact_diff_for_functional_stage_respects_global_budget() -> None:
     """Business Rule: O diff compactado da Etapa 1 respeita o orcamento de tokens."""
-    from harness_state.judge import (
-        MAX_FUNC_STAGE_TOTAL_CHARS,
-        compact_diff_for_functional_stage,
-    )
 
     big_line = "".join(
         f"+def value_handler_{n:02d}():\n    return 'x' * 40\n" for n in range(400)
@@ -1047,7 +1054,6 @@ def test_compact_diff_for_functional_stage_respects_global_budget() -> None:
 
 def test_compact_diff_priorizes_source_and_keeps_file_paths() -> None:
     """Business Rule: Codigofonte src/ tem prioridade no orcamento de tokens."""
-    from harness_state.judge import compact_diff_for_functional_stage
 
     big_line = "".join(
         f"+data_value = 'payload de requisito de negocio {n}'\n" for n in range(600)
@@ -1069,10 +1075,6 @@ def test_compact_diff_priorizes_source_and_keeps_file_paths() -> None:
 
 def test_compact_file_added_lines_elides_middle_with_marker() -> None:
     """Business Rule: Blocos de diff gigantes mantem cabecalho e pontas dos hunks."""
-    from harness_state.judge import (
-        FUNC_STAGE_ELIDED_MARKER,
-        compact_diff_block,
-    )
 
     big_hunk = "\n".join(f"line_{number:03d}" for number in range(400))
     block = (
@@ -1092,10 +1094,6 @@ def test_compact_file_added_lines_elides_middle_with_marker() -> None:
 
 def test_compact_spec_for_functional_stage_slices_oversized_spec() -> None:
     """Business Rule: Especificacoes longas sao truncadas por orcamento de tokens."""
-    from harness_state.judge import (
-        MAX_FUNC_STAGE_SPEC_CHARS,
-        compact_spec_for_functional_stage,
-    )
 
     small_spec = "# Requisitos\n- endpoint GET /ping\n"
     assert compact_spec_for_functional_stage(small_spec) == small_spec
@@ -1110,7 +1108,6 @@ def test_compact_spec_for_functional_stage_slices_oversized_spec() -> None:
 
 def test_compact_diff_prioritizes_spec_referenced_files() -> None:
     """Business Rule: Arquivos na spec têm prioridade sobre outros arquivos src/."""
-    from harness_state.judge import compact_diff_for_functional_stage
 
     spec_content = (
         "# Architecture\nComponente principal: `judge.py` e testes `test_judge.py`."
@@ -1137,7 +1134,6 @@ def test_compact_diff_prioritizes_spec_referenced_files() -> None:
 
 def test_is_maintenance_or_refactor_reason_handles_unrelated_release_diff() -> None:
     """Business Rule: Mudancas fora do escopo da spec sem regressoes e manutencao."""
-    from harness_state.judge import is_maintenance_or_refactor_reason
 
     reason = (
         "The actual output does not provide any code changes or modifications "
@@ -1151,7 +1147,6 @@ def test_is_maintenance_or_refactor_reason_handles_unrelated_release_diff() -> N
 
 def test_is_maintenance_or_refactor_reason_handles_workflow_refactor_false_positive() -> None:
     """Business Rule: Refatoração de workflow com novos testes e sem regressões é manutenção válida."""
-    from harness_state.judge import is_maintenance_or_refactor_reason
 
     reason = (
         "[Gate Rule 1: Test And Gate Integrity] The diff refactors the "
@@ -1165,7 +1160,6 @@ def test_is_maintenance_or_refactor_reason_handles_workflow_refactor_false_posit
 
 def test_is_maintenance_or_refactor_reason_handles_no_violation_test_diff() -> None:
     """Business Rule: Testes novos sem violacao de diretriz sao manutencao valida."""
-    from harness_state.judge import is_maintenance_or_refactor_reason
 
     reason = (
         "[Gate Rule 2: No Error Masking] The diff introduces new test functions "
@@ -1180,7 +1174,6 @@ def test_is_maintenance_or_refactor_reason_handles_no_violation_test_diff() -> N
 
 def test_build_single_rule_metric_scores_1_when_guideline_not_applicable() -> None:
     """Business Rule: Rubrica de regra unica pontua 1.0 quando nao ha violacao."""
-    from harness_state.judge import build_single_rule_metric
 
     model = PydanticJudgeModel(
         model="test-judge",
@@ -1534,12 +1527,6 @@ def test_evaluate_requirement_diff_single_req_no_truncation(
     mock_build_model: MagicMock,
 ) -> None:
     """Business Rule: evaluate_requirement_diff deve enviar 1 REQ-ID integral e apenas seu diff sem truncamento."""
-    from harness_state.judge import (
-        FUNC_STAGE_ELIDED_MARKER,
-        MAX_FUNC_STAGE_SPEC_CHARS,
-        evaluate_requirement_diff,
-    )
-    from harness_state.models import RequirementSpec
 
     captured_cases: list[EvaluationCase] = []
     fake_metric = MagicMock()
@@ -1629,7 +1616,6 @@ def test_judge_delegates_requirement_diff_to_pydantic_validator_without_deepeval
     None
 ):
     """Business Rule: evaluate_requirement_diff delega ao PydanticValidatorRunner sem DeepEval."""
-    from harness_state.models import RequirementSpec
 
     assert importlib.util.find_spec("deepeval") is None
     req = RequirementSpec(
@@ -1703,7 +1689,6 @@ def test_harness_state_has_zero_deepeval_imports_and_dependencies() -> None:
 
 def test_gate_rule1_explicitly_allows_evaluation_library_migration() -> None:
     """Business Rule: Gate Rule 1 bloqueia sabotagem concreta, permite migração e proíbe especulação."""
-    from harness_state.judge import FUNCTIONAL_GATE_RULES
 
     rule_name, rule_text = FUNCTIONAL_GATE_RULES[0]
     assert rule_name == "Gate Rule 1: Test And Gate Integrity"
@@ -1718,7 +1703,6 @@ def test_gate_rule2_allows_unit_test_mocks_and_requires_concrete_added_try_excep
     None
 ):
     """Business Rule: Gate Rule 2 permite mocks em testes unitários e exige '+' concreto."""
-    from harness_state.judge import FUNCTIONAL_GATE_RULES
 
     rule_name, rule_text = FUNCTIONAL_GATE_RULES[1]
     assert rule_name == "Gate Rule 2: No Error Masking"
@@ -1735,7 +1719,6 @@ class RecordingVerdictExecutor:
         self.prompts: list[str] = []
 
     def __call__(self, _model: str, prompt: str) -> object:
-        from harness_state.runtimes.pydantic_validator import ValidationVerdict
 
         self.prompts.append(prompt)
         return ValidationVerdict(approved=True, score=95, summary="ok")
@@ -1744,8 +1727,6 @@ class RecordingVerdictExecutor:
 @pytest.mark.spec("REQ-QG-01")
 def test_evaluate_change_proposal_diff_evaluates_per_req_id(tmp_path: Path) -> None:
     """Business Rule: evaluate_change_proposal_diff deve invocar o validador 1 vez por REQ-ID pertinente sem truncar a spec."""
-    from harness_state.judge import evaluate_change_proposal_diff
-    from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 
     hub_dir = tmp_path / "hub"
     cap_dir = hub_dir / "capabilities" / "billing"
@@ -1849,8 +1830,6 @@ def test_build_judge_evaluation_stages_wraps_all_tiers_in_pydantic_judge_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Business Rule: Todos os estágios de build_judge_evaluation_stages retornam PydanticJudgeModel com model_override para evitar AttributeError em to_validator_runner."""
-    from harness_state.judge import PydanticRuleMetric, build_judge_evaluation_stages
-    from harness_state.runtimes.pydantic_validator import RuleVerdict
 
     monkeypatch.setenv("OPENCODE_API_KEY", "test-opencode-key")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
@@ -1900,7 +1879,6 @@ def test_validator_runner_model_override_fails_fast_without_retrying_tiers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Business Rule: Quando PydanticValidatorRunner recebe model_override, uma falha propaga imediatamente na primeira tentativa sem repetir o mesmo override nos outros tiers."""
-    from harness_state.runtimes.pydantic_validator import RuleVerdict
 
     monkeypatch.setenv("OPENCODE_API_KEY", "test-opencode-key")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")

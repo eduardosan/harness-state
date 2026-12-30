@@ -3,6 +3,7 @@
 import os
 import socket
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -974,7 +975,6 @@ class SSHTunnelManager:
 
 def main() -> None:
     """Ponto de entrada para `python -m harness_state.config`."""
-    import sys
 
     try:
         cfg, path = load_harness_config(ensure_exists=True)

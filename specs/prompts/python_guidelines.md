@@ -13,6 +13,7 @@ This document defines the absolute architecture, style, and governance rules for
 - **No Leading Underscores (Non-Members):** Leading `_` on variable or standalone function names is strictly forbidden. Allowed ONLY for private methods and attributes inside classes.
 
 ## 3. Import Management
+- **No Local Imports (`PYF008` / `PLC0415`):** All imports MUST be placed at module top-level (PEP 8). Local imports inside functions or methods are rejected by `ast_sensor.py` (`PYF008`) and Ruff (`PLC0415`). Any exception (`# noqa: PYF008, PLC0415`) MUST be explicitly validated against PEP directives (PEP 8, PEP 563, PEP 690, or optional dependency gated by `importlib.util.find_spec` + `importlib.import_module`) by the reviewer before approval.
 - **No Try-Except on Imports:** Never wrap imports in `try...except`. Import declared modules statically. If an optional/conditional import is strictly required, use `importlib.util.find_spec`.
 - **Import Sorting (isort):** All imports must be strictly sorted according to `isort`.
 

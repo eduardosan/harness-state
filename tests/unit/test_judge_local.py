@@ -14,6 +14,7 @@ from harness_state.judge import (
     evaluate_local_diff,
     validate_normative_rules,
 )
+from harness_state.judge_local import check_rule1_test_integrity, get_git_diff
 from harness_state.runtimes.coder_prompts import (
     CODER_SELF_JUDGE_INSTRUCTION,
     JUDGE_FAST_EVALUATION_INSTRUCTION,
@@ -177,7 +178,6 @@ def test_get_git_diff_logs_warning_on_os_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Business Rule: Falha de OSError ao executar git diff deve registrar warning em log antes de retornar diff vazio."""
-    from harness_state.judge_local import get_git_diff
 
     with (
         caplog.at_level("WARNING"),
@@ -195,7 +195,6 @@ def test_get_git_diff_logs_warning_on_os_error(
 @pytest.mark.spec("REQ-QG-03")
 def test_check_rule1_ignores_string_literal_skip_but_flags_decorator() -> None:
     """Business Rule: Regra 1 ignora menções literais a @pytest.mark.skip em strings/regras, mas bloqueia o decorator real."""
-    from harness_state.judge_local import check_rule1_test_integrity
 
     literal_lines = [
         '+"assertions with \'assert True\', adding \'@pytest.mark.skip\', "',

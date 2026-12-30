@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from harness_state import superpowers
+from harness_state.baseline_marker import find_pending_baseline_repo_names
 from harness_state.guidelines import SUPERPOWERS_GUIDELINES_BLOCK
-from harness_state.installer import (
+from harness_state.installer_assets import (
     build_spec_hub_rules_block,
     copy_skill_group,
     discover_spec_hub_dir,
@@ -15,7 +17,7 @@ from harness_state.installer import (
     install_agent_guidelines,
     install_claude_agents,
 )
-from harness_state.mcp_server import write_mcp_client_config
+from harness_state.mcp_config import write_mcp_client_config
 from harness_state.workspace_git_sync import (
     WorkspaceGitRepoResult,
     sync_workspace_git_repos,
@@ -60,6 +62,7 @@ class WorkspaceSyncResult:
     updated_guidelines: list[str] = field(default_factory=list)
     mcp_configs: list[str] = field(default_factory=list)
     git_results: list[WorkspaceGitRepoResult] = field(default_factory=list)
+    pending_baseline_repos: list[str] = field(default_factory=list)
 
     def __repr__(self) -> str:
         """Representação concisa do resultado de sincronização do workspace."""
@@ -245,11 +248,18 @@ def sync_workspace_context(
         include_mcp_config=include_mcp_config,
     )
 
-    if not force and is_workspace_context_current(
-        resolved_root,
-        fingerprint=fingerprint,
-        include_mcp_config=include_mcp_config,
-        require_superpowers=with_superpowers,
+    pending_baselines = find_pending_baseline_repo_names(
+        resolved_root, spec_hub_dir=resolved_hub
+    )
+
+    if (
+        not force
+        and is_workspace_context_current(
+            resolved_root,
+            fingerprint=fingerprint,
+            include_mcp_config=include_mcp_config,
+            require_superpowers=with_superpowers,
+        )
     ):
         return WorkspaceSyncResult(
             workspace_root=resolved_root,
@@ -258,6 +268,7 @@ def sync_workspace_context(
             fingerprint=fingerprint,
             instructions_updated=False,
             git_results=git_results,
+            pending_baseline_repos=pending_baselines,
         )
 
     catalog_root = get_catalog_root()
@@ -283,10 +294,8 @@ def sync_workspace_context(
 
     superpowers_skill = target_skills_dir / "using-superpowers" / "SKILL.md"
     if with_superpowers and (force or not superpowers_skill.is_file()):
-        from harness_state.superpowers import install_superpowers_from_upstream
-
         installed_skills.extend(
-            install_superpowers_from_upstream(project_root=resolved_root)
+            superpowers.install_superpowers_from_upstream(project_root=resolved_root)
         )
 
     mcp_configs = (
@@ -312,4 +321,5 @@ def sync_workspace_context(
         updated_guidelines=updated_guidelines,
         mcp_configs=mcp_configs,
         git_results=git_results,
+        pending_baseline_repos=pending_baselines,
     )

@@ -26,6 +26,7 @@ from harness_state.spec.lifecycle import (
     ensure_spec_has_prompts,
     get_frozen_and_pending_tasks,
     get_next_spec_id,
+    match_canonical_prompt,
     merge_refined_spec,
     resolve_spec_file_path,
     resolve_specs_directory,
@@ -428,7 +429,6 @@ Endpoint POST /vehicles.
 
 def test_match_canonical_prompt_does_not_overwrite_declared_name_with_generic_instruction() -> None:
     """Business Rule: Prompts declarados com namespace de repositório não devem ser substituídos pelo fallback genérico instruction."""
-    from harness_state.spec.lifecycle import match_canonical_prompt
 
     declared = "harness-state/architect_spec_discovery"
     discovered = ["harness_state/instruction"]

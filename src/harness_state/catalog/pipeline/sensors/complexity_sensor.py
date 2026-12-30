@@ -314,9 +314,7 @@ def load_complexipy() -> ModuleType | None:
     if importlib.util.find_spec("complexipy") is None:
         return None
 
-    import complexipy
-
-    return complexipy
+    return importlib.import_module("complexipy")
 
 
 def analyze_single_file(file_path: str) -> complexipy.FileComplexity | None:

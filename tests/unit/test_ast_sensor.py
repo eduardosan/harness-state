@@ -428,3 +428,43 @@ def test_funcao_aninhada_com_dunder_nome_nao_e_flagrada_pelo_prefixo() -> None:
             return "Widget"
     """
     assert rules_of(source) == []
+
+
+def test_import_local_em_funcao_ou_corrotina_dispara_pyf008() -> None:
+    """Business Rule: imports locais dentro de def ou async def violam PYF008."""
+    source = """
+    def sync_fn():
+        import json
+        return json.dumps({})
+
+    async def async_fn():
+        from pathlib import Path
+        return Path(".")
+    """
+    assert rules_of(source) == ["PYF008", "PYF008"]
+
+
+def test_imports_no_topo_incluindo_type_checking_nao_disparam_pyf008() -> None:
+    """Business Rule: imports no escopo de módulo (incl. TYPE_CHECKING) são válidos."""
+    source = """
+    from typing import TYPE_CHECKING
+    import json
+
+    if TYPE_CHECKING:
+        from pathlib import Path
+
+    def run() -> int:
+        return len(json.dumps({}))
+    """
+    assert rules_of(source) == []
+
+
+def test_import_local_com_noqa_pep_explicito_e_suprimido_no_ast_sensor() -> None:
+    """Business Rule: `# noqa: PYF008` ou `# noqa: PLC0415` suprime para validação PEP."""
+    source = """
+    def load_opt():
+        import json  # noqa: PYF008
+        from pathlib import Path  # noqa: PLC0415
+        return json, Path
+    """
+    assert rules_of(source) == []
