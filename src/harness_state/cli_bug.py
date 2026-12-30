@@ -31,11 +31,17 @@ from harness_state.github_tracking import (
     resolve_hub_github_repo,
     sync_artifact_tracking_issue,
 )
+from harness_state.learning.service import check_bug_learnings, record_bug_learning
 from harness_state.models import EscapeStage
 from harness_state.prompt_promotion import promote_prompts_to_production
+from harness_state.runtimes.llm_tiers import LLMTiersExhaustedError
 from harness_state.runtimes.roles import AgentRole, RoleBriefBuilder
 from harness_state.sensors.fail_first import verify_fail_first_red
-from harness_state.spec.lifecycle import load_change_proposal
+from harness_state.spec.lifecycle import (
+    extract_yaml_frontmatter,
+    load_change_proposal,
+    render_markdown_with_frontmatter,
+)
 
 console = Console()
 
@@ -48,16 +54,128 @@ __all__ = [
     "bug_ready_cmd",
     "bug_run_cmd",
     "bug_verify_repro_cmd",
+    "check_related_learnings_for_bug",
     "close_bug_github_issue",
     "finish_legacy_bug_issue",
     "locate_active_bug_for_finish",
+    "record_learning_for_finished_bug",
     "resolve_bug_logs_config",
 ]
+
+
+def check_related_learnings_for_bug(
+    bug_path: Path,
+    spec_hub_dir: Path,
+) -> dict[str, Any]:
+    """Consulta aprendizados relacionados a um bug recém-planejado."""
+    return check_bug_learnings(str(bug_path), spec_hub_dir)
+
+
+def record_learning_for_finished_bug(
+    archived_bug_path: Path,
+    spec_hub_dir: Path,
+) -> dict[str, Any]:
+    """Registra aprendizado durável a partir de um bug recém-arquivado."""
+    return record_bug_learning(str(archived_bug_path), spec_hub_dir)
+
+
+def append_related_learnings_section(
+    bug_path: Path,
+    matches: list[dict[str, Any]],
+) -> None:
+    """Anexa a seção `## Aprendizados relacionados` ao arquivo `BUG-*.md`."""
+    lines = ["## Aprendizados relacionados", ""]
+    for item in matches:
+        lrn_id = str(item.get("learning_id") or "")
+        title = str(item.get("title") or "")
+        sig = str(item.get("signature") or "")
+        lines.append(f"- `{lrn_id}` — {title} (`{sig}`)")
+    section = "\n".join(lines) + "\n"
+    current_text = bug_path.read_text(encoding="utf-8")
+    if "## Aprendizados relacionados" in current_text:
+        return
+    bug_path.write_text(f"{current_text.rstrip()}\n\n{section}", encoding="utf-8")
+
+
+def mark_bug_frontmatter_field(bug_path: Path, key: str, value: str) -> None:
+    """Atualiza um campo textual no frontmatter YAML de um arquivo `BUG-*.md`."""
+    frontmatter, body = extract_yaml_frontmatter(bug_path.read_text(encoding="utf-8"))
+    frontmatter[key] = value
+    bug_path.write_text(
+        render_markdown_with_frontmatter(frontmatter, body),
+        encoding="utf-8",
+    )
+
+
+def mark_bug_learner_unavailable(bug_path: Path) -> None:
+    """Registra `learner_check: unavailable` no frontmatter do bug."""
+    mark_bug_frontmatter_field(bug_path, "learner_check", "unavailable")
+
+
+def mark_bug_learner_record_unavailable(archived_bug_path: Path) -> None:
+    """Registra `learner_record: unavailable` no frontmatter do bug arquivado."""
+    mark_bug_frontmatter_field(archived_bug_path, "learner_record", "unavailable")
+
+
+def run_bug_finish_learner_record(
+    archived_bug_path: Path,
+    target_hub: Path,
+    clean_ref: str,
+) -> str:
+    """Registra aprendizado pós-consolidação sem abortar o fechamento em falha LLM."""
+    # Business Rule: indisponibilidade dos tiers LLM após consolidação do bug não deve abortar o fechamento da Issue nem deixar estado parcial; o comando dedicado 'harness learn record' (usado no CI) mantém fail-fast.
+    try:
+        record_learning_for_finished_bug(archived_bug_path, target_hub)
+    except LLMTiersExhaustedError as exc:
+        mark_bug_learner_record_unavailable(archived_bug_path)
+        click.echo(
+            f"⚠️ Aviso: learner indisponível ao registrar {clean_ref} ({exc}); learner_record marcado como unavailable.",
+            err=True,
+        )
+        return "unavailable"
+    except (FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(
+            f"Falha ao registrar aprendizado para {clean_ref}: {exc}"
+        ) from exc
+    return "recorded"
+
+
+def run_bug_plan_learner_check(
+    bug_path: Path,
+    target_hub: Path,
+) -> tuple[list[dict[str, Any]], str]:
+    """Executa checagem não-bloqueante de recorrência durante `bug plan`."""
+    # Business Rule: learner unavailability must not block bug detection.
+    try:
+        check_result = check_related_learnings_for_bug(bug_path, target_hub)
+    except LLMTiersExhaustedError as exc:
+        mark_bug_learner_unavailable(bug_path)
+        click.echo(
+            f"⚠️ Aviso: learner indisponível ({exc}); learner_check marcado como unavailable.",
+            err=True,
+        )
+        return [], "unavailable"
+
+    raw_matches = check_result.get("matches")
+    matches = (
+        [m for m in raw_matches if isinstance(m, dict)]
+        if isinstance(raw_matches, list)
+        else []
+    )
+    if matches:
+        append_related_learnings_section(bug_path, matches)
+        ids_summary = ", ".join(str(m.get("learning_id") or "") for m in matches)
+        click.echo(
+            f"⚠️ Recorrência detectada! Aprendizados relacionados: {ids_summary}",
+            err=True,
+        )
+    return matches, "checked"
 
 
 @click.group(name="bug")
 def bug_group() -> None:
     """Ciclo unificado de bugs SDD (`changes/active/BUG-XXX.md`) standalone no `harness-state`."""
+
 
 @bug_group.command(name="plan")
 @click.argument("symptom")
@@ -118,6 +236,9 @@ def bug_plan_cmd(
         spec_hub_dir=target_hub,
         stack_or_log=log_text,
     )
+    related_learnings, learner_check_status = run_bug_plan_learner_check(
+        bug_path, target_hub
+    )
     tracking_issue_num: int | None = None
     tracking_issue_url: str | None = None
     if create_issue:
@@ -143,11 +264,14 @@ def bug_plan_cmd(
                 "req_ids": req_ids,
                 "tracking_issue": tracking_issue_num,
                 "tracking_issue_url": tracking_issue_url,
+                "learner_check": learner_check_status,
+                "related_learnings": related_learnings,
             },
             indent=2,
             ensure_ascii=False,
         )
     )
+
 
 def resolve_bug_logs_config(
     manifest_path: Path | None,
@@ -181,6 +305,7 @@ def resolve_bug_logs_config(
         )
     return cloud_config
 
+
 def locate_active_bug_for_finish(
     bug_change: Path | None,
     spec_hub_dir: Path | None,
@@ -201,6 +326,7 @@ def locate_active_bug_for_finish(
     except click.ClickException:
         return None, None
 
+
 def finish_legacy_bug_issue(
     clean_ref: str,
     numeric_issue_id: int | None,
@@ -218,7 +344,6 @@ def finish_legacy_bug_issue(
     """Conclui fechamento legado de Issue sem `BUG-XXX.md` ativo."""
 
     if prompts:
-
         promo_outcome = promote_prompts_to_production(prompts)
         if promo_outcome.blocked:
             raise click.ClickException(
@@ -254,6 +379,7 @@ def finish_legacy_bug_issue(
         "repo": repo,
         "pr_number": pr_number,
     }
+
 
 def close_bug_github_issue(
     numeric_issue_id: int,
@@ -291,6 +417,7 @@ def maybe_close_bug_issue_on_finish(
         )
         return
     close_bug_github_issue(issue_to_close, target_repo, comment)
+
 
 @bug_group.command(name="logs")
 @click.option("--container", required=True, help="Nome do container no cluster GKE.")
@@ -370,6 +497,7 @@ def bug_logs_cmd(
     else:
         click.echo(raw_stdout)
 
+
 @bug_group.command(name="ready")
 @click.argument("issue_id")
 @click.option("--repo", default="", help="Repositório GitHub (owner/repo).")
@@ -385,6 +513,7 @@ def bug_ready_cmd(issue_id: str, repo: str) -> None:
             f"Falha ao aplicar label bug:ready em #{clean_id}: {proc.stderr.strip()}"
         )
     click.echo(f"Issue #{clean_id} marcada como bug:ready.")
+
 
 @bug_group.command(name="verify-repro")
 @click.argument("test_file", type=click.Path(path_type=Path))
@@ -409,9 +538,7 @@ def bug_verify_repro_cmd(
         passed, code, output = verify_fail_first_red(repo_dir, list(req_ids))
         click.echo(output)
         if not passed:
-            raise click.ClickException(
-                f"Fail-First Red não comprovado (exit={code})."
-            )
+            raise click.ClickException(f"Fail-First Red não comprovado (exit={code}).")
         click.echo("Reprodução Fail-First (Red) comprovada com sucesso.")
         return
 
@@ -428,6 +555,7 @@ def bug_verify_repro_cmd(
             f"Reprodução Red esperada falhou (exit={proc.returncode})."
         )
     click.echo("Reprodução Fail-First (Red) comprovada com sucesso.")
+
 
 @bug_group.command(name="rca")
 @click.argument("bug_ref")
@@ -454,6 +582,7 @@ def bug_rca_cmd(bug_ref: str, spec_hub_dir: Path | None) -> None:
         target_files=[],
     )
     click.echo(brief)
+
 
 @bug_group.command(name="run")
 @click.argument("target")
@@ -572,9 +701,12 @@ def bug_run_cmd(
         )
     )
 
+
 @bug_group.command(name="finish")
 @click.argument("bug_ref")
-@click.option("--pr", "pr_number", type=int, default=None, help="Número do PR mesclado.")
+@click.option(
+    "--pr", "pr_number", type=int, default=None, help="Número do PR mesclado."
+)
 @click.option("--spoke", default="", help="Spoke afetado pelo bug.")
 @click.option("--repo", default="", help="Repositório GitHub da Issue (owner/repo).")
 @click.option(
@@ -644,6 +776,12 @@ def bug_run_cmd(
     default="",
     help="Cenário de regressão (Tipo A).",
 )
+@click.option(
+    "--skip-learn-record",
+    is_flag=True,
+    default=False,
+    help="Suprime gravação automática de aprendizado quando chamado externamente.",
+)
 def bug_finish_cmd(
     bug_ref: str,
     pr_number: int | None,
@@ -660,6 +798,7 @@ def bug_finish_cmd(
     root_cause: str,
     prevention: str,
     scenario: str,
+    skip_learn_record: bool = False,
 ) -> None:
     """Finaliza `BUG-XXX.md` (ou Issue legada) com multi-onda, Langfuse e ES."""
 
@@ -691,6 +830,11 @@ def bug_finish_cmd(
             )
         except BugGateBlockedError as exc:
             raise click.ClickException(str(exc)) from exc
+        archived_raw = result.get("archived_path")
+        if not skip_learn_record and archived_raw and Path(str(archived_raw)).is_file():
+            result["learner_record"] = run_bug_finish_learner_record(
+                Path(str(archived_raw)), target_hub, clean_ref
+            )
     else:
         result = finish_legacy_bug_issue(
             clean_ref=clean_ref,

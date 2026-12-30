@@ -40,19 +40,20 @@ from harness_state.github_tracking import (
     ensure_change_tracking_issue,
     sync_artifact_tracking_issue,
 )
-from harness_state.learner import (
-    apply_hotspot_proposals,
-    fetch_es_sensor_events,
-    format_learning_proposals_markdown,
-    load_archived_bug_events,
-    synthesize_learning_proposals,
-    write_routed_learning_reports,
+from harness_state.learner import LearnerTelemetryUnavailableError
+from harness_state.learning.service import (
+    approve_learning_record,
+    check_bug_learnings,
+    discard_learning_record,
+    record_bug_learning,
+    synthesize_learnings,
 )
 from harness_state.mcp_server import (
     build_mcp_client_config,
     create_mcp_server,
     write_mcp_client_config,
 )
+from harness_state.runtimes.llm_tiers import LLMTiersExhaustedError
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift_for_files,
     check_traceability,
@@ -99,7 +100,11 @@ __all__ = [
     "issue_comment_cmd",
     "issue_group",
     "issue_sync_cmd",
+    "learn_approve_cmd",
+    "learn_check_cmd",
+    "learn_discard_cmd",
     "learn_group",
+    "learn_record_cmd",
     "learn_synthesize_cmd",
     "map_all_cmd",
     "mcp_config_cmd",
@@ -150,6 +155,7 @@ def resolve_spec_hub_directory(spec_hub_dir: Path | None) -> Path:
         "spec-hub não encontrado. Especifique via --spec-hub-dir."
     )
 
+
 def render_capability_tree(spec_hub_dir: Path) -> None:
     """Exibe a árvore `Produto → Capability → REQ-ID → Status/Drift`.
 
@@ -164,7 +170,9 @@ def render_capability_tree(spec_hub_dir: Path) -> None:
         reqs_by_cap.setdefault(req.capability, []).append(req)
 
     if not cap_nodes:
-        console.print("[yellow]Nenhuma Living Capability Spec (.md) encontrada.[/yellow]")
+        console.print(
+            "[yellow]Nenhuma Living Capability Spec (.md) encontrada.[/yellow]"
+        )
         return
 
     table = Table(title=f"Living Capabilities ({spec_hub_dir.name})")
@@ -193,6 +201,7 @@ def render_capability_tree(spec_hub_dir: Path) -> None:
 
     console.print(table)
 
+
 def render_capability_detail(spec_hub_dir: Path, capability_id: str) -> None:
     """Exibe os detalhes completos de uma Living Capability Spec.
 
@@ -214,7 +223,9 @@ def render_capability_detail(spec_hub_dir: Path, capability_id: str) -> None:
         for req, _ in load_all_requirements(spec_hub_dir)
         if req.capability == capability_id
     ]
-    console.print(f"[bold cyan]{target.capability_id}[/bold cyan] (v{target.version}, fase {target.phase}, status: {target.status})")
+    console.print(
+        f"[bold cyan]{target.capability_id}[/bold cyan] (v{target.version}, fase {target.phase}, status: {target.status})"
+    )
     console.print(f"  Depende de: {', '.join(target.depends_on_capabilities) or '—'}")
     console.print("  Code owners:")
     for owner in target.code_owners:
@@ -225,13 +236,13 @@ def render_capability_detail(spec_hub_dir: Path, capability_id: str) -> None:
         console.print(f"    - {contract.symbol}{contract.signature}")
     console.print("  Requisitos:")
     for req in req_specs:
-        console.print(
-            f"    - {req.req_id} ({req.status}, {len(req.test_refs)} tests)"
-        )
+        console.print(f"    - {req.req_id} ({req.status}, {len(req.test_refs)} tests)")
+
 
 @click.group(name="cap")
 def cap_group() -> None:
     """Navegação e build do catálogo de Living Capability Specs."""
+
 
 @cap_group.command(name="tree")
 @click.option(
@@ -245,6 +256,7 @@ def cap_tree_cmd(spec_hub_dir: Path | None) -> None:
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     render_capability_tree(target_hub)
 
+
 @cap_group.command(name="show")
 @click.argument("capability_id")
 @click.option(
@@ -257,6 +269,7 @@ def cap_show_cmd(capability_id: str, spec_hub_dir: Path | None) -> None:
     """Exibe detalhes de uma capability (code_owners, contratos e REQ-IDs)."""
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     render_capability_detail(target_hub, capability_id)
+
 
 @cap_group.command(name="build-catalog")
 @click.option(
@@ -283,6 +296,7 @@ def cap_build_catalog_cmd(spec_hub_dir: Path | None, with_dashboard: bool) -> No
     if with_dashboard:
         base_path = generate_obsidian_base(target_hub)
         console.print(f"[bold green]✓[/bold green] {base_path.name} gerado.")
+
 
 def warn_restricted_capability_owners(
     capability_id: str,
@@ -323,6 +337,7 @@ def warn_restricted_capability_owners(
         "Priorize alterações na camada proprietária ou use --allow-upstream-fork apenas se autorizado.",
         err=True,
     )
+
 
 @cap_group.command(name="change")
 @click.argument("capability_id")
@@ -412,6 +427,7 @@ def cap_change_cmd(
                 f"[yellow]⚠[/yellow] Não foi possível criar Issue GitHub: {exc}"
             )
 
+
 @cap_group.command(name="check-traceability")
 @click.option(
     "--req",
@@ -441,6 +457,7 @@ def cap_check_traceability_cmd(
         raise click.ClickException(
             f"Traceability Gate reprovado: {', '.join(report.missing_reqs)}"
         )
+
 
 @cap_group.command(name="verify-contracts")
 @click.option(
@@ -482,6 +499,7 @@ def cap_verify_contracts_cmd(
         f"[bold green]✓[/bold green] {len(result.schemas)} contrato(s) validado(s) via AST."
     )
 
+
 def run_drift_check_cli(
     repo_dir: Path,
     spec_hub_dir: Path | None,
@@ -515,6 +533,7 @@ def run_drift_check_cli(
         console.print(f"[bold red]✗[/bold red] {item}")
     total = len(report.contract_drifts) + len(report.unowned_symbols)
     raise click.ClickException(f"AST Drift Sensor detectou {total} violação(ões).")
+
 
 @cap_group.command(name="check-drift")
 @click.option(
@@ -572,9 +591,11 @@ def cap_check_drift_cmd(
         base_ref=base_ref,
     )
 
+
 @click.group(name="sync")
 def sync_group() -> None:
     """Sincronização bidirecional Code ↔ Spec (drift e emendas AST)."""
+
 
 @sync_group.command(name="check-drift")
 @click.option(
@@ -631,6 +652,7 @@ def sync_check_drift_cmd(
         staged=staged,
         base_ref=base_ref,
     )
+
 
 @sync_group.command(name="code-to-spec")
 @click.option(
@@ -740,9 +762,11 @@ def sync_code_to_spec_cmd(
     if result.get("branch"):
         console.print(f"  Branch no spec-hub: [cyan]{result['branch']}[/cyan]")
 
+
 @click.group(name="mcp")
 def mcp_group() -> None:
     """Servidor local MCP (`harness-mcp`) com paridade estrita à CLI."""
+
 
 @mcp_group.command(name="serve")
 @click.option(
@@ -765,6 +789,7 @@ def mcp_serve_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
     server = create_mcp_server(target_hub, workspace_root)
     server.serve_stdio()
 
+
 @mcp_group.command(name="list-tools")
 @click.option(
     "--spec-hub-dir",
@@ -786,6 +811,7 @@ def mcp_list_tools_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
     server = create_mcp_server(target_hub, workspace_root)
     for tool in server.list_tools():
         console.print(f"- [cyan]{tool['name']}[/cyan]: {tool['description']}")
+
 
 @mcp_group.command(name="config")
 @click.option(
@@ -866,9 +892,11 @@ def mcp_config_cmd(
     )
     console.print(f"[green]✓[/green] Config MCP gravada em {config_path}")
 
+
 @click.group(name="learn")
 def learn_group() -> None:
     """Loop de melhoria contínua orientado por sensores e RCAs de bugs."""
+
 
 @learn_group.command(name="synthesize")
 @click.option(
@@ -903,10 +931,10 @@ def learn_group() -> None:
     help="Aplica capability_hotspot: true no spec-hub e regenera catalog.yaml/Dashboard.base",
 )
 @click.option(
-    "--out-dir",
-    type=click.Path(path_type=Path),
-    default=None,
-    help="Grava relatórios roteados por repositório alvo no diretório informado",
+    "--write-learnings",
+    is_flag=True,
+    default=False,
+    help="Persiste novos/reforçados registros LRN-*.md em <spec-hub>/learnings/",
 )
 @click.option(
     "--json-output",
@@ -920,39 +948,176 @@ def learn_synthesize_cmd(
     sensor_events_file: Path | None,
     from_es: bool,
     apply_hotspots: bool,
-    out_dir: Path | None,
+    write_learnings: bool,
     json_output: bool,
 ) -> None:
-    """Sintetiza propostas priorizadas (1=sensor -> 4=role_brief) para PRs HITL."""
-
+    """Sintetiza aprendizados duráveis (`LRN-*`) via agente `LEARNER`."""
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
-    sensor_events: list[dict[str, Any]] = []
-    if sensor_events_file is not None and sensor_events_file.is_file():
-        loaded = json.loads(sensor_events_file.read_text(encoding="utf-8"))
-        if isinstance(loaded, list):
-            sensor_events = loaded
-    elif from_es:
-        sensor_events = fetch_es_sensor_events(days=days)
-    bug_events = load_archived_bug_events(target_hub, days=days)
-    proposals = synthesize_learning_proposals(sensor_events, bug_events)
-    if apply_hotspots and proposals:
-        apply_hotspot_proposals(target_hub, proposals)
-    if out_dir is not None:
-        write_routed_learning_reports(proposals, out_dir)
-    if json_output:
-        click.echo(
-            json.dumps(
-                [proposal.model_dump(mode="json") for proposal in proposals],
-                indent=2,
-                ensure_ascii=False,
-            )
+    try:
+        payload = synthesize_learnings(
+            target_hub,
+            days=days,
+            sensor_events_file=sensor_events_file,
+            from_es=from_es,
+            apply_hotspots=apply_hotspots,
+            write_learnings=write_learnings,
         )
+    except (
+        LearnerTelemetryUnavailableError,
+        LLMTiersExhaustedError,
+        FileNotFoundError,
+        ValueError,
+    ) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if json_output:
+        click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
         return
-    console.print(format_learning_proposals_markdown(proposals))
+    console.print(
+        f"[bold cyan]LEARNER[/bold cyan] ({payload['tier']}): "
+        f"new={payload['new']}, reinforced={payload['reinforced']}"
+    )
+
+
+@learn_group.command(name="check")
+@click.option(
+    "--bug",
+    "bug_ref",
+    required=True,
+    help="Caminho ou referência do BUG-*.md a verificar contra aprendizados existentes",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite saída estruturada em JSON",
+)
+def learn_check_cmd(
+    bug_ref: str,
+    spec_hub_dir: Path | None,
+    json_output: bool,
+) -> None:
+    """Verifica recorrência de um bug frente aos aprendizados registrados."""
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    try:
+        payload = check_bug_learnings(bug_ref, target_hub)
+    except (LLMTiersExhaustedError, FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if json_output:
+        click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    matches = payload["matches"]
+    if not isinstance(matches, list) or not matches:
+        console.print("[green]✓[/green] Nenhum aprendizado relacionado encontrado.")
+        return
+    for item in matches:
+        if isinstance(item, dict):
+            console.print(
+                f"[yellow]⚠[/yellow] {item['learning_id']}: {item['title']} ({item['signature']})"
+            )
+
+
+@learn_group.command(name="record")
+@click.option(
+    "--bug",
+    "bug_ref",
+    required=True,
+    help="Caminho ou referência do BUG-*.md arquivado",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+@click.option(
+    "--json-output",
+    is_flag=True,
+    default=False,
+    help="Emite saída estruturada em JSON",
+)
+def learn_record_cmd(
+    bug_ref: str,
+    spec_hub_dir: Path | None,
+    json_output: bool,
+) -> None:
+    """Registra ou reforça aprendizado a partir de um bug arquivado."""
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    try:
+        payload = record_bug_learning(bug_ref, target_hub)
+    except (LLMTiersExhaustedError, FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if json_output:
+        click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    if not payload["learning_id"]:
+        console.print("[yellow]ℹ[/yellow] Nenhuma lição persistida pelo LEARNER.")
+        return
+    verb = "criado" if payload["created"] else "reforçado"
+    console.print(
+        f"[bold green]✓[/bold green] Aprendizado {payload['learning_id']} {verb} "
+        f"({payload['tier']})."
+    )
+
+
+@learn_group.command(name="approve")
+@click.argument("learning_id")
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+def learn_approve_cmd(
+    learning_id: str,
+    spec_hub_dir: Path | None,
+) -> None:
+    """Aprova `LRN-XXX`, cria `CHG-XXX` com `source_learning` e vincula ambos."""
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    try:
+        payload = approve_learning_record(learning_id, target_hub)
+    except (FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+@learn_group.command(name="discard")
+@click.argument("learning_id")
+@click.option(
+    "--reason",
+    required=True,
+    help="Motivo explícito do descarte do aprendizado",
+)
+@click.option(
+    "--spec-hub-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Diretório do spec-hub (auto-descoberto se omitido)",
+)
+def learn_discard_cmd(
+    learning_id: str,
+    reason: str,
+    spec_hub_dir: Path | None,
+) -> None:
+    """Descarta `LRN-XXX` gravando `status: discarded` e `discard_reason`."""
+    target_hub = resolve_spec_hub_directory(spec_hub_dir)
+    try:
+        payload = discard_learning_record(learning_id, reason, target_hub)
+    except (FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
 
 @click.group(name="change")
 def change_group() -> None:
     """Orquestração local de Change Proposals (`changes/active/<CHG|BUG>.md`)."""
+
 
 @change_group.command(name="status")
 @click.argument("change_ref")
@@ -979,13 +1144,16 @@ def change_status_cmd(
     change_path = resolve_change_proposal_path(change_ref, target_hub)
     proposal = load_change_proposal(change_path)
     if json_output:
-        click.echo(json.dumps(proposal.model_dump(mode="json"), indent=2, ensure_ascii=False))
+        click.echo(
+            json.dumps(proposal.model_dump(mode="json"), indent=2, ensure_ascii=False)
+        )
         return
     console.print(f"[bold cyan]{proposal.change_id}[/bold cyan] ({proposal.status})")
     for wave in proposal.execution_waves:
         console.print(
             f"  wave {wave.wave}: {wave.repo} [{wave.capability}] -> {wave.status}"
         )
+
 
 @change_group.command(name="approve")
 @click.argument("change_ref")
@@ -1041,6 +1209,7 @@ def change_approve_cmd(
             err=True,
         )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
 
 @change_group.command(name="run")
 @click.argument("change_ref")
@@ -1107,7 +1276,9 @@ def change_run_cmd(
     )
     try:
         wave_num = result.get("wave")
-        status_label = "bloqueada" if result.get("blocked") else f"exit={result.get('exit_code')}"
+        status_label = (
+            "bloqueada" if result.get("blocked") else f"exit={result.get('exit_code')}"
+        )
         comment_artifact_tracking_issue(
             change_path,
             f"🔄 Execução da onda `{wave_num}` ({status_label}).",
@@ -1115,13 +1286,13 @@ def change_run_cmd(
         )
     except OSError as exc:
         click.echo(
-            f"⚠️ Aviso: falha ao comentar Issue GitHub para "
-            f"{change_path.name}: {exc}",
+            f"⚠️ Aviso: falha ao comentar Issue GitHub para {change_path.name}: {exc}",
             err=True,
         )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
     if result.get("blocked"):
         raise SystemExit(2)
+
 
 @change_group.command(name="verify")
 @click.argument("change_ref")
@@ -1173,6 +1344,7 @@ def change_verify_cmd(
     if not result["passed"]:
         raise SystemExit(1)
 
+
 @change_group.command(name="continue")
 @click.argument("change_ref")
 @click.option(
@@ -1187,7 +1359,9 @@ def change_verify_cmd(
     default=None,
     help="Raiz local contendo os repositórios spokes",
 )
-@click.option("--live", is_flag=True, default=False, help="Execução real via Pydantic AI")
+@click.option(
+    "--live", is_flag=True, default=False, help="Execução real via Pydantic AI"
+)
 @click.option(
     "--no-fail-first",
     is_flag=True,
@@ -1214,6 +1388,7 @@ def change_continue_cmd(
         enforce_fail_first=not no_fail_first,
     )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
 
 @change_group.command(name="finish")
 @click.argument("change_ref")
@@ -1313,9 +1488,7 @@ def issue_sync_cmd(
             f"[cyan]#{issue_num}[/cyan] {issue_url}"
         )
     else:
-        console.print(
-            "[yellow]⚠[/yellow] Nenhuma Issue GitHub vinculada/sincronizada."
-        )
+        console.print("[yellow]⚠[/yellow] Nenhuma Issue GitHub vinculada/sincronizada.")
 
 
 @issue_group.command(name="comment")
@@ -1345,8 +1518,7 @@ def issue_comment_cmd(
         )
     except OSError as exc:
         click.echo(
-            f"⚠️ Aviso: erro ao comentar Issue GitHub para "
-            f"{artifact_path.name}: {exc}",
+            f"⚠️ Aviso: erro ao comentar Issue GitHub para {artifact_path.name}: {exc}",
             err=True,
         )
         ok = False
@@ -1383,8 +1555,7 @@ def issue_close_cmd(
         )
     except OSError as exc:
         click.echo(
-            f"⚠️ Aviso: erro ao fechar Issue GitHub para "
-            f"{artifact_path.name}: {exc}",
+            f"⚠️ Aviso: erro ao fechar Issue GitHub para {artifact_path.name}: {exc}",
             err=True,
         )
         closed = None
@@ -1397,6 +1568,7 @@ def issue_close_cmd(
 @click.group(name="hub")
 def hub_group() -> None:
     """Gerencia a criação e atualização de CI/CD de Spec Hubs federados (SPEC-015)."""
+
 
 @hub_group.command(name="init")
 @click.argument("path", type=click.Path(path_type=Path))
@@ -1448,6 +1620,7 @@ def hub_init_cmd(
         with_superpowers=with_superpowers,
     )
 
+
 @hub_group.command(name="update")
 @click.argument("path", type=click.Path(path_type=Path), default=Path("."))
 @click.option(
@@ -1496,6 +1669,7 @@ def hub_update_cmd(
         with_superpowers=with_superpowers,
         skip_workflows=skip_workflows,
     )
+
 
 @hub_group.command(name="migrate")
 @click.option(
@@ -1574,6 +1748,7 @@ def hub_migrate_cmd(
     for warning in report["warnings"]:
         console.print(f"  [yellow]Aviso:[/yellow] {warning}")
 
+
 @click.command(name="install")
 @click.option(
     "--path",
@@ -1622,7 +1797,6 @@ def install_cmd(
 ) -> None:
     """Instala templates de harness, skills de hub/spoke e Superpowers."""
     if workspace_only:
-
         ws_res = sync_workspace_context(
             workspace_root=project_path,
             spec_hub_dir=spec_hub_dir,
@@ -1636,7 +1810,6 @@ def install_cmd(
             f"(linguagens: {', '.join(ws_res.languages)})[/bold green]"
         )
         return
-
 
     res = installer.install_module_harness(
         project_path,
@@ -1759,7 +1932,9 @@ def workspace_sync_cmd(
         f"(linguagens: {', '.join(result.languages)}; fingerprint: {result.fingerprint[:12]})"
     )
     for git_item in result.git_results:
-        console.print(f"  - git {git_item.repo_name}: {git_item.action} ({git_item.message})")
+        console.print(
+            f"  - git {git_item.repo_name}: {git_item.action} ({git_item.message})"
+        )
     if result.pending_baseline_repos:
         joined = ", ".join(result.pending_baseline_repos)
         console.print(
@@ -1913,7 +2088,9 @@ def baseline_plan_cmd(
         click.echo(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False))
         return
     if not plan.batches:
-        console.print("[bold green]✓ Nenhum repositório pendente de baseline.[/bold green]")
+        console.print(
+            "[bold green]✓ Nenhum repositório pendente de baseline.[/bold green]"
+        )
         return
     target = str(plan.change_path) if plan.change_path else "(dry-run)"
     console.print(
@@ -1999,6 +2176,7 @@ def baseline_apply_cmd(
         f"[yellow]⚠ Baseline não certificado[/yellow] — bloqueadores: "
         f"{', '.join(result['blockers'])}"
     )
+
 
 @click.command(name="map-all")
 @click.option(

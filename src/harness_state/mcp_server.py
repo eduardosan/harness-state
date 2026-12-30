@@ -16,6 +16,14 @@ from harness_state.capabilities import (
     load_manifest,
 )
 from harness_state.contracts import verify_contracts_against_ast
+from harness_state.learner import LearnerTelemetryUnavailableError
+from harness_state.learning.service import (
+    approve_learning_record,
+    check_bug_learnings,
+    discard_learning_record,
+    record_bug_learning,
+    synthesize_learnings,
+)
 from harness_state.mcp_config import (
     build_mcp_client_config,
     ensure_git_info_exclude,
@@ -23,6 +31,7 @@ from harness_state.mcp_config import (
     write_mcp_client_config,
 )
 from harness_state.models import RequirementSpec
+from harness_state.runtimes.llm_tiers import LLMTiersExhaustedError
 from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 from harness_state.runtimes.roles import (
     ROLE_PERMISSIONS,
@@ -125,7 +134,7 @@ class HarnessMCPServer:
         self.tools = self._register_tools()
 
     def _register_tools(self) -> dict[str, MCPToolDefinition]:
-        """Registra as 14 tools canônicas com paridade ao motor Python da CLI."""
+        """Registra as 19 tools canônicas com paridade ao motor Python da CLI."""
         definitions = [
             MCPToolDefinition(
                 name="cap_tree",
@@ -318,6 +327,64 @@ class HarnessMCPServer:
                     },
                 },
                 handler=self._tool_baseline_plan,
+            ),
+            MCPToolDefinition(
+                name="learn_synthesize",
+                description="Sintetiza aprendizados duráveis (`LRN-*`) via agente `LEARNER` em simetria com a CLI.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "days": {"type": "integer"},
+                        "sensor_events_file": {"type": "string"},
+                        "from_es": {"type": "boolean"},
+                        "apply_hotspots": {"type": "boolean"},
+                        "write_learnings": {"type": "boolean"},
+                    },
+                },
+                handler=self._tool_learn_synthesize,
+            ),
+            MCPToolDefinition(
+                name="learn_check",
+                description="Verifica recorrência de um bug frente aos aprendizados duráveis em learnings/.",
+                input_schema={
+                    "type": "object",
+                    "required": ["bug"],
+                    "properties": {"bug": {"type": "string"}},
+                },
+                handler=self._tool_learn_check,
+            ),
+            MCPToolDefinition(
+                name="learn_record",
+                description="Registra ou reforça um aprendizado durável a partir de um BUG-*.md arquivado.",
+                input_schema={
+                    "type": "object",
+                    "required": ["bug"],
+                    "properties": {"bug": {"type": "string"}},
+                },
+                handler=self._tool_learn_record,
+            ),
+            MCPToolDefinition(
+                name="learn_approve",
+                description="Aprova um LRN-XXX, cria CHG-XXX com source_learning e vincula ambos.",
+                input_schema={
+                    "type": "object",
+                    "required": ["learning_id"],
+                    "properties": {"learning_id": {"type": "string"}},
+                },
+                handler=self._tool_learn_approve,
+            ),
+            MCPToolDefinition(
+                name="learn_discard",
+                description="Descarta um LRN-XXX gravando status discarded e discard_reason.",
+                input_schema={
+                    "type": "object",
+                    "required": ["learning_id", "reason"],
+                    "properties": {
+                        "learning_id": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                },
+                handler=self._tool_learn_discard,
             ),
         ]
         return {tool.name: tool for tool in definitions}
@@ -704,6 +771,37 @@ class HarnessMCPServer:
         )
         return plan.to_dict()
 
+    def _tool_learn_synthesize(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Executa síntese periódica de aprendizados duráveis via `synthesize_learnings`."""
+        sensor_file_raw = args.get("sensor_events_file")
+        sensor_file = Path(str(sensor_file_raw)) if sensor_file_raw else None
+        return synthesize_learnings(
+            spec_hub_dir=self.spec_hub_dir,
+            days=int(args.get("days", 7)),
+            sensor_events_file=sensor_file,
+            from_es=bool(args.get("from_es", False)),
+            apply_hotspots=bool(args.get("apply_hotspots", False)),
+            write_learnings=bool(args.get("write_learnings", False)),
+        )
+
+    def _tool_learn_check(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Verifica recorrência de bug contra aprendizados registrados."""
+        return check_bug_learnings(str(args["bug"]), self.spec_hub_dir)
+
+    def _tool_learn_record(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Registra ou reforça aprendizado a partir de um bug arquivado."""
+        return record_bug_learning(str(args["bug"]), self.spec_hub_dir)
+
+    def _tool_learn_approve(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Aprova um aprendizado e cria Change Proposal vinculado."""
+        return approve_learning_record(str(args["learning_id"]), self.spec_hub_dir)
+
+    def _tool_learn_discard(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Descarta um aprendizado com motivo explícito."""
+        return discard_learning_record(
+            str(args["learning_id"]), str(args["reason"]), self.spec_hub_dir
+        )
+
     def list_tools(self) -> list[dict[str, Any]]:
         """Retorna metadados das tools registradas no formato MCP."""
         return [
@@ -762,12 +860,21 @@ class HarnessMCPServer:
                 request_id,
                 {
                     "content": [
-                        {"type": "text", "text": json.dumps(payload, ensure_ascii=False)}
+                        {
+                            "type": "text",
+                            "text": json.dumps(payload, ensure_ascii=False),
+                        }
                     ],
                     "isError": False,
                 },
             )
-        except (KeyError, ValueError, FileNotFoundError) as exc:
+        except (
+            KeyError,
+            ValueError,
+            FileNotFoundError,
+            LLMTiersExhaustedError,
+            LearnerTelemetryUnavailableError,
+        ) as exc:
             return make_jsonrpc_response(
                 request_id,
                 {
