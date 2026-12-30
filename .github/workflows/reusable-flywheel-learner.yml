@@ -99,6 +99,11 @@ on:
         required: false
         default: "self-hosted"
         type: string
+      harness_state_ref:
+        description: "Ref (branch ou tag) do harness-state quando executado standalone sem pyproject.toml"
+        required: false
+        default: "main"
+        type: string
     secrets:
       BOT_APP_ID:
         description: "Client ID da GitHub App do ecossistema (opcional; fallback GITHUB_TOKEN)"
@@ -185,8 +190,16 @@ jobs:
           persist-credentials: false
           clean: true
 
+      - name: Instalar uv
+        if: inputs.runs_on != 'self-hosted'
+        uses: astral-sh/setup-uv@v7
+
       - name: Sincronizar Dependências com uv
-        run: uv sync
+        run: |
+          set -eo pipefail
+          if [ -f pyproject.toml ]; then
+            uv sync
+          fi
 
       - name: Executar Síntese de Aprendizados Duráveis
         env:
@@ -194,6 +207,7 @@ jobs:
           APPLY_HOTSPOTS: ${{ inputs.apply_hotspots }}
           TARGET_GUIDE_DEPRECATED: ${{ inputs.target_guide }}
           ROUTE_EXTERNAL_PRS_DEPRECATED: ${{ inputs.route_external_prs }}
+          HARNESS_STATE_REF: ${{ inputs.harness_state_ref || 'main' }}
         run: |
           set -eo pipefail
           if [ -n "$TARGET_GUIDE_DEPRECATED" ]; then
@@ -216,7 +230,11 @@ jobs:
           if [ "$APPLY_HOTSPOTS" = "true" ]; then
             SYNTH_ARGS+=(--apply-hotspots)
           fi
-          uv run harness learn synthesize "${SYNTH_ARGS[@]}" > learned_proposals.json
+          if [ -f pyproject.toml ]; then
+            uv run harness learn synthesize "${SYNTH_ARGS[@]}" > learned_proposals.json
+          else
+            uv run --no-project --with "harness-state @ git+https://github.com/eduardosan/harness-state.git@${HARNESS_STATE_REF}" harness learn synthesize "${SYNTH_ARGS[@]}" > learned_proposals.json
+          fi
           cat learned_proposals.json
 
       - name: Abrir PR de Aprendizados no Spec Hub
