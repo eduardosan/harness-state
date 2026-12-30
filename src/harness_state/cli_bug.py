@@ -97,14 +97,47 @@ def append_related_learnings_section(
     bug_path.write_text(f"{current_text.rstrip()}\n\n{section}", encoding="utf-8")
 
 
-def mark_bug_learner_unavailable(bug_path: Path) -> None:
-    """Registra `learner_check: unavailable` no frontmatter do bug."""
+def mark_bug_frontmatter_field(bug_path: Path, key: str, value: str) -> None:
+    """Atualiza um campo textual no frontmatter YAML de um arquivo `BUG-*.md`."""
     frontmatter, body = extract_yaml_frontmatter(bug_path.read_text(encoding="utf-8"))
-    frontmatter["learner_check"] = "unavailable"
+    frontmatter[key] = value
     bug_path.write_text(
         render_markdown_with_frontmatter(frontmatter, body),
         encoding="utf-8",
     )
+
+
+def mark_bug_learner_unavailable(bug_path: Path) -> None:
+    """Registra `learner_check: unavailable` no frontmatter do bug."""
+    mark_bug_frontmatter_field(bug_path, "learner_check", "unavailable")
+
+
+def mark_bug_learner_record_unavailable(archived_bug_path: Path) -> None:
+    """Registra `learner_record: unavailable` no frontmatter do bug arquivado."""
+    mark_bug_frontmatter_field(archived_bug_path, "learner_record", "unavailable")
+
+
+def run_bug_finish_learner_record(
+    archived_bug_path: Path,
+    target_hub: Path,
+    clean_ref: str,
+) -> str:
+    """Registra aprendizado pós-consolidação sem abortar o fechamento em falha LLM."""
+    # Business Rule: indisponibilidade dos tiers LLM após consolidação do bug não deve abortar o fechamento da Issue nem deixar estado parcial; o comando dedicado 'harness learn record' (usado no CI) mantém fail-fast.
+    try:
+        record_learning_for_finished_bug(archived_bug_path, target_hub)
+    except LLMTiersExhaustedError as exc:
+        mark_bug_learner_record_unavailable(archived_bug_path)
+        click.echo(
+            f"⚠️ Aviso: learner indisponível ao registrar {clean_ref} ({exc}); learner_record marcado como unavailable.",
+            err=True,
+        )
+        return "unavailable"
+    except (FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(
+            f"Falha ao registrar aprendizado para {clean_ref}: {exc}"
+        ) from exc
+    return "recorded"
 
 
 def run_bug_plan_learner_check(
@@ -799,12 +832,9 @@ def bug_finish_cmd(
             raise click.ClickException(str(exc)) from exc
         archived_raw = result.get("archived_path")
         if not skip_learn_record and archived_raw and Path(str(archived_raw)).is_file():
-            try:
-                record_learning_for_finished_bug(Path(str(archived_raw)), target_hub)
-            except (LLMTiersExhaustedError, FileNotFoundError, ValueError) as exc:
-                raise click.ClickException(
-                    f"Falha ao registrar aprendizado para {clean_ref}: {exc}"
-                ) from exc
+            result["learner_record"] = run_bug_finish_learner_record(
+                Path(str(archived_raw)), target_hub, clean_ref
+            )
     else:
         result = finish_legacy_bug_issue(
             clean_ref=clean_ref,

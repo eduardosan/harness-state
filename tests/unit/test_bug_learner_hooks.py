@@ -1,5 +1,6 @@
 """Testes unitários para os hooks do Learner v2 no ciclo de bugs (REQ-BL-02)."""
 
+import json
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -73,6 +74,39 @@ class RecordingLearnerHook:
     def __call__(self, archived_bug_path: Path, spec_hub_dir: Path) -> None:
         """Registra argumentos recebidos na chamada do hook."""
         self.calls.append((archived_bug_path, spec_hub_dir))
+
+
+def stub_finish_bug_with_archived_path(
+    *,
+    archived_path: Path,
+    **kwargs: object,
+) -> dict[str, object]:
+    """Simula conclusão de `finish_bug_proposal` retornando bug arquivado e fechamento de issue."""
+    return {
+        "change_id": "BUG-001",
+        "consolidated": True,
+        "archived_path": str(archived_path),
+        "should_close_origin_issue": True,
+    }
+
+
+def stub_record_hook_exhausted(
+    archived_bug_path: Path,
+    spec_hub_dir: Path,
+) -> None:
+    """Simula indisponibilidade de todos os tiers LLM ao registrar aprendizado."""
+    raise LLMTiersExhaustedError("all tiers failed")
+
+
+class CloseBugIssueSpy:
+    """Espião invocável para capturar chamadas a `maybe_close_bug_issue_on_finish`."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(self, **kwargs: object) -> None:
+        """Registra os argumentos recebidos na tentativa de fechamento da issue."""
+        self.calls.append(kwargs)
 
 
 def noop_close_bug_issue(**kwargs: object) -> None:
@@ -256,3 +290,63 @@ def test_bug_finish_cmd_invokes_learner_record_hook(
     assert res.exit_code == 0, res.output
     assert len(recorder.calls) == 1
     assert recorder.calls[0][1] == tmp_path
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_bug_finish_cmd_handles_llm_tiers_exhausted_without_blocking(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: LLMTiersExhaustedError no record pós-arquivo não bloqueia bug finish (exit 0), grava learner_record: unavailable, avisa em stderr e fecha a issue."""
+    active_bug_path = write_active_bug(tmp_path)
+    archive_dir = tmp_path / "changes" / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archived_bug_path = archive_dir / active_bug_path.name
+    archived_bug_path.write_text(
+        active_bug_path.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    close_spy = CloseBugIssueSpy()
+
+    monkeypatch.setattr(
+        "harness_state.cli_bug.finish_bug_proposal",
+        partial(stub_finish_bug_with_archived_path, archived_path=archived_bug_path),
+    )
+    monkeypatch.setattr(
+        "harness_state.cli_bug.record_learning_for_finished_bug",
+        stub_record_hook_exhausted,
+    )
+    monkeypatch.setattr(
+        "harness_state.cli_bug.maybe_close_bug_issue_on_finish",
+        close_spy,
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        [
+            "bug",
+            "finish",
+            "BUG-001",
+            "--bug-change",
+            str(active_bug_path),
+            "--spec-hub-dir",
+            str(tmp_path),
+            "--escape-stage",
+            "sensor_gap",
+            "--ishikawa-axis",
+            "Método",
+            "--root-cause",
+            "missing_rule",
+        ],
+    )
+
+    assert res.exit_code == 0, res.output
+    assert res.stderr.strip() != ""
+    payload = json.loads(res.stdout)
+    assert payload.get("learner_record") == "unavailable"
+    frontmatter, _ = extract_yaml_frontmatter(
+        archived_bug_path.read_text(encoding="utf-8")
+    )
+    assert frontmatter.get("learner_record") == "unavailable"
+    assert len(close_spy.calls) == 1
