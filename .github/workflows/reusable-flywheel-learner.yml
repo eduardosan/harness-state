@@ -154,9 +154,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verificar Credenciais da GitHub App
+        id: check-app-secrets
+        env:
+          BOT_APP_ID_CHECK: ${{ secrets.BOT_APP_ID }}
+          BOT_PRIVATE_KEY_CHECK: ${{ secrets.BOT_PRIVATE_KEY }}
+        run: |
+          set -eo pipefail
+          if [ -n "$BOT_APP_ID_CHECK" ] && [ -n "$BOT_PRIVATE_KEY_CHECK" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Gerar Token de Instalação da GitHub App
         id: app-token
-        if: secrets.BOT_APP_ID != '' && secrets.BOT_PRIVATE_KEY != ''
+        if: steps.check-app-secrets.outputs.configured == 'true'
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ secrets.BOT_APP_ID }}

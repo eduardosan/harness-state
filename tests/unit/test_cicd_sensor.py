@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from harness_state.installer import detect_project_language, install_module_harness
 from harness_state.sensors.cicd_sensor import CICDValidator
 
@@ -189,3 +191,64 @@ def test_installer_initializes_cicd_harness(tmp_path: Path) -> None:
     assert (tmp_path / ".harness" / "sensors" / "cicd_sensor.py").is_file()
     justfile_content = (tmp_path / "justfile").read_text(encoding="utf-8")
     assert "cicd_sensor.py" in justfile_content
+
+
+@pytest.mark.spec("REQ-QG-04")
+def test_secrets_context_in_if_condition_is_flagged_as_cicd004(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Acesso direto ao contexto secrets.* em expressões if: é inválido no GitHub Actions e deve gerar CICD004; validação via env + GITHUB_OUTPUT é permitida."""
+    invalid_root = tmp_path / "invalid_repo"
+    invalid_wf_dir = invalid_root / ".github" / "workflows"
+    invalid_wf_dir.mkdir(parents=True)
+    (invalid_wf_dir / "bad.yml").write_text(
+        "name: BadSecretsIf\n"
+        "on: push\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Invalid Step\n"
+        "        if: secrets.BOT_APP_ID != ''\n"
+        "        run: echo ok\n",
+        encoding="utf-8",
+    )
+
+    invalid_validator = CICDValidator(invalid_root)
+    invalid_exit = invalid_validator.run()
+
+    assert invalid_exit == 1
+    assert "CICD004" in [v.code for v in invalid_validator.violations]
+
+    valid_root = tmp_path / "valid_repo"
+    valid_wf_dir = valid_root / ".github" / "workflows"
+    valid_wf_dir.mkdir(parents=True)
+    (valid_wf_dir / "good.yml").write_text(
+        "name: GoodSecretsEnv\n"
+        "on: push\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Check secrets\n"
+        "        id: check-app-secrets\n"
+        "        env:\n"
+        "          BOT_APP_ID: ${{ secrets.BOT_APP_ID }}\n"
+        "        run: |\n"
+        "          set -e\n"
+        '          if [ -n "$BOT_APP_ID" ]; then\n'
+        '            echo "configured=true" >> "$GITHUB_OUTPUT"\n'
+        "          else\n"
+        '            echo "configured=false" >> "$GITHUB_OUTPUT"\n'
+        "          fi\n"
+        "      - name: Valid Step\n"
+        "        if: steps.check-app-secrets.outputs.configured == 'true'\n"
+        "        run: echo ok\n",
+        encoding="utf-8",
+    )
+
+    valid_validator = CICDValidator(valid_root)
+    valid_exit = valid_validator.run()
+
+    assert valid_exit == 0
+    assert "CICD004" not in [v.code for v in valid_validator.violations]
