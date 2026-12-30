@@ -8,7 +8,7 @@ import pytest
 from harness_state.judge import evaluate_spec_diff
 
 
-def _write_spec(tmp_path: Path, frontmatter: str) -> Path:
+def write_spec(tmp_path: Path, frontmatter: str) -> Path:
     spec = tmp_path / "spec.md"
     spec.write_text(f"{frontmatter}\n# Especificação\n\nRequisitos...\n")
     return spec
@@ -26,7 +26,7 @@ SPEC_NON_CODE = (
 
 def test_gate_skips_when_no_diff(tmp_path: Path) -> None:
     """Business Rule: diffs vazio → score None com skip; LLM não é chamado."""
-    spec = _write_spec(tmp_path, SPEC_CODE)
+    spec = write_spec(tmp_path, SPEC_CODE)
     diffs = tmp_path / "diffs.patch"
     diffs.write_text("")
 
@@ -41,7 +41,7 @@ def test_gate_skips_when_no_diff(tmp_path: Path) -> None:
 
 def test_gate_skips_for_non_code_spec(tmp_path: Path) -> None:
     """Business Rule: spec non_code_deliverables pula o juiz, mesmo com diff."""
-    spec = _write_spec(tmp_path, SPEC_NON_CODE)
+    spec = write_spec(tmp_path, SPEC_NON_CODE)
     diffs = tmp_path / "diffs.patch"
     diffs.write_text("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n")
 
@@ -55,7 +55,7 @@ def test_gate_skips_for_non_code_spec(tmp_path: Path) -> None:
 
 def test_gate_still_judges_code_specs(tmp_path: Path) -> None:
     """Business Rule: spec de código com diff presente segue ao judge (sem skip)."""
-    spec = _write_spec(tmp_path, SPEC_CODE)
+    spec = write_spec(tmp_path, SPEC_CODE)
     diffs = tmp_path / "diffs.patch"
     diffs.write_text("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n")
 

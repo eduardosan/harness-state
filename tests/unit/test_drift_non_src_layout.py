@@ -15,7 +15,7 @@ from harness_state.sensors.drift_sensor import (
 )
 
 
-def _create_vehicles_repo(tmp_path: Path) -> Path:
+def create_vehicles_repo(tmp_path: Path) -> Path:
     """Cria spoke Python com layout `vehicles/` declarado via hatch."""
     repo = tmp_path / "customer-support-vehicles"
     (repo / "vehicles").mkdir(parents=True)
@@ -38,7 +38,7 @@ def test_drift_sensor_detects_unowned_and_contract_drift_outside_src(
     tmp_path: Path,
 ) -> None:
     """Business Rule: Drift sensor deve auditar raízes declaradas no pyproject.toml mesmo sem pasta src/."""
-    repo = _create_vehicles_repo(tmp_path)
+    repo = create_vehicles_repo(tmp_path)
     caps = [
         CapabilityNode(
             capability_id="crm",
@@ -86,7 +86,7 @@ def test_workspace_tool_adapter_uses_pyproject_package_root_for_write_code(
     tmp_path: Path,
 ) -> None:
     """Business Rule: WorkspaceToolAdapter deve permitir WRITE_CODE em pacotes do pyproject.toml e bloquear tests/."""
-    repo = _create_vehicles_repo(tmp_path)
+    repo = create_vehicles_repo(tmp_path)
     adapter = WorkspaceToolAdapter(repo, RolePermission.WRITE_CODE)
     assert adapter.write_workspace_file("vehicles/new_mod.py", "X = 1\n").startswith("OK:")
     assert adapter.write_workspace_file("tests/bad.py", "X = 1\n").startswith("ERRO:")

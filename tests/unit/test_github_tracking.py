@@ -99,26 +99,60 @@ def make_minimal_hub_for_finish(tmp_path: Path) -> Path:
     return tmp_path
 
 
+class RecordingGhRunner:
+    """Executor fake para comandos `gh` em testes de tracking."""
+
+    def __init__(
+        self,
+        *,
+        list_payload: list[dict[str, object]] | None = None,
+        create_url: str = "",
+        forbid_create: bool = False,
+    ) -> None:
+        """Configura respostas e grava comandos executados."""
+        self.calls: list[list[str]] = []
+        self.list_payload = list(list_payload) if list_payload is not None else []
+        self.create_url = create_url
+        self.forbid_create = forbid_create
+
+    def __call__(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        """Retorna saída determinística para list/create/edit/comment/close."""
+        self.calls.append(cmd)
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps(self.list_payload), stderr=""
+            )
+        if cmd[:3] == ["gh", "issue", "create"]:
+            if self.forbid_create:
+                raise AssertionError(f"Não deve criar Issue duplicada: {cmd}")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=f"{self.create_url}\n", stderr=""
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+
+class RecordingIssueCloser:
+    """Stub chamável para registrar fechamentos no Gate 5."""
+
+    def __init__(self) -> None:
+        """Inicializa histórico de fechamentos."""
+        self.closed: list[tuple[int, str, str]] = []
+
+    def __call__(self, issue_number: int, repo: str, comment: str) -> bool:
+        """Registra tentativa de fechamento e retorna sucesso."""
+        self.closed.append((issue_number, repo, comment))
+        return True
+
+
 @pytest.mark.spec("REQ-LC-03")
 def test_ensure_change_tracking_issue_creates_issue_and_updates_frontmatter(
     tmp_path: Path,
 ) -> None:
     """Business Rule: Cria Issue com label correta e grava no frontmatter."""
     change_path = make_change_file(tmp_path, change_id="CHG-042", change_type="feature")
-    calls: list[list[str]] = []
-
-    def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        calls.append(cmd)
-        if cmd[:3] == ["gh", "issue", "list"]:
-            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
-        if cmd[:3] == ["gh", "issue", "create"]:
-            return subprocess.CompletedProcess(
-                cmd,
-                0,
-                stdout="https://github.com/eduardosan/harness-spec-hub/issues/321\n",
-                stderr="",
-            )
-        raise AssertionError(f"Comando inesperado: {cmd}")
+    fake_runner = RecordingGhRunner(
+        create_url="https://github.com/eduardosan/harness-spec-hub/issues/321"
+    )
 
     num, url = ensure_change_tracking_issue(
         change_path,
@@ -129,7 +163,9 @@ def test_ensure_change_tracking_issue_creates_issue_and_updates_frontmatter(
 
     assert num == 321
     assert url == "https://github.com/eduardosan/harness-spec-hub/issues/321"
-    create_cmd = next(c for c in calls if c[:3] == ["gh", "issue", "create"])
+    create_cmd = next(
+        c for c in fake_runner.calls if c[:3] == ["gh", "issue", "create"]
+    )
     assert "[CHG-042]" in create_cmd[create_cmd.index("--title") + 1]
     assert "spec" in create_cmd
     assert extract_tracking_issue(change_path) == (321, url)
@@ -145,22 +181,16 @@ def test_ensure_change_tracking_issue_reuses_existing_open_issue(
 ) -> None:
     """Business Rule: Reutiliza Issue existente sem duplicar criação."""
     change_path = make_change_file(tmp_path, change_id="BUG-017", change_type="bug")
-    calls: list[list[str]] = []
-
-    def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        calls.append(cmd)
-        if cmd[:3] == ["gh", "issue", "list"]:
-            payload = [
-                {
-                    "number": 88,
-                    "url": "https://github.com/eduardosan/harness-spec-hub/issues/88",
-                    "title": "[BUG-017] Falha no timeout",
-                }
-            ]
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout=json.dumps(payload), stderr=""
-            )
-        raise AssertionError(f"Não deve criar Issue duplicada: {cmd}")
+    fake_runner = RecordingGhRunner(
+        list_payload=[
+            {
+                "number": 88,
+                "url": "https://github.com/eduardosan/harness-spec-hub/issues/88",
+                "title": "[BUG-017] Falha no timeout",
+            }
+        ],
+        forbid_create=True,
+    )
 
     num, url = ensure_change_tracking_issue(
         change_path,
@@ -172,7 +202,7 @@ def test_ensure_change_tracking_issue_reuses_existing_open_issue(
     assert num == 88
     assert url == "https://github.com/eduardosan/harness-spec-hub/issues/88"
     assert extract_tracking_issue(change_path) == (88, url)
-    assert all(c[:3] != ["gh", "issue", "create"] for c in calls)
+    assert all(c[:3] != ["gh", "issue", "create"] for c in fake_runner.calls)
 
     record_tracking_issue_in_frontmatter(change_path, 88, url)
     num2, url2 = ensure_change_tracking_issue(
@@ -209,11 +239,7 @@ def test_finish_change_wave_closes_tracking_issue_on_consolidation(
             "tracking_issue_url: https://github.com/eduardosan/harness-spec-hub/issues/55\n"
         ),
     )
-    closed: list[tuple[int, str, str]] = []
-
-    def fake_closer(issue_number: int, repo: str, comment: str) -> bool:
-        closed.append((issue_number, repo, comment))
-        return True
+    fake_closer = RecordingIssueCloser()
 
     outcome = finish_change_wave(
         change_path=change_path,
@@ -225,15 +251,11 @@ def test_finish_change_wave_closes_tracking_issue_on_consolidation(
 
     assert outcome["should_close_origin_issue"] is True
     assert outcome["closed_tracking_issue"] == 55
-    assert len(closed) == 1
-    assert closed[0][0] == 55
-    assert closed[0][1] == "eduardosan/harness-spec-hub"
+    assert len(fake_closer.closed) == 1
+    assert fake_closer.closed[0][0] == 55
+    assert fake_closer.closed[0][1] == "eduardosan/harness-spec-hub"
 
-    close_calls: list[list[str]] = []
-
-    def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        close_calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    fake_runner = RecordingGhRunner()
 
     assert (
         close_tracking_issue(
@@ -241,7 +263,7 @@ def test_finish_change_wave_closes_tracking_issue_on_consolidation(
         )
         is True
     )
-    assert close_calls[0][:4] == ["gh", "issue", "close", "55"]
+    assert fake_runner.calls[0][:4] == ["gh", "issue", "close", "55"]
 
 
 @pytest.mark.spec("REQ-LC-03")
@@ -261,20 +283,9 @@ def test_spec_artifact_sync_comment_and_close(tmp_path: Path) -> None:
         "Conteúdo inicial da spec.\n",
         encoding="utf-8",
     )
-    calls: list[list[str]] = []
-
-    def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        calls.append(cmd)
-        if cmd[:3] == ["gh", "issue", "list"]:
-            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
-        if cmd[:3] == ["gh", "issue", "create"]:
-            return subprocess.CompletedProcess(
-                cmd,
-                0,
-                stdout="https://github.com/eduardosan/harness-spec-hub/issues/512\n",
-                stderr="",
-            )
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    fake_runner = RecordingGhRunner(
+        create_url="https://github.com/eduardosan/harness-spec-hub/issues/512"
+    )
 
     num, url = ensure_change_tracking_issue(
         spec_path,
@@ -284,7 +295,9 @@ def test_spec_artifact_sync_comment_and_close(tmp_path: Path) -> None:
     )
     assert num == 512
     assert url == "https://github.com/eduardosan/harness-spec-hub/issues/512"
-    create_cmd = next(c for c in calls if c[:3] == ["gh", "issue", "create"])
+    create_cmd = next(
+        c for c in fake_runner.calls if c[:3] == ["gh", "issue", "create"]
+    )
     assert "spec" in create_cmd
     assert "[SPEC-123]" in create_cmd[create_cmd.index("--title") + 1]
 
@@ -299,9 +312,11 @@ def test_spec_artifact_sync_comment_and_close(tmp_path: Path) -> None:
         runner=fake_runner,
     )
     assert (sync_num, sync_url) == (512, url)
-    edit_cmd = next(c for c in calls if c[:3] == ["gh", "issue", "edit"])
+    edit_cmd = next(c for c in fake_runner.calls if c[:3] == ["gh", "issue", "edit"])
     assert "Seção refinada." in edit_cmd[edit_cmd.index("--body") + 1]
-    comment_cmd = next(c for c in calls if c[:3] == ["gh", "issue", "comment"])
+    comment_cmd = next(
+        c for c in fake_runner.calls if c[:3] == ["gh", "issue", "comment"]
+    )
     assert "Refinada" in comment_cmd[comment_cmd.index("--body") + 1]
 
     assert (
@@ -324,7 +339,7 @@ def test_spec_artifact_sync_comment_and_close(tmp_path: Path) -> None:
         )
         == 512
     )
-    assert any(c[:4] == ["gh", "issue", "close", "512"] for c in calls)
+    assert any(c[:4] == ["gh", "issue", "close", "512"] for c in fake_runner.calls)
 
 
 @pytest.mark.spec("REQ-LC-03")

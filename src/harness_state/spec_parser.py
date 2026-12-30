@@ -162,6 +162,38 @@ def finalize_task(
     content_lines.clear()
 
 
+def extract_pr_number(pr_re: re.Pattern[str], text: str) -> int | None:
+    """Extrai o número inteiro de PR de um trecho Markdown, quando presente."""
+    pr_match = pr_re.search(text.strip())
+    return int(pr_match.group(1)) if pr_match else None
+
+
+def append_fallback_task_if_matched(
+    stripped: str,
+    fallback_re: re.Pattern[str],
+    fallback_index: int,
+    short_spec_id: str,
+    ecosystem: str,
+    tasks: list[ParsedSubTask],
+) -> int:
+    """Registra uma sub-tarefa em formato simplificado e retorna o próximo índice."""
+    fallback_match = fallback_re.match(stripped)
+    if not fallback_match:
+        return fallback_index
+    tasks.append(
+        make_subtask(
+            task_id=f"task-{fallback_index}",
+            repo=fallback_match.group(2).strip(),
+            short_spec_id=short_spec_id,
+            ecosystem=ecosystem,
+            checked=fallback_match.group(1).lower() == "x",
+            pr_number=None,
+            raw_content="",
+        )
+    )
+    return fallback_index + 1
+
+
 def parse_spec_tasks(
     lines: list[str],
     *,
@@ -222,25 +254,13 @@ def parse_spec_tasks(
             cur_checked = match.group(1).lower() == "x"
             cur_id = f"task-{match.group(2)}"
             cur_repo = match.group(3).strip()
-            pr_match = pr_re.search(match.group(4).strip())
-            cur_pr = int(pr_match.group(1)) if pr_match else None
+            cur_pr = extract_pr_number(pr_re, match.group(4))
             continue
 
         if cur_id is None:
-            fallback_match = fallback_re.match(stripped)
-            if fallback_match:
-                tasks.append(
-                    make_subtask(
-                        task_id=f"task-{fallback_index}",
-                        repo=fallback_match.group(2).strip(),
-                        short_spec_id=short_spec_id,
-                        ecosystem=ecosystem,
-                        checked=fallback_match.group(1).lower() == "x",
-                        pr_number=None,
-                        raw_content="",
-                    )
-                )
-                fallback_index += 1
+            fallback_index = append_fallback_task_if_matched(
+                stripped, fallback_re, fallback_index, short_spec_id, ecosystem, tasks
+            )
             continue
 
         if stripped.startswith(("## ", "---")):
