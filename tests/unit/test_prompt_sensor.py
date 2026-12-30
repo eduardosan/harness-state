@@ -354,17 +354,20 @@ def test_validate_sensor_ignores_prompts_of_other_repos(tmp_path: Path) -> None:
     assert violations == []
 
 
+def fetch_draft_only(
+    name: str, label: str | None = None, version: int | None = None
+) -> tuple[str, int]:
+    """Stub que retorna apenas prompt marcado com label='draft'."""
+    if label == "draft":
+        return ("instrucao draft", 1)
+    raise PromptManagementError("Not found")
+
+
 def test_sensor_validates_langfuse_draft_queries_with_draft_label(tmp_path: Path) -> None:
     """Business Rule: Validação de draft no Langfuse deve buscar com label='draft'."""
     mock_mgr = MagicMock()
     mock_mgr.is_configured = True
-
-    def mock_fetch(name: str, label: str | None = None, version: int | None = None):
-        if label == "draft":
-            return ("instrucao draft", 1)
-        raise PromptManagementError("Not found")
-
-    mock_mgr.fetch_prompt.side_effect = mock_fetch
+    mock_mgr.fetch_prompt.side_effect = fetch_draft_only
 
     sensor = PromptGovernanceSensor(project_root=tmp_path, prompt_manager=mock_mgr)
     violations: list = []

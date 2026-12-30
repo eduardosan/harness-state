@@ -9,7 +9,7 @@ from harness_state.capabilities import load_all_capability_nodes, load_all_requi
 from harness_state.spec.legacy_migration import migrate_legacy_spec_hub
 
 
-def _create_fake_hub_and_spokes(tmp_path: Path) -> tuple[Path, Path]:
+def create_fake_hub_and_spokes(tmp_path: Path) -> tuple[Path, Path]:
     """Monta um hub legado mínimo com 2 capabilities, 3 specs, produto e 2 spokes Python."""
     ws = tmp_path / "ws"
     hub = ws / "demo-spec-hub"
@@ -147,7 +147,7 @@ def _create_fake_hub_and_spokes(tmp_path: Path) -> tuple[Path, Path]:
 @pytest.mark.spec("REQ-CR-01")
 def test_migrate_legacy_spec_hub_dry_run_does_not_write(tmp_path: Path) -> None:
     """Business Rule: --dry-run não deve gravar arquivos nem remover capability.yaml ou specs."""
-    hub, ws = _create_fake_hub_and_spokes(tmp_path)
+    hub, ws = create_fake_hub_and_spokes(tmp_path)
     report = migrate_legacy_spec_hub(
         spec_hub_dir=hub,
         workspace_root=ws,
@@ -168,7 +168,7 @@ def test_migrate_legacy_spec_hub_converts_capabilities_reqs_and_archives(
     tmp_path: Path,
 ) -> None:
     """Business Rule: Migração deve converter capability.yaml em Living Capabilities, extrair Gherkin, arquivar specs e gerar catálogo."""
-    hub, ws = _create_fake_hub_and_spokes(tmp_path)
+    hub, ws = create_fake_hub_and_spokes(tmp_path)
     report = migrate_legacy_spec_hub(
         spec_hub_dir=hub,
         workspace_root=ws,

@@ -36,7 +36,56 @@ from harness_state.spec.lifecycle import (
 )
 
 
-def _create_mini_hub_and_spoke(tmp_path: Path) -> tuple[Path, Path]:
+def always_red_pytest(_cmd: list[str], cwd: Path) -> tuple[int, str]:
+    """Simula pytest sempre falhando em modo Red."""
+    return 1, f"1 failed in {cwd.name}"
+
+
+def static_role_exec(role: AgentRole, _brief: str, _dir: Path) -> str:
+    """Executor fake determinístico para testes do PydanticCoderRunner."""
+    return f"ran:{role.value}"
+
+
+class RecordingPromptPromoter:
+    """Promotor fake que registra listas de prompts promovidos."""
+
+    def __init__(self) -> None:
+        """Inicializa histórico de chamadas."""
+        self.calls: list[list[str]] = []
+
+    def __call__(self, prompts: list[str]) -> tuple[bool, list[str]]:
+        """Registra e aprova promoção dos prompts."""
+        self.calls.append(list(prompts))
+        return True, list(prompts)
+
+
+class RecordingEventFetcher:
+    """Fetcher fake que registra ordem de busca de prompts Langfuse."""
+
+    def __init__(self, events: list[str]) -> None:
+        """Recebe lista compartilhada de eventos."""
+        self.events = events
+
+    def __call__(self, prompt_name: str) -> tuple[str, int]:
+        """Registra fetch e retorna snapshot v7."""
+        self.events.append(f"fetch:{prompt_name}")
+        return "You are the billing assistant (v7 from Langfuse).", 7
+
+
+class RecordingRoleExecutor:
+    """Executor fake que registra ordem de execução de papéis."""
+
+    def __init__(self, events: list[str]) -> None:
+        """Recebe lista compartilhada de eventos."""
+        self.events = events
+
+    def __call__(self, role: AgentRole, _brief: str, _dir: Path) -> str:
+        """Registra execução do papel e retorna ok."""
+        self.events.append(f"role:{role.value}")
+        return "ok"
+
+
+def create_mini_hub_and_spoke(tmp_path: Path) -> tuple[Path, Path]:
     """Cria um spec-hub e um spoke Python mínimos para testes de conformidade."""
     hub = tmp_path / "mini-spec-hub"
     cap_dir = hub / "capabilities" / "billing"
@@ -94,7 +143,7 @@ def _create_mini_hub_and_spoke(tmp_path: Path) -> tuple[Path, Path]:
 @pytest.mark.spec("REQ-QG-02")
 def test_consolidate_applies_code_to_spec_ast_amendments(tmp_path: Path) -> None:
     """Business Rule: Consolidar um Change Proposal com Emenda AST deve atualizar contracts e code_owners na Living Capability."""
-    hub, spoke = _create_mini_hub_and_spoke(tmp_path)
+    hub, spoke = create_mini_hub_and_spoke(tmp_path)
     result = sync_code_to_spec(
         repo_dir=spoke,
         spec_hub_dir=hub,
@@ -121,7 +170,7 @@ def test_pydantic_coder_fail_first_nonzero_and_workspace_tool_permissions(
     tmp_path: Path,
 ) -> None:
     """Business Rule: PydanticCoderRunner deve retornar exit_code=1 se Fail-First falhar após retry e respeitar escopo de escrita por papel."""
-    hub, spoke = _create_mini_hub_and_spoke(tmp_path)
+    hub, spoke = create_mini_hub_and_spoke(tmp_path)
     change_path = create_change_proposal(
         title="Nova regra de cobrança",
         primary_capability="billing",
@@ -129,14 +178,8 @@ def test_pydantic_coder_fail_first_nonzero_and_workspace_tool_permissions(
         target_req_ids=["REQ-BIL-01"],
     )
 
-    def always_red_pytest(_cmd: list[str], cwd: Path) -> tuple[int, str]:
-        return 1, f"1 failed in {cwd.name}"
-
-    def fake_role_exec(role: AgentRole, _brief: str, _dir: Path) -> str:
-        return f"ran:{role.value}"
-
     runner = PydanticCoderRunner(
-        role_executor=fake_role_exec,
+        role_executor=static_role_exec,
         include_test_engineer=True,
         enforce_fail_first=True,
         pytest_runner=always_red_pytest,
@@ -161,7 +204,7 @@ def test_change_orchestrator_redis_release_gate_and_langfuse_promotion(
     tmp_path: Path,
 ) -> None:
     """Business Rule: change_orchestrator deve sincronizar change:<id> no StateStore, bloquear release_gate não satisfeito e promover prompts no Gate 5."""
-    hub, _spoke = _create_mini_hub_and_spoke(tmp_path)
+    hub, _spoke = create_mini_hub_and_spoke(tmp_path)
     change_path = create_change_proposal(
         title="Onda com release gate",
         primary_capability="billing",
@@ -205,11 +248,7 @@ def test_change_orchestrator_redis_release_gate_and_langfuse_promotion(
         raw.replace("status: APPROVED", "status: APPROVED\nprompts:\n  - billing/agent_prompt"),
         encoding="utf-8",
     )
-    promoted_calls: list[list[str]] = []
-
-    def fake_promoter(prompts: list[str]) -> tuple[bool, list[str]]:
-        promoted_calls.append(list(prompts))
-        return True, list(prompts)
+    fake_promoter = RecordingPromptPromoter()
 
     finished = finish_change_wave(
         change_path=change_path,
@@ -220,13 +259,13 @@ def test_change_orchestrator_redis_release_gate_and_langfuse_promotion(
     )
     assert finished["consolidated"] is True
     assert finished["promoted_prompts"] == ["billing/agent_prompt"]
-    assert promoted_calls == [["billing/agent_prompt"]]
+    assert fake_promoter.calls == [["billing/agent_prompt"]]
 
 
 @pytest.mark.spec("REQ-BL-01")
 def test_native_harness_bug_cli_plan_and_finish(tmp_path: Path) -> None:
     """Business Rule: CLI harness bug plan/finish deve operar standalone no harness-state."""
-    hub, spoke = _create_mini_hub_and_spoke(tmp_path)
+    hub, spoke = create_mini_hub_and_spoke(tmp_path)
     # Ajusta contrato para não haver drift no bug Tipo A
     cap_file = hub / "capabilities" / "billing" / "billing.md"
     cap_file.write_text(
@@ -296,7 +335,7 @@ def test_redis_keys_are_isolated_per_spec_hub_ecosystem(tmp_path: Path) -> None:
 @pytest.mark.spec("REQ-LC-02")
 def test_run_change_wave_pulls_latest_langfuse_prompt_first(tmp_path: Path) -> None:
     """Business Rule: Sempre que houver mudança de prompt, o 1º passo obrigatório é baixar a última versão do Langfuse (SSOT)."""
-    hub, _spoke = _create_mini_hub_and_spoke(tmp_path)
+    hub, _spoke = create_mini_hub_and_spoke(tmp_path)
     change_path = create_change_proposal(
         title="Ajuste de prompt de cobrança",
         primary_capability="billing",
@@ -310,14 +349,8 @@ def test_run_change_wave_pulls_latest_langfuse_prompt_first(tmp_path: Path) -> N
     )
 
     events: list[str] = []
-
-    def fake_fetcher(prompt_name: str) -> tuple[str, int]:
-        events.append(f"fetch:{prompt_name}")
-        return "You are the billing assistant (v7 from Langfuse).", 7
-
-    def fake_role_exec(role: AgentRole, _brief: str, _dir: Path) -> str:
-        events.append(f"role:{role.value}")
-        return "ok"
+    fake_fetcher = RecordingEventFetcher(events)
+    fake_role_exec = RecordingRoleExecutor(events)
 
     result = run_change_wave(
         change_path=change_path,

@@ -133,15 +133,23 @@ async def test_in_memory_store_update_task_status_kwargs_completos() -> None:
     assert task.issue_url == "https://github.com/eduardosan/hub/issues/101"
 
 
+class RecordingReconnectHook:
+    """Hook de reconexão chamável que registra invocação."""
+
+    def __init__(self) -> None:
+        """Inicializa flag de invocação."""
+        self.called = False
+
+    def __call__(self) -> bool:
+        """Marca chamada e sinaliza sucesso."""
+        self.called = True
+        return True
+
+
 @pytest.mark.asyncio
 async def test_state_store_reconnect_hook_e_client_factory() -> None:
     """Business Rule: StateStore suporta hook de reconexão e client_factory para injeção de dependência."""
-    hook_called = False
-
-    def dummy_hook() -> bool:
-        nonlocal hook_called
-        hook_called = True
-        return True
+    dummy_hook = RecordingReconnectHook()
 
     class MockRedis:
         def __init__(self) -> None:
@@ -172,7 +180,7 @@ async def test_state_store_reconnect_hook_e_client_factory() -> None:
     retrieved = await store.get_spec("SPEC-300")
     assert retrieved is not None
     assert retrieved.spec_id == "SPEC-300"
-    assert hook_called is True
+    assert dummy_hook.called is True
 
 
 def test_harness_state_re_exports_em_state_module() -> None:
