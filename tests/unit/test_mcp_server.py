@@ -350,3 +350,46 @@ def test_mcp_exposes_run_sensors_validate_diff_and_client_config(
     )
     assert cli_cfg.exit_code == 0, cli_cfg.output
     assert (repo_dir / ".mcp.json").is_file()
+
+
+class SynthesizeLearningsStub:
+    """Stub invocável para validar delegação simétrica de `learn_synthesize` no MCP."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(self, **kwargs: object) -> dict[str, object]:
+        """Registra os argumentos e retorna payload canônico do Learner v2."""
+        self.calls.append(kwargs)
+        return {
+            "new": ["LRN-001"],
+            "reinforced": [],
+            "tier": "opencode/deepseek-v4.1-flash",
+        }
+
+
+@pytest.mark.spec("REQ-AR-01")
+@pytest.mark.spec("REQ-BL-02")
+def test_mcp_learn_synthesize_registered_and_symmetric_with_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: harness-mcp deve registrar `learn_synthesize` e delegar para `synthesize_learnings` em simetria com a CLI."""
+    hub_dir, ws_dir = setup_mcp_workspace(tmp_path)
+    server = create_mcp_server(hub_dir, ws_dir)
+    stub = SynthesizeLearningsStub()
+    monkeypatch.setattr("harness_state.mcp_server.synthesize_learnings", stub)
+
+    tool_names = {tool["name"] for tool in server.list_tools()}
+    assert "learn_synthesize" in tool_names
+
+    result = server.call_tool(
+        "learn_synthesize",
+        {"days": 7, "from_es": False, "apply_hotspots": True, "write_learnings": True},
+    )
+
+    assert result["new"] == ["LRN-001"]
+    assert result["tier"] == "opencode/deepseek-v4.1-flash"
+    assert len(stub.calls) == 1
+    assert stub.calls[0]["days"] == 7
+    assert stub.calls[0]["write_learnings"] is True

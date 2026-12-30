@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, PromptedOutput
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -26,6 +25,7 @@ from harness_state.runtimes.llm_tiers import (
     build_tier_pydantic_model,
     resolve_llm_tier_chain,
 )
+from harness_state.runtimes.llm_tiers import run_typed_agent as run_tier_typed_agent
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
@@ -218,15 +218,14 @@ def run_typed_agent[ModelT: BaseModel](
     Returns:
         Instância validada de `output_type`.
     """
-    agent = Agent(
-        model=model,  # type: ignore[arg-type]
-        output_type=PromptedOutput(output_type),
+    return run_tier_typed_agent(
+        result_type=output_type,
         system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        model=model,
         retries=3,
         model_settings=ModelSettings(temperature=0.0),
     )
-    result = agent.run_sync(user_prompt)
-    return result.output
 
 
 def build_requirement_prompt(
@@ -492,7 +491,9 @@ class PydanticValidatorRunner:
             prompt,
             custom_executor=self.verdict_executor,
         )
-        normalized_approved = verdict.approved and verdict.score >= self.config.threshold
+        normalized_approved = (
+            verdict.approved and verdict.score >= self.config.threshold
+        )
         return verdict.model_copy(update={"approved": normalized_approved})
 
     def evaluate_forced_choice(
@@ -547,7 +548,9 @@ class PydanticValidatorRunner:
         Returns:
             `RuleVerdict` consolidado por maioria.
         """
-        prompt = build_single_rule_prompt(rule_name, criteria, input_text, actual_output)
+        prompt = build_single_rule_prompt(
+            rule_name, criteria, input_text, actual_output
+        )
         verdicts: list[RuleVerdict] = []
         for _ in range(max(1, votes)):
             verdict = self._run_with_fallback(
@@ -590,5 +593,7 @@ class PydanticValidatorRunner:
             user_prompt,
             custom_executor=self.verdict_executor,
         )
-        normalized_approved = verdict.approved and verdict.score >= self.config.threshold
+        normalized_approved = (
+            verdict.approved and verdict.score >= self.config.threshold
+        )
         return verdict.model_copy(update={"approved": normalized_approved})

@@ -1,8 +1,11 @@
 """Testes unitários para o motor de melhoria contínua harness_state.learner (REQ-BL-02)."""
 
 import json
+import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Self
 
 import pytest
@@ -10,14 +13,113 @@ from click.testing import CliRunner
 
 from harness_state.cli import main
 from harness_state.learner import (
+    LearnerTelemetryUnavailableError,
     apply_hotspot_flag,
-    apply_hotspot_proposals,
     fetch_es_sensor_events,
     load_archived_bug_events,
+    resolve_learner_epoch,
     synthesize_learning_proposals,
-    write_routed_learning_reports,
 )
-from harness_state.models import EscapeStage
+from harness_state.learning.agent import LearnerVerdict
+from harness_state.learning.registry import load_learnings, upsert_learning
+from harness_state.models import (
+    EscapeStage,
+    LearningRecord,
+    LearningStatus,
+)
+from harness_state.runtimes.llm_tiers import LLMTierKind, LLMTierSpec
+
+
+def make_fake_tier() -> LLMTierSpec:
+    """Cria um `LLMTierSpec` sintético para testes da CLI `learn`."""
+    return LLMTierSpec(
+        kind=LLMTierKind.OPENCODE,
+        provider_name="opencode",
+        model_name="deepseek-v4.1-flash",
+        base_url="https://opencode.example/v1",
+        api_key="test-key",
+    )
+
+
+def make_fake_verdict(
+    title: str = "Adicionar validação determinística",
+    signature: str = "sensor_gap:missing_check",
+) -> LearnerVerdict:
+    """Cria um `LearnerVerdict` sintético para testes da CLI `learn`."""
+    return LearnerVerdict(
+        title=title,
+        signature=signature,
+        summary="Criar regra no sensor AST para bloquear recorrência.",
+        escape_stage=EscapeStage.SENSOR_GAP,
+        affected_components=["harness-state/sensors"],
+        confidence=0.9,
+        reasoning="Recorrência detectada em bugs arquivados.",
+    )
+
+
+def make_empty_es_config() -> SimpleNamespace:
+    """Retorna configuração mínima sem URL de Elasticsearch definida."""
+    return SimpleNamespace(
+        elasticsearch=SimpleNamespace(
+            external_url="",
+            internal_url="",
+            index="",
+        )
+    )
+
+
+def raise_url_error(req: object, timeout: int = 10) -> None:
+    """Simula indisponibilidade de rede ao consultar o Elasticsearch."""
+    raise urllib.error.URLError("connection refused")
+
+
+def fake_run_learner_default(context: str) -> tuple[LearnerVerdict, LLMTierSpec]:
+    """Retorna veredito padrão para testes da CLI `learn`."""
+    return make_fake_verdict(), make_fake_tier()
+
+
+def fake_run_learner_contract_regression(
+    context: str,
+) -> tuple[LearnerVerdict, LLMTierSpec]:
+    """Retorna veredito de regressão de contrato para teste de `learn record`."""
+    return (
+        make_fake_verdict(
+            title="Prevenir regressão de contrato",
+            signature="sensor_gap:contract_regression",
+        ),
+        make_fake_tier(),
+    )
+
+
+def write_archived_bug(
+    hub_dir: Path,
+    filename: str,
+    change_id: str,
+    extra_frontmatter: str = "",
+) -> Path:
+    """Grava um arquivo `BUG-*.md` em `changes/archive/`."""
+    archive_dir = hub_dir / "changes" / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    bug_file = archive_dir / filename
+    bug_file.write_text(
+        "---\n"
+        "type: change\n"
+        f"change_id: {change_id}\n"
+        "change_type: bug\n"
+        "status: CONSOLIDATED\n"
+        "primary_capability: bug-lifecycle\n"
+        "bug_classification: type_a_violation\n"
+        "escape_stage: sensor_gap\n"
+        "ishikawa_axis: Método\n"
+        "root_cause_category: missing_rule\n"
+        "proposed_prevention: Adicionar sensor determinístico.\n"
+        "affected_capabilities: []\n"
+        "execution_waves: []\n"
+        f"{extra_frontmatter}"
+        "---\n\n# Bug\n",
+        encoding="utf-8",
+    )
+    return bug_file
 
 
 @pytest.mark.spec("REQ-BL-02")
@@ -65,8 +167,13 @@ def test_synthesize_prioritizes_deterministic_sensor_over_prompt() -> None:
     assert priorities == sorted(priorities)
     assert proposals[0].priority == 1
     assert proposals[0].escape_stage == EscapeStage.SENSOR_GAP
-    assert any(p.priority == 2 and p.escape_stage == EscapeStage.LANGUAGE_PACK_GAP for p in proposals)
-    assert any(p.priority == 3 and p.escape_stage == EscapeStage.SPEC_GAP for p in proposals)
+    assert any(
+        p.priority == 2 and p.escape_stage == EscapeStage.LANGUAGE_PACK_GAP
+        for p in proposals
+    )
+    assert any(
+        p.priority == 3 and p.escape_stage == EscapeStage.SPEC_GAP for p in proposals
+    )
     assert proposals[-1].priority == 4
     assert proposals[-1].escape_stage == EscapeStage.ROLE_PROMPT_GAP
 
@@ -96,7 +203,9 @@ def test_synthesize_flags_capability_hotspot(tmp_path: Path) -> None:
     assert len(hotspot_proposals) == 1
     assert hotspot_proposals[0].priority == 3
     assert hotspot_proposals[0].evidence_count == 2
-    assert hotspot_proposals[0].target_path == "capabilities/quality-gates/quality-gates.md"
+    assert (
+        hotspot_proposals[0].target_path == "capabilities/quality-gates/quality-gates.md"
+    )
 
     cap_dir = tmp_path / "capabilities" / "quality-gates"
     cap_dir.mkdir(parents=True)
@@ -116,67 +225,99 @@ def test_synthesize_flags_capability_hotspot(tmp_path: Path) -> None:
 
 
 @pytest.mark.spec("REQ-BL-02")
-def test_cli_learn_synthesize_reads_archived_bugs(tmp_path: Path) -> None:
-    """Business Rule: `harness learn synthesize --days 7` deve ler BUG-*.md arquivados e emitir propostas em JSON."""
-    archive_dir = tmp_path / "changes" / "archive"
-    archive_dir.mkdir(parents=True)
-    for idx in (1, 2):
-        (archive_dir / f"BUG-00{idx}-sample.md").write_text(
-            "---\n"
-            "type: change\n"
-            f"change_id: BUG-00{idx}\n"
-            "change_type: bug\n"
-            "status: CONSOLIDATED\n"
-            "primary_capability: bug-lifecycle\n"
-            "bug_classification: type_a_violation\n"
-            "escape_stage: sensor_gap\n"
-            "ishikawa_axis: Método\n"
-            "root_cause_category: missing_rule\n"
-            "proposed_prevention: Adicionar sensor determinístico.\n"
-            "affected_capabilities: []\n"
-            "execution_waves: []\n"
-            "---\n\n# Bug\n",
-            encoding="utf-8",
-        )
+def test_resolve_learner_epoch_defaults_and_respects_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: resolve_learner_epoch deve usar 2026-12-30T00:00:00+00:00 por padrão e respeitar LEARNER_EPOCH."""
+    monkeypatch.delenv("LEARNER_EPOCH", raising=False)
+    default_epoch = resolve_learner_epoch()
+    assert default_epoch == datetime(2026, 12, 30, 0, 0, 0, tzinfo=UTC)
 
-    events = load_archived_bug_events(tmp_path, days=7)
-    assert len(events) == 2
-
-    runner = CliRunner()
-    res = runner.invoke(
-        main,
-        [
-            "learn",
-            "synthesize",
-            "--days",
-            "7",
-            "--spec-hub-dir",
-            str(tmp_path),
-            "--json-output",
-        ],
-    )
-    assert res.exit_code == 0, res.output
-    payload = json.loads(res.output)
-    assert isinstance(payload, list)
-    assert payload[0]["priority"] == 1
-    assert any("capability_hotspot: true" in item["summary"] for item in payload)
+    monkeypatch.setenv("LEARNER_EPOCH", "2026-12-31T06:30:00Z")
+    custom_epoch = resolve_learner_epoch()
+    assert custom_epoch == datetime(2026, 12, 31, 6, 30, 0, tzinfo=UTC)
 
 
 @pytest.mark.spec("REQ-BL-02")
-def test_learner_es_fetch_hotspots_and_routed_reports(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_load_archived_bug_events_filters_by_frontmatter_date_and_epoch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Business Rule: learner deve converter agregações ES, aplicar hotspot e gravar relatórios por repositório alvo."""
+    """Business Rule: load_archived_bug_events filtra estritamente por data no frontmatter (finished_at/closed_at/updated_at) e LEARNER_EPOCH."""
+    monkeypatch.setenv("LEARNER_EPOCH", "2026-12-30T00:00:00+00:00")
 
-
-    cap_dir = tmp_path / "capabilities" / "quality-gates"
-    cap_dir.mkdir(parents=True)
-    cap_file = cap_dir / "quality-gates.md"
-    cap_file.write_text(
-        "---\ntype: capability\ncapability_id: quality-gates\ncapability_hotspot: false\n---\n\n# QG\n",
-        encoding="utf-8",
+    write_archived_bug(
+        tmp_path,
+        "BUG-001-after-epoch.md",
+        "BUG-001",
+        "finished_at: '2026-12-30T10:00:00+00:00'\n",
+    )
+    write_archived_bug(
+        tmp_path,
+        "BUG-002-closed-after.md",
+        "BUG-002",
+        "closed_at: '2026-12-30T12:00:00+00:00'\n",
+    )
+    write_archived_bug(
+        tmp_path,
+        "BUG-003-updated-after.md",
+        "BUG-003",
+        "updated_at: '2026-12-30T14:00:00+00:00'\n",
+    )
+    write_archived_bug(
+        tmp_path,
+        "BUG-004-before-epoch.md",
+        "BUG-004",
+        "finished_at: '2026-12-29T23:59:59+00:00'\n",
+    )
+    write_archived_bug(
+        tmp_path,
+        "BUG-005-no-date.md",
+        "BUG-005",
     )
 
+    events = load_archived_bug_events(tmp_path, days=7)
+    ids = [item["change_id"] for item in events]
+    assert ids == ["BUG-001", "BUG-002", "BUG-003"]
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_fetch_es_sensor_events_unconfigured_warns_and_returns_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Business Rule: Quando ES não está configurado, fetch_es_sensor_events retorna [] e emite aviso em stderr."""
+    monkeypatch.delenv("ES_URL", raising=False)
+    monkeypatch.delenv("ES_INTERNAL_URL", raising=False)
+    monkeypatch.setattr(
+        "harness_state.learner.get_active_config",
+        make_empty_es_config,
+    )
+
+    events = fetch_es_sensor_events(es_url="", days=7)
+    captured = capsys.readouterr()
+
+    assert events == []
+    assert captured.err.strip() != ""
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_fetch_es_sensor_events_configured_url_error_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: Quando ES está configurado e ocorre URLError, fetch_es_sensor_events levanta LearnerTelemetryUnavailableError."""
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_url_error)
+
+    with pytest.raises(LearnerTelemetryUnavailableError):
+        fetch_es_sensor_events(es_url="http://example.invalid:9200", days=7)
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_fetch_es_sensor_events_parses_aggregations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: fetch_es_sensor_events deve converter agregações válidas do Elasticsearch em eventos estruturados."""
     es_payload = {
         "aggregations": {
             "by_violation": {
@@ -216,19 +357,216 @@ def test_learner_es_fetch_hotspots_and_routed_reports(
         }
     ]
 
-    bug_events = [
-        {"primary_capability": "quality-gates", "escape_stage": "test_gap"},
-        {"primary_capability": "quality-gates", "escape_stage": "test_gap"},
-    ]
-    proposals = synthesize_learning_proposals(sensor_events, bug_events)
-    updated = apply_hotspot_proposals(tmp_path, proposals)
-    assert cap_file in updated
-    assert "capability_hotspot: true" in cap_file.read_text(encoding="utf-8")
-    assert (tmp_path / "catalog.yaml").is_file()
-    assert (tmp_path / "Dashboard.base").is_file()
 
-    reports = write_routed_learning_reports(proposals, tmp_path / "reports")
-    assert "harness-state" in reports
-    assert "harness-spec-hub" in reports
-    assert reports["harness-state"].is_file()
+@pytest.mark.spec("REQ-BL-02")
+def test_cli_learn_synthesize_write_learnings_json_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: `harness learn synthesize --write-learnings --json-output` deve persistir LRN-*.md e retornar chaves new, reinforced e tier."""
+    monkeypatch.setenv("LEARNER_EPOCH", "2026-12-30T00:00:00+00:00")
+    write_archived_bug(
+        tmp_path,
+        "BUG-001-sample.md",
+        "BUG-001",
+        "finished_at: '2026-12-30T10:00:00+00:00'\n",
+    )
+    monkeypatch.setattr(
+        "harness_state.learning.agent.run_learner",
+        fake_run_learner_default,
+    )
 
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        [
+            "learn",
+            "synthesize",
+            "--days",
+            "7",
+            "--spec-hub-dir",
+            str(tmp_path),
+            "--write-learnings",
+            "--json-output",
+        ],
+    )
+
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert "new" in payload
+    assert "reinforced" in payload
+    assert "tier" in payload
+    created_files = list((tmp_path / "learnings").glob("LRN-*.md"))
+    assert len(created_files) == 1
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_cli_learn_check_outputs_match_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: `harness learn check --bug <path> --spec-hub-dir <tmp> --json-output` deve avaliar recorrência via agente LEARNER."""
+    bug_file = write_archived_bug(
+        tmp_path,
+        "BUG-010-check.md",
+        "BUG-010",
+        "finished_at: '2026-12-30T11:00:00+00:00'\n",
+    )
+    upsert_learning(
+        tmp_path,
+        LearningRecord(
+            learning_id="LRN-001",
+            title="Adicionar validação determinística",
+            signature="sensor_gap:missing_check",
+            summary="Regra AST preventiva.",
+            status=LearningStatus.PROPOSED,
+            escape_stage=EscapeStage.SENSOR_GAP,
+            occurrences=1,
+            affected_components=["harness-state/sensors"],
+            source_events=["BUG-001"],
+            created_at=datetime(2026, 12, 30, 8, 0, 0, tzinfo=UTC),
+            last_reinforced_at=datetime(2026, 12, 30, 8, 0, 0, tzinfo=UTC),
+            model_provenance="opencode/deepseek-v4.1-flash",
+        ),
+    )
+    monkeypatch.setattr(
+        "harness_state.learning.agent.run_learner",
+        fake_run_learner_default,
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        [
+            "learn",
+            "check",
+            "--bug",
+            str(bug_file),
+            "--spec-hub-dir",
+            str(tmp_path),
+            "--json-output",
+        ],
+    )
+
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert isinstance(payload, dict)
+    assert "matches" in payload or "matched" in payload
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_cli_learn_record_persists_learning_from_archived_bug(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: `harness learn record --bug <archived_path> --spec-hub-dir <tmp>` deve registrar aprendizado em learnings/."""
+    bug_file = write_archived_bug(
+        tmp_path,
+        "BUG-020-record.md",
+        "BUG-020",
+        "finished_at: '2026-12-30T15:00:00+00:00'\n",
+    )
+    monkeypatch.setattr(
+        "harness_state.learning.agent.run_learner",
+        fake_run_learner_contract_regression,
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        [
+            "learn",
+            "record",
+            "--bug",
+            str(bug_file),
+            "--spec-hub-dir",
+            str(tmp_path),
+        ],
+    )
+
+    assert res.exit_code == 0, res.output
+    records = load_learnings(tmp_path)
+    assert len(records) == 1
+    assert records[0].signature == "sensor_gap:contract_regression"
+    assert "BUG-020" in records[0].source_events
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_cli_learn_approve_creates_chg_and_links_learning(tmp_path: Path) -> None:
+    """Business Rule: `harness learn approve LRN-001` deve aprovar o registro, criar CHG com source_learning e gravar linked_change_id."""
+    upsert_learning(
+        tmp_path,
+        LearningRecord(
+            learning_id="LRN-001",
+            title="Adicionar regra de validação",
+            signature="sensor_gap:missing_rule",
+            summary="Regra AST determinística.",
+            status=LearningStatus.PROPOSED,
+            escape_stage=EscapeStage.SENSOR_GAP,
+            occurrences=2,
+            affected_components=["harness-state/sensors"],
+            source_events=["BUG-001", "BUG-002"],
+            created_at=datetime(2026, 12, 30, 8, 0, 0, tzinfo=UTC),
+            last_reinforced_at=datetime(2026, 12, 30, 9, 0, 0, tzinfo=UTC),
+            model_provenance="opencode/deepseek-v4.1-flash",
+        ),
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        ["learn", "approve", "LRN-001", "--spec-hub-dir", str(tmp_path)],
+    )
+
+    assert res.exit_code == 0, res.output
+    records = load_learnings(tmp_path)
+    assert len(records) == 1
+    assert records[0].status == LearningStatus.APPROVED
+    assert records[0].linked_change_id.startswith("CHG-")
+
+    chg_files = list((tmp_path / "changes" / "active").glob("CHG-*.md"))
+    assert len(chg_files) == 1
+    chg_text = chg_files[0].read_text(encoding="utf-8")
+    assert "source_learning: LRN-001" in chg_text
+
+
+@pytest.mark.spec("REQ-BL-02")
+def test_cli_learn_discard_updates_status_and_reason(tmp_path: Path) -> None:
+    """Business Rule: `harness learn discard LRN-001 --reason ...` deve marcar status discarded e gravar discard_reason."""
+    upsert_learning(
+        tmp_path,
+        LearningRecord(
+            learning_id="LRN-001",
+            title="Ruído de telemetria",
+            signature="infra_env_gap:transient_timeout",
+            summary="Timeout transitório sem ação.",
+            status=LearningStatus.PROPOSED,
+            escape_stage=EscapeStage.INFRA_ENV_GAP,
+            occurrences=1,
+            affected_components=["agentic-flywheel"],
+            source_events=["BUG-099"],
+            created_at=datetime(2026, 12, 30, 8, 0, 0, tzinfo=UTC),
+            last_reinforced_at=datetime(2026, 12, 30, 8, 0, 0, tzinfo=UTC),
+            model_provenance="opencode/deepseek-v4.1-flash",
+        ),
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        [
+            "learn",
+            "discard",
+            "LRN-001",
+            "--reason",
+            "falso positivo",
+            "--spec-hub-dir",
+            str(tmp_path),
+        ],
+    )
+
+    assert res.exit_code == 0, res.output
+    records = load_learnings(tmp_path)
+    assert len(records) == 1
+    assert records[0].status == LearningStatus.DISCARDED
+    assert records[0].discard_reason == "falso positivo"

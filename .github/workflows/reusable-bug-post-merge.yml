@@ -1,6 +1,6 @@
 name: Reusable Bug Post-Merge Transacional (Passo 15)
 
-# Pipeline canônico de fechamento transacional de bugs e telemetria pós-merge (SPEC-016).
+# Pipeline canônico de fechamento transacional de bugs, telemetria e registro de aprendizado pós-merge (SPEC-016 / CHG-017).
 
 on:
   workflow_call:
@@ -78,6 +78,11 @@ on:
         required: false
         default: ""
         type: string
+      llm_external_base_url:
+        description: "Base URL externa do provedor LLM (12-Factor config)"
+        required: false
+        default: ""
+        type: string
       llm_default_model:
         description: "Modelo LLM padrão (12-Factor config)"
         required: false
@@ -88,6 +93,21 @@ on:
         required: false
         default: ""
         type: string
+      openrouter_model:
+        description: "Modelo OpenRouter para Tier 2 do Learner (12-Factor config)"
+        required: false
+        default: ""
+        type: string
+      llm_judge_fallback_model:
+        description: "Modelo Ollama fallback para Tier 3 do Learner (12-Factor config)"
+        required: false
+        default: ""
+        type: string
+      learner_epoch:
+        description: "Timestamp ISO 8601 UTC mínimo do Learner v2 (LEARNER_EPOCH)"
+        required: false
+        default: ""
+        type: string
       langfuse_host:
         description: "Endpoint do Langfuse"
         required: false
@@ -95,13 +115,22 @@ on:
         type: string
     secrets:
       BOT_APP_ID:
-        description: "App ID da GitHub App do ecossistema"
+        description: "Client ID da GitHub App do ecossistema"
         required: true
       BOT_PRIVATE_KEY:
         description: "Chave privada da GitHub App do ecossistema"
         required: true
       ES_TOKEN:
         description: "Token opcional de autenticação do Elasticsearch"
+        required: false
+      OPENCODE_API_KEY:
+        description: "Chave de API OpenCode (Tier 1)"
+        required: false
+      OPENROUTER_API_KEY:
+        description: "Chave de API OpenRouter (Tier 2)"
+        required: false
+      OLLAMA_API_KEY:
+        description: "Chave de API Ollama (Tier 3 fallback)"
         required: false
       LANGFUSE_PUBLIC_KEY:
         description: "Chave pública do Langfuse"
@@ -126,8 +155,15 @@ jobs:
       ES_INDEX: ${{ inputs.es_index }}
       ES_TOKEN: ${{ secrets.ES_TOKEN }}
       LLM_INTERNAL_BASE_URL: ${{ inputs.llm_internal_base_url }}
+      LLM_EXTERNAL_BASE_URL: ${{ inputs.llm_external_base_url }}
       LLM_DEFAULT_MODEL: ${{ inputs.llm_default_model }}
       LLM_JUDGE_MODEL: ${{ inputs.llm_judge_model }}
+      OPENROUTER_MODEL: ${{ inputs.openrouter_model }}
+      LLM_JUDGE_FALLBACK_MODEL: ${{ inputs.llm_judge_fallback_model }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      LEARNER_EPOCH: ${{ inputs.learner_epoch }}
       SPEC_HUB_ORG: ${{ inputs.spec_hub_org || github.repository_owner }}
       SPEC_HUB_REPO: ${{ inputs.spec_hub_repo }}
       FLYWHEEL_REPO: ${{ inputs.flywheel_repo || github.repository }}
@@ -137,6 +173,8 @@ jobs:
     steps:
       - name: Checkout Flywheel Hub
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Sincronizar Dependências com uv
         run: uv sync
@@ -172,12 +210,14 @@ jobs:
           repository: ${{ inputs.spec_hub_repo }}
           token: ${{ steps.app-token.outputs.token }}
           path: spec-hub
+          persist-credentials: false
           clean: true
 
       - name: Avançar Onda do Bug no Spec Hub (record_wave_completion + push)
         id: wave-gate
         if: inputs.spec_hub_repo != '' && inputs.bug_change_path != '' && inputs.wave_number != ''
         env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BUG_CHANGE_PATH: ${{ inputs.bug_change_path }}
           WAVE_NUMBER: ${{ inputs.wave_number }}
         run: |
@@ -197,13 +237,16 @@ jobs:
               gh_out.write(f"consolidated={str(outcome.consolidated).lower()}\n")
               gh_out.write(f"should_close_origin_issue={str(outcome.should_close_origin_issue).lower()}\n")
           '
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -C spec-hub config user.name "agentic-flywheel-bot[bot]"
           git -C spec-hub config user.email "agentic-flywheel-bot[bot]@users.noreply.github.com"
           git -C spec-hub add -A
           if ! git -C spec-hub diff --cached --quiet; then
-            CHANGE_ID="$(git -C spec-hub rev-parse --abbrev-ref HEAD >/dev/null && echo "${BUG_CHANGE_PATH}")"
-            git -C spec-hub commit -m "chore(bug): advance wave ${WAVE_NUMBER} for ${CHANGE_ID}"
-            git -C spec-hub push
+            git -C spec-hub commit -m "chore(bug): advance wave ${WAVE_NUMBER} for ${BUG_CHANGE_PATH}"
+            GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="${AUTH_HEADER}" \
+              git -C spec-hub push
           fi
 
       - name: Executar Fechamento e Envio de Telemetria (Passo 15)
@@ -219,15 +262,76 @@ jobs:
         run: |
           set -eo pipefail
           echo "Executando Passo 15: Fechando Issue #${ISSUE_ID} e registrando telemetria..."
-          EXTRA_ARGS=()
+          FINISH_ARGS=("$ISSUE_ID" --skip-learn-record)
+          if [ -n "$PR_NUM" ]; then
+            FINISH_ARGS+=(--pr "$PR_NUM")
+          fi
+          if [ -n "$SPOKE" ]; then
+            FINISH_ARGS+=(--spoke "$SPOKE")
+          fi
+          if [ -n "$REPO" ]; then
+            FINISH_ARGS+=(--repo "$REPO")
+          fi
           if [ -d "spec-hub" ] && [ -n "$BUG_CHANGE_PATH" ]; then
-            EXTRA_ARGS+=(--spec-hub-dir "spec-hub" --bug-change "spec-hub/${BUG_CHANGE_PATH}")
+            FINISH_ARGS+=(--spec-hub-dir "spec-hub" --bug-change "spec-hub/${BUG_CHANGE_PATH}")
           fi
           if [ -n "$WAVE_NUMBER" ]; then
-            EXTRA_ARGS+=(--wave "$WAVE_NUMBER")
+            FINISH_ARGS+=(--wave "$WAVE_NUMBER")
           fi
-          uv run harness bug finish "${ISSUE_ID}" \
-            ${PR_NUM:+--pr "$PR_NUM"} \
-            ${SPOKE:+--spoke "$SPOKE"} \
-            ${REPO:+--repo "$REPO"} \
-            "${EXTRA_ARGS[@]}"
+          uv run harness bug finish "${FINISH_ARGS[@]}"
+
+      - name: Registrar Aprendizado do Bug e Abrir PR no Spec Hub
+        if: steps.wave-gate.outputs.should_close_origin_issue != 'false' && inputs.spec_hub_repo != '' && inputs.bug_change_path != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_ID: ${{ inputs.issue_id }}
+          BUG_CHANGE_PATH: ${{ inputs.bug_change_path }}
+          SPEC_HUB_REPO: ${{ inputs.spec_hub_repo }}
+        run: |
+          set -eo pipefail
+          if [ ! -d "spec-hub" ]; then
+            exit 0
+          fi
+          BUG_BASENAME="$(basename "$BUG_CHANGE_PATH")"
+          ARCHIVED_BUG="spec-hub/changes/archive/${BUG_BASENAME}"
+          if [ -f "$ARCHIVED_BUG" ]; then
+            uv run harness learn record --bug "$ARCHIVED_BUG" --spec-hub-dir spec-hub --json-output
+          fi
+          if [ -z "$(git -C spec-hub status --porcelain learnings/)" ]; then
+            echo "Nenhum aprendizado novo ou reforçado para Issue #${ISSUE_ID}."
+            exit 0
+          fi
+          LRN_BRANCH="chore/learnings-${ISSUE_ID}"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          (
+            cd spec-hub
+            git config user.name "agentic-flywheel-bot[bot]"
+            git config user.email "agentic-flywheel-bot[bot]@users.noreply.github.com"
+            git checkout -B "$LRN_BRANCH"
+            if [ -d learnings ]; then
+              git add learnings/
+            fi
+            git commit -m "chore(learnings): registrar aprendizado da Issue #${ISSUE_ID}"
+            LS_RC=0
+            # Business Rule: ls-remote --exit-code returns 2 when remote branch does not exist yet; other non-zero codes fail fast.
+            if ! git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" ls-remote --exit-code --heads origin "$LRN_BRANCH" >/dev/null 2>&1; then
+              LS_RC=$?
+            fi
+            if [ "$LS_RC" -eq 0 ]; then
+              git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --depth 1 origin "+refs/heads/${LRN_BRANCH}:refs/remotes/origin/${LRN_BRANCH}"
+              REMOTE_SHA="$(git rev-parse "refs/remotes/origin/${LRN_BRANCH}")"
+              git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push --force-with-lease="${LRN_BRANCH}:${REMOTE_SHA}" -u origin "$LRN_BRANCH"
+            elif [ "$LS_RC" -eq 2 ]; then
+              git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push -u origin "$LRN_BRANCH"
+            else
+              echo "Erro ao consultar branch remota ${LRN_BRANCH} (rc=${LS_RC})." >&2
+              exit "$LS_RC"
+            fi
+          )
+          OPEN_PRS="$(gh pr list --repo "$SPEC_HUB_REPO" --head "$LRN_BRANCH" --state open --json number --jq 'length')"
+          if [ "${OPEN_PRS:-0}" -eq 0 ]; then
+            gh pr create --repo "$SPEC_HUB_REPO" --head "$LRN_BRANCH" \
+              --label learning \
+              --title "chore(learnings): aprendizado pós-merge da Issue #${ISSUE_ID}" \
+              --body "PR automático gerado por \`harness learn record\` após fechamento da Issue #${ISSUE_ID}."
+          fi

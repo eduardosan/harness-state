@@ -458,3 +458,36 @@ class LearningProposal(BaseModel):
     target_path: str
     summary: str
     evidence_count: int = 1
+
+
+class LearningStatus(StrEnum):
+    """Estados canônicos do ciclo de vida de um registro de aprendizado (`LRN-XXX`)."""
+
+    PROPOSED = "proposed"
+    APPROVED = "approved"
+    DISCARDED = "discarded"
+    APPLIED = "applied"
+
+
+class LearningRecord(BaseModel):
+    """Registro durável de aprendizado contínuo persistido em `learnings/LRN-*.md`."""
+
+    learning_id: str
+    title: str = ""
+    status: LearningStatus = LearningStatus.PROPOSED
+    signature: str
+    summary: str = ""
+    proposed_action: str = ""
+    escape_stage: EscapeStage = EscapeStage.SENSOR_GAP
+    priority: int = 3
+    target_repo: str = ""
+    target_path: str = ""
+    occurrences: int = 1
+    affected_components: list[str] = Field(default_factory=list)
+    source_events: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    last_reinforced_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    model_provenance: str = ""
+    discard_reason: str = ""
+    linked_change_id: str = ""
+    slack_thread_ts: str = ""

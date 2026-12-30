@@ -11,17 +11,21 @@ LLM-as-a-Judge (`PydanticValidatorRunner` / `judge.py`), garantindo que:
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
 from openai import AsyncOpenAI
+from pydantic import BaseModel
+from pydantic_ai import Agent, PromptedOutput
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
+from pydantic_ai.settings import ModelSettings
 
 DEFAULT_OPENCODE_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 DEFAULT_OPENCODE_MODEL = "deepseek-v4.1-flash"
@@ -142,9 +146,10 @@ def resolve_opencode_model(
         judge_specific = env_map.get("OPENCODE_JUDGE_MODEL", "").strip()
         if judge_specific:
             return strip_opencode_prefix(judge_specific)
-        llm_judge = env_map.get("LLM_JUDGE_MODEL", "").strip() or env_map.get(
-            "JUDGE_MODEL", ""
-        ).strip()
+        llm_judge = (
+            env_map.get("LLM_JUDGE_MODEL", "").strip()
+            or env_map.get("JUDGE_MODEL", "").strip()
+        )
         if is_opencode_model_name(llm_judge):
             return strip_opencode_prefix(llm_judge)
     explicit = env_map.get("OPENCODE_MODEL", "").strip()
@@ -168,9 +173,10 @@ def resolve_openrouter_model(
         judge_specific = env_map.get("OPENROUTER_JUDGE_MODEL", "").strip()
         if judge_specific:
             return judge_specific
-        llm_judge = env_map.get("LLM_JUDGE_MODEL", "").strip() or env_map.get(
-            "JUDGE_MODEL", ""
-        ).strip()
+        llm_judge = (
+            env_map.get("LLM_JUDGE_MODEL", "").strip()
+            or env_map.get("JUDGE_MODEL", "").strip()
+        )
         if is_openrouter_model_name(llm_judge):
             return llm_judge
     explicit = env_map.get("OPENROUTER_MODEL", "").strip()
@@ -396,3 +402,119 @@ def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
             api_key=tier.api_key or DEFAULT_OLLAMA_API_KEY,
         ),
     )
+
+
+class LLMTiersExhaustedError(RuntimeError):
+    """Levantada quando todos os tiers da cadeia `opencode -> openrouter -> ollama` falham."""
+
+
+def run_typed_agent[OutputModelT: BaseModel](
+    result_type: type[OutputModelT],
+    system_prompt: str,
+    user_prompt: str,
+    model: object,
+    *,
+    retries: int = 3,
+    model_settings: ModelSettings | None = None,
+) -> OutputModelT:
+    """Executa um `pydantic_ai.Agent` tipado com `PromptedOutput`.
+
+    Usa `PromptedOutput(result_type)` para não enviar definições sintéticas de
+    ferramenta (`final_result`) a modelos locais/Ollama.
+
+    Args:
+        result_type: Modelo Pydantic esperado como resposta.
+        system_prompt: Instruções de sistema do agente.
+        user_prompt: Prompt de entrada para avaliação.
+        model: Modelo Pydantic AI (`OpenAIChatModel`, `FunctionModel`, etc.).
+        retries: Quantidade máxima de tentativas de validação estruturada.
+        model_settings: Configurações opcionais do modelo (default: temperature 0.0).
+
+    Returns:
+        Instância validada de `result_type`.
+    """
+    agent = Agent(
+        model=model,  # type: ignore[arg-type]
+        output_type=PromptedOutput(result_type),
+        system_prompt=system_prompt,
+        retries=retries,
+        model_settings=model_settings or ModelSettings(temperature=0.0),
+    )
+    run_result = agent.run_sync(user_prompt)
+    return run_result.output
+
+
+def truncate_prompt_for_ollama(
+    user_prompt: str,
+    tier: LLMTierSpec,
+    token_budget: int | None,
+) -> str:
+    """Trunca `user_prompt` exclusivamente quando o tier ativo é o fallback Ollama.
+
+    Args:
+        user_prompt: Prompt completo construído para o agente.
+        tier: Especificação do tier LLM em tentativa.
+        token_budget: Limite aproximado de tokens (4 caracteres/token).
+
+    Returns:
+        Prompt original nos tiers cloud ou truncado no fallback Ollama.
+    """
+    if not tier.is_ollama_fallback or token_budget is None or token_budget <= 0:
+        return user_prompt
+    max_chars = token_budget * 4
+    if len(user_prompt) <= max_chars:
+        return user_prompt
+    return user_prompt[:max_chars]
+
+
+def run_typed_agent_with_failover[OutputModelT: BaseModel](
+    result_type: type[OutputModelT],
+    system_prompt: str,
+    user_prompt: str,
+    tiers: list[LLMTierSpec] | None = None,
+    token_budget: int | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[OutputModelT, LLMTierSpec]:
+    """Executa agente tipado percorrendo a cadeia `opencode -> openrouter -> ollama`.
+
+    O truncamento por `token_budget` é aplicado exclusivamente no fallback `ollama`.
+    Falhas de cada tier são registradas explicitamente em stderr antes de avançar.
+
+    Args:
+        result_type: Modelo Pydantic esperado como saída estruturada.
+        system_prompt: Prompt de sistema do papel executado.
+        user_prompt: Contexto de entrada do agente.
+        tiers: Lista explícita opcional de tiers; quando omitida resolve do ambiente.
+        token_budget: Limite de tokens aplicado somente quando `tier.is_ollama_fallback`.
+        environ: Mapa opcional de variáveis de ambiente para resolução de tiers.
+
+    Returns:
+        Tupla `(veredito_tipado, tier_que_respondeu)`.
+
+    Raises:
+        LLMTiersExhaustedError: Quando todos os tiers falham ou a cadeia está vazia.
+    """
+    resolved_tiers = (
+        tiers if tiers is not None else resolve_llm_tier_chain(environ=environ)
+    )
+    if not resolved_tiers:
+        raise LLMTiersExhaustedError("Nenhum tier LLM configurado para execução.")
+
+    errors: list[str] = []
+    for tier in resolved_tiers:
+        effective_prompt = truncate_prompt_for_ollama(user_prompt, tier, token_budget)
+        try:
+            model = build_tier_pydantic_model(tier)
+            verdict = run_typed_agent(
+                result_type=result_type,
+                system_prompt=system_prompt,
+                user_prompt=effective_prompt,
+                model=model,
+            )
+            return verdict, tier
+        except Exception as exc:  # noqa: BLE001
+            detail = f"{tier.kind.value}/{tier.model_name}: {exc}"
+            errors.append(detail)
+            sys.stderr.write(f"Aviso: failover LLM após falha em {detail}\n")
+
+    raise LLMTiersExhaustedError("Todos os tiers LLM falharam: " + "; ".join(errors))

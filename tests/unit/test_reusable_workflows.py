@@ -579,15 +579,26 @@ def test_reusable_capabilities_sync_builds_catalog_and_obsidian_base() -> None:
 
 @pytest.mark.spec("REQ-BL-02")
 def test_reusable_flywheel_learner_invokes_harness_learn_synthesize() -> None:
-    """Business Rule: reusable-flywheel-learner.yml deve acionar `harness learn synthesize` e cumprir CICDValidator."""
+    """Business Rule: reusable-flywheel-learner.yml deve acionar `harness learn synthesize --write-learnings` sem mascaramento ou rotas legadas."""
 
     repo_root = Path(__file__).resolve().parents[2]
     wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-learner.yml"
     raw = wf_path.read_text(encoding="utf-8")
 
     assert "harness learn synthesize" in raw
+    assert "--write-learnings" in raw
     assert "BOT_APP_ID" in raw
-    assert "learned_proposals.json" in raw
+    assert "LEARNER_EPOCH" in raw
+    assert "OPENCODE_API_KEY" in raw
+    assert "OPENROUTER_API_KEY" in raw
+    assert "OLLAMA_API_KEY" in raw
+    assert "chore/learnings-" in raw
+    assert "learning" in raw
+    assert "git add learnings/" in raw
+    assert "target_guide" not in raw
+    assert "route_external_prs" not in raw
+    assert "learned_reports" not in raw
+    assert "continue-on-error" not in raw
 
     validator = CICDValidator(repo_root)
     validator.validate_file(wf_path)
@@ -618,7 +629,6 @@ def test_create_pull_request_workflows_avoid_duplicate_auth_header() -> None:
     expected_workflows = {
         "reusable-dependency-update.yml",
         "reusable-hub-update.yml",
-        "reusable-flywheel-learner.yml",
         "reusable-capabilities-sync.yml",
     }
 
@@ -923,9 +933,8 @@ def test_reusable_workflows_chg_006_multi_repo_routing_and_fail_first() -> None:
         encoding="utf-8"
     )
     assert "apply_hotspots" in learner_raw
-    assert "route_external_prs" in learner_raw
-    assert "chore/telemetry-capability-hotspots" in learner_raw
-    assert "learned_reports/*.md" in learner_raw
+    assert "chore/learnings-" in learner_raw
+    assert "learnings/" in learner_raw
 
     sync_raw = (workflows_dir / "reusable-capabilities-sync.yml").read_text(
         encoding="utf-8"
@@ -1123,6 +1132,83 @@ def test_reusable_dependency_update_auto_releases_on_green_and_opens_pr_on_failu
     validator = CICDValidator(repo_root)
     validator.validate_file(wf_path)
     assert validator.violations == [], f"reusable-dependency-update.yml: {validator.violations}"
+
+
+@pytest.mark.spec("REQ-BL-02")
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_bug_post_merge_records_learning_via_pr() -> None:
+    """Business Rule: reusable-bug-post-merge.yml deve chamar `harness learn record`, passar chaves LLM e abrir PR chore/learnings- sem push direto."""
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-bug-post-merge.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+
+    assert "harness learn record" in raw
+    assert "OPENCODE_API_KEY" in raw
+    assert "OPENROUTER_API_KEY" in raw
+    assert "OLLAMA_API_KEY" in raw
+    assert "chore/learnings-" in raw
+    assert "learning" in raw
+    assert "gh pr create" in raw
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == [], f"reusable-bug-post-merge.yml: {validator.violations}"
+
+
+@pytest.mark.spec("REQ-BL-02")
+@pytest.mark.spec("REQ-QG-04")
+def test_catalog_flywheel_learner_thin_caller_passes_llm_and_epoch() -> None:
+    """Business Rule: Thin caller flywheel-learner.yml deve repassar segredos/modelos LLM e LEARNER_EPOCH."""
+
+    catalog_root = get_catalog_root()
+    caller_path = catalog_root / "pipeline" / "flywheel" / "flywheel-learner.yml"
+    raw = caller_path.read_text(encoding="utf-8")
+
+    assert "OPENCODE_API_KEY" in raw
+    assert "OPENROUTER_API_KEY" in raw
+    assert "OLLAMA_API_KEY" in raw
+    assert "OPENROUTER_MODEL" in raw
+    assert "LLM_JUDGE_FALLBACK_MODEL" in raw
+    assert "LEARNER_EPOCH" in raw
+
+    validator = CICDValidator(catalog_root)
+    validator.validate_file(caller_path)
+    assert validator.violations == [], f"flywheel-learner.yml: {validator.violations}"
+
+
+@pytest.mark.spec("REQ-BL-02")
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_bug_post_merge_permissions_match_caller_and_skip_double_record() -> (
+    None
+):
+    """Business Rule: reusable-bug-post-merge.yml não deve exceder permissões do caller (contents: read) e deve passar --skip-learn-record ao bug finish."""
+    repo_root = Path(__file__).resolve().parents[2]
+    reusable_path = repo_root / ".github" / "workflows" / "reusable-bug-post-merge.yml"
+    caller_path = (
+        get_catalog_root() / "pipeline" / "flywheel" / "bug-post-merge.yml"
+    )
+    reusable_raw = reusable_path.read_text(encoding="utf-8")
+    reusable_data = yaml.safe_load(reusable_raw)
+    caller_data = yaml.safe_load(caller_path.read_text(encoding="utf-8"))
+
+    reusable_perms = reusable_data.get("permissions", {})
+    caller_perms = caller_data.get("permissions", {})
+    assert reusable_perms == caller_perms == {"contents": "read"}
+    assert "--skip-learn-record" in reusable_raw
+
+
+@pytest.mark.spec("REQ-BL-02")
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_flywheel_learner_stages_only_existing_paths() -> None:
+    """Business Rule: reusable-flywheel-learner.yml deve verificar existência antes de executar git add para evitar falha quando paths opcionais não existem."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-flywheel-learner.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+
+    assert "git add learnings/ capabilities/ catalog.yaml Dashboard.base" not in raw
+    assert "git add learnings/" in raw
+    assert "[ -e " in raw or "[ -d " in raw
 
 
 

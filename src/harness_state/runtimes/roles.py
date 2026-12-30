@@ -40,6 +40,7 @@ class AgentRole(StrEnum):
     MODULARITY_REVIEWER = "modularity_reviewer"
     IDIOM_REVIEWER = "idiom_reviewer"
     VERIFIER = "verifier"
+    LEARNER = "learner"
 
 
 class RolePermission(StrEnum):
@@ -60,6 +61,7 @@ ROLE_PERMISSIONS: dict[AgentRole, RolePermission] = {
     AgentRole.MODULARITY_REVIEWER: RolePermission.READ_ONLY,
     AgentRole.IDIOM_REVIEWER: RolePermission.READ_ONLY,
     AgentRole.VERIFIER: RolePermission.READ_ONLY,
+    AgentRole.LEARNER: RolePermission.WRITE_SPECS,
 }
 
 ROLE_TOKEN_BUDGETS: dict[AgentRole, int] = {
@@ -71,6 +73,7 @@ ROLE_TOKEN_BUDGETS: dict[AgentRole, int] = {
     AgentRole.MODULARITY_REVIEWER: 2000,
     AgentRole.IDIOM_REVIEWER: 2000,
     AgentRole.VERIFIER: 1500,
+    AgentRole.LEARNER: 2500,
 }
 
 ROLE_OBJECTIVES: dict[AgentRole, str] = {
@@ -82,6 +85,7 @@ ROLE_OBJECTIVES: dict[AgentRole, str] = {
     AgentRole.MODULARITY_REVIEWER: "Evaluate modular boundaries (read-only) with Parnas/Ousterhout/Connascence and emit a split plan plus educational coaching.",
     AgentRole.IDIOM_REVIEWER: "Review the diff (read-only) against routed specs emitting must|nit findings.",
     AgentRole.VERIFIER: "Execute deterministic sensors, traceability, drift, and per-REQ-ID Judge checks.",
+    AgentRole.LEARNER: "Synthesize recurring bugs and sensor failures into durable, deduplicated LRN-* proposals in learnings/.",
 }
 
 
@@ -181,7 +185,10 @@ class LanguagePack:
 
     def load_modularity_prevention_rule(self) -> str:
         """Carrega as regras curtas de fronteira modular da Camada 4."""
-        if self.modularity is None or not self.modularity.prevention_rule_path.is_file():
+        if (
+            self.modularity is None
+            or not self.modularity.prevention_rule_path.is_file()
+        ):
             return ""
         return self.modularity.prevention_rule_path.read_text(encoding="utf-8").strip()
 
@@ -206,9 +213,7 @@ class LanguagePack:
             activated.update(route_diff_for_language(diff, self.language).specs)
         for snippet in code_snippets or []:
             if snippet.strip():
-                activated.update(
-                    route_code_for_language(snippet, self.language).specs
-                )
+                activated.update(route_code_for_language(snippet, self.language).specs)
         if not activated or not self.deep_specs_dir.is_dir():
             return {}
 
@@ -281,7 +286,9 @@ def load_language_pack(language: str) -> LanguagePack:
     groups = tuple(str(item) for item in raw_data.get("idiom_reviewer_groups", []))
     max_rounds = int(raw_data.get("max_idiom_review_rounds", 2))
     mod_raw = raw_data.get("modularity")
-    mod_config = parse_modularity_pack_config(mod_raw) if isinstance(mod_raw, dict) else None
+    mod_config = (
+        parse_modularity_pack_config(mod_raw) if isinstance(mod_raw, dict) else None
+    )
 
     return LanguagePack(
         language=str(raw_data.get("language") or normalized),
@@ -305,7 +312,8 @@ def parse_modularity_pack_config(mod_raw: dict[str, Any]) -> ModularityPackConfi
     return ModularityPackConfig(
         tree_sitter_grammar=str(mod_raw.get("tree_sitter_grammar") or ""),
         query_file=CATALOG_ROOT / str(mod_raw.get("query_file") or ""),
-        prevention_rule_path=CATALOG_ROOT / str(mod_raw.get("prevention_rule_path") or ""),
+        prevention_rule_path=CATALOG_ROOT
+        / str(mod_raw.get("prevention_rule_path") or ""),
         max_modularity_rounds=int(mod_raw.get("max_modularity_rounds", 1)),
         thresholds=thresholds,
     )
@@ -320,7 +328,9 @@ def evaluate_modularity_review_trigger(
     """Avalia Camadas 2+3 via ``modularity_sensor`` e decide ``SKIP`` ou ``REVIEW``."""
     pack = load_language_pack(language)
     max_rounds = pack.modularity.max_modularity_rounds if pack.modularity else 1
-    thresholds = pack.modularity.thresholds if pack.modularity else ModularityThresholds()
+    thresholds = (
+        pack.modularity.thresholds if pack.modularity else ModularityThresholds()
+    )
     if repo_dir is None or (not diff.strip() and not target_files):
         return ModularityReviewDecision(
             should_invoke=False,
@@ -605,7 +615,9 @@ class RoleBriefBuilder:
         ]
 
         if role == AgentRole.CODER:
-            sections.extend(build_coder_sections(load_language_pack(self.language), diff))
+            sections.extend(
+                build_coder_sections(load_language_pack(self.language), diff)
+            )
         elif role == AgentRole.RCA_INVESTIGATOR:
             sections.extend(build_rca_sections(self.rca_guidelines_path))
         elif role == AgentRole.MODULARITY_REVIEWER:

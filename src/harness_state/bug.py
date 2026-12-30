@@ -175,6 +175,7 @@ def compile_bug_issue_boundaries_markdown(plan: BugPlan) -> str:
         f"{prompts_block}"
     )
 
+
 def compile_bug_issue_markdown(plan: BugPlan) -> str:
     """Compila a especificação do plano de bug em Markdown canônico para a Issue.
 
@@ -238,6 +239,7 @@ def compile_bug_issue_markdown(plan: BugPlan) -> str:
         "</details>\n"
     )
 
+
 def enrich_bug_plan_topology(
     plan: BugPlan, workspace_root: Path | None = None
 ) -> BugPlan:
@@ -265,6 +267,7 @@ def enrich_bug_plan_topology(
     ensure_bug_plan_has_prompts(plan=plan, workspace_root=ws, manifest_path=manifest)
     return plan
 
+
 def resolve_bug_spec_marker(plan: BugPlan) -> str:
     """Resolve o identificador de requisito para `@pytest.mark.spec(...)`."""
     explicit = plan.req_id.strip()
@@ -275,6 +278,7 @@ def resolve_bug_spec_marker(plan: BugPlan) -> str:
     combined = f"{plan.summary} {plan.runtime_contract} {plan.business_rule}"
     found = REQ_ID_PATTERN.findall(combined.upper())
     return found[0] if found else ""
+
 
 def generate_test_file_from_plan(plan: BugPlan, base_directory: Path) -> Path:
     """Gera fisicamente o arquivo de teste unitário TDD Fail-First.
@@ -320,6 +324,7 @@ def generate_test_file_from_plan(plan: BugPlan, base_directory: Path) -> Path:
     target_path.write_text(content, encoding="utf-8")
     return target_path
 
+
 def load_cloud_environment_config(
     manifest_path: Path, environment: str = "production"
 ) -> dict[str, Any]:
@@ -350,6 +355,7 @@ def load_cloud_environment_config(
 
     return cloud_envs[environment]
 
+
 def build_container_filter_clause(container_name: list[str] | str) -> str:
     """Constrói a cláusula de filtro de containers para o Cloud Logging.
 
@@ -372,6 +378,7 @@ def build_container_filter_clause(container_name: list[str] | str) -> str:
     if isinstance(container_name, str) and container_name.strip():
         return f'resource.labels.container_name="{container_name.strip()}"'
     return ""
+
 
 def build_gcloud_logging_command(
     cloud_config: dict[str, Any],
@@ -435,6 +442,7 @@ def build_gcloud_logging_command(
     cmd.extend([f"--limit={limit}", "--format=json"])
     return cmd
 
+
 def resolve_container_name_for_spoke(
     spoke: str,
     container_map: dict[str, str] | None = None,
@@ -456,6 +464,7 @@ def resolve_container_name_for_spoke(
             if clean_key and (clean_key in clean_spoke or clean_spoke in clean_key):
                 return val
     return spoke.strip() or "unknown"
+
 
 def resolve_flow_containers_for_spoke(
     spoke: str,
@@ -480,6 +489,7 @@ def resolve_flow_containers_for_spoke(
             containers.append(clean)
     return containers
 
+
 def build_fallback_log_query_context(
     user_response: str,
     base_containers: list[str],
@@ -501,10 +511,16 @@ def build_fallback_log_query_context(
         if alias.lower() in lower_resp and container_name not in containers:
             containers.append(container_name)
     for token in re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z0-9]+)+\b", lower_resp):
-        if token not in containers and any(
-            token in base or base in token for base in base_containers
-        ) or token not in containers and (
-            "crm" in token or "api" in token or "runtime" in token or "worker" in token
+        if (
+            token not in containers
+            and any(token in base or base in token for base in base_containers)
+            or token not in containers
+            and (
+                "crm" in token
+                or "api" in token
+                or "runtime" in token
+                or "worker" in token
+            )
         ):
             containers.append(token)
     return {
@@ -515,6 +531,7 @@ def build_fallback_log_query_context(
         "severity": "ERROR",
         "custom_filter": None,
     }
+
 
 def extract_log_query_context_with_llm(
     user_response: str,
@@ -594,6 +611,7 @@ def extract_log_query_context_with_llm(
         "custom_filter": data.get("custom_filter"),
     }
 
+
 def format_gcloud_log_entries_summary(entries: list[dict[str, Any]]) -> list[str]:
     """Formata um resumo conciso das primeiras entradas de log do GCP.
 
@@ -616,6 +634,7 @@ def format_gcloud_log_entries_summary(entries: list[dict[str, Any]]) -> list[str
             first_line = str(payload).strip().splitlines()[0]
             sample_msgs.append(f"    • [{ts[:19]}] {first_line[:90]}")
     return sample_msgs
+
 
 def execute_gcloud_log_query(cmd: list[str]) -> tuple[str | None, list[dict[str, Any]]]:
     """Executa um comando `gcloud logging read` e decodifica as entradas JSON.
@@ -643,6 +662,7 @@ def execute_gcloud_log_query(cmd: list[str]) -> tuple[str | None, list[dict[str,
     except Exception:  # noqa: BLE001
         return raw_stdout, []
 
+
 def print_discovered_log_entries(
     entries: list[dict[str, Any]],
     header_msg: str,
@@ -660,6 +680,7 @@ def print_discovered_log_entries(
             "  Resumo dos eventos encontrados:\n" + "\n".join(sample_msgs) + "\n\n"
         )
     sys.stdout.flush()
+
 
 def load_production_cloud_config(manifest_path: Path | None) -> dict[str, Any] | None:
     """Carrega `cloud_environments.production` do manifest ou reporta ausência."""
@@ -679,6 +700,7 @@ def load_production_cloud_config(manifest_path: Path | None) -> dict[str, Any] |
         )
         sys.stdout.flush()
         return None
+
 
 def interactive_fetch_cloud_logs(
     spoke: str = "",
@@ -818,6 +840,7 @@ def interactive_fetch_cloud_logs(
     sys.stdout.flush()
     return None
 
+
 def resolve_most_probable_spoke(
     candidate_spoke: str,
     known_repos: list[Any],
@@ -854,6 +877,7 @@ def resolve_most_probable_spoke(
 
     return candidate_spoke
 
+
 def infer_spoke_from_prompt_heuristic(
     prompt: str,
     repos_context: list[Any],
@@ -883,6 +907,7 @@ def infer_spoke_from_prompt_heuristic(
     if len(repo_names) == 1:
         return repo_names[0]
     return "unknown"
+
 
 def extract_json_payload_from_text(text: str) -> dict[str, Any] | None:
     """Extrai um payload JSON válido a partir de uma saída textual do agente.
@@ -917,6 +942,7 @@ def extract_json_payload_from_text(text: str) -> dict[str, Any] | None:
         return json.loads(clean)
     except json.JSONDecodeError:
         return None
+
 
 def process_llm_stream_chunk(
     delta: Any,
@@ -962,6 +988,7 @@ def process_llm_stream_chunk(
     sys.stdout.flush()
     return thought_header_printed
 
+
 def consume_llm_stream_response(
     stream_resp: Any,
     target_model: str,
@@ -988,6 +1015,7 @@ def consume_llm_stream_response(
     sys.stdout.write("\n")
     sys.stdout.flush()
     return "".join(tokens)
+
 
 def request_tier_json_completion(
     tier: Any,
@@ -1032,6 +1060,7 @@ def request_tier_json_completion(
         except Exception:  # noqa: BLE001, S112
             continue
     return None
+
 
 def call_llm_json_completion(
     system_instruction: str,
@@ -1079,6 +1108,7 @@ def call_llm_json_completion(
 
     return None
 
+
 def format_manifest_repos_for_prompt(repos_context: list[Any]) -> list[str]:
     """Formata a lista de repositórios do manifesto para inclusão no prompt do LLM.
 
@@ -1099,6 +1129,7 @@ def format_manifest_repos_for_prompt(repos_context: list[Any]) -> list[str]:
         else:
             repos_desc.append(str(r))
     return repos_desc
+
 
 def build_fallback_bug_plan(
     prompt: str,
@@ -1137,6 +1168,7 @@ def build_fallback_bug_plan(
         prompts=[],
     )
     return enrich_bug_plan_topology(plan)
+
 
 def request_bug_plan_json(
     system_instruction: str,
@@ -1179,6 +1211,7 @@ def request_bug_plan_json(
         stream=stream,
     )
 
+
 def build_bug_plan_from_dict(
     plan_data: dict[str, Any],
     prompt: str,
@@ -1218,6 +1251,7 @@ def build_bug_plan_from_dict(
         intake_prompt=prompt,
         prompts=plan_data.get("prompts") or [],
     )
+
 
 def elicit_bug_plan_with_llm(
     prompt: str,
@@ -1285,8 +1319,7 @@ def elicit_bug_plan_with_llm(
 
     user_content = (
         f'Informal user report: "{prompt}"\n'
-        "Known ecosystem repositories:\n"
-        + "\n".join(f"- {d}" for d in repos_desc)
+        "Known ecosystem repositories:\n" + "\n".join(f"- {d}" for d in repos_desc)
     )
     if cloud_log:
         user_content += (
@@ -1309,6 +1342,7 @@ def elicit_bug_plan_with_llm(
 
     plan = build_bug_plan_from_dict(plan_data, prompt, repos_context, cloud_log)
     return enrich_bug_plan_topology(plan)
+
 
 def build_bug_fix_prompt(plan: BugPlan, test_file_path: str) -> str:
     """Constrói o prompt prescritivo para o agente de IA solucionar o defeito.
@@ -1340,9 +1374,7 @@ def build_bug_fix_prompt(plan: BugPlan, test_file_path: str) -> str:
         "## 🎯 Mandatory Execution Instructions:",
         f"1. Inspect `{test_file_path}` to understand the required contract and assertion.",
         "2. Locate the responsible source code in the project and apply the minimal fix.",
-        (
-            f"3. Run the test with pytest and ensure `{test_file_path}` passes (Green)."
-        ),
+        (f"3. Run the test with pytest and ensure `{test_file_path}` passes (Green)."),
         "4. Mandatory Root Cause Analysis (RCA, Ishikawa Diagram, and 5 Whys):",
         (
             "   - BEFORE modifying any code, build an Ishikawa Diagram covering "
@@ -1366,9 +1398,7 @@ def build_bug_fix_prompt(plan: BugPlan, test_file_path: str) -> str:
             "   - If a CLI command, binary (e.g., gcloud, git, uv), or service "
             "failed, investigate the structural root cause and environment."
         ),
-        (
-            "   - Use the 5 Whys to ensure your fix resolves the deep root cause."
-        ),
+        ("   - Use the 5 Whys to ensure your fix resolves the deep root cause."),
         "5. Mandatory Architectural Guidelines:",
         "   - NEVER define nested functions (except required decorators).",
         "   - NEVER nest try-except blocks.",
@@ -1389,6 +1419,7 @@ def build_bug_fix_prompt(plan: BugPlan, test_file_path: str) -> str:
             "will not advance."
         )
     return "\n".join(lines)
+
 
 def build_bug_feedback_prompt(
     plan: BugPlan,
@@ -1443,6 +1474,7 @@ def build_bug_feedback_prompt(
     if plan.issue_id:
         lines.append(f"5. Remember to preserve the link to issue `{plan.issue_id}`.")
     return "\n".join(lines)
+
 
 def refine_bug_plan_with_llm(
     current_plan: BugPlan,
@@ -1556,6 +1588,7 @@ def refine_bug_plan_with_llm(
     )
     return enrich_bug_plan_topology(refined_plan, workspace_root=Path("."))
 
+
 def build_refined_bug_plan_from_dict(
     plan_data: dict[str, Any],
     current_plan: BugPlan,
@@ -1604,6 +1637,7 @@ def build_refined_bug_plan_from_dict(
         prompts=refined_prompts,
     )
 
+
 def resolve_github_repo_for_spoke(
     spoke_name: str,
     manifest_repos: list[Any] | None = None,
@@ -1633,6 +1667,7 @@ def resolve_github_repo_for_spoke(
     if clean and clean != "unknown" and org:
         return f"{org}/{clean}"
     return clean
+
 
 def create_github_bug_issue(
     plan: BugPlan,
@@ -1695,6 +1730,7 @@ def create_github_bug_issue(
         plan.issue_id = created_num
     return created_num, created_url
 
+
 def update_github_bug_issue(
     issue_id: int | str,
     plan: BugPlan,
@@ -1729,8 +1765,10 @@ def update_github_bug_issue(
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return proc.returncode == 0
 
+
 class StateBackendUnavailableError(RuntimeError):
     """Erro lançado quando Redis ou Elasticsearch obrigatórios estão inacessíveis."""
+
 
 def resolve_redis_endpoint() -> tuple[str, int]:
     """Resolve host e porta do Redis a partir do ambiente e da config ativa.
@@ -1753,6 +1791,7 @@ def resolve_redis_endpoint() -> tuple[str, int]:
     )
     return host, port
 
+
 def resolve_elasticsearch_base_url() -> str:
     """Resolve a URL base do Elasticsearch a partir do ambiente e da config.
 
@@ -1765,6 +1804,7 @@ def resolve_elasticsearch_base_url() -> str:
         or cfg.elasticsearch.external_url.rstrip("/")
         or cfg.elasticsearch.internal_url.rstrip("/")
     )
+
 
 def check_redis_reachable() -> str | None:
     """Testa o Redis com `PING`.
@@ -1779,6 +1819,7 @@ def check_redis_reachable() -> str | None:
     except Exception as exc:  # noqa: BLE001
         return f"Redis indisponível em {host}:{port} ({exc})"
     return None
+
 
 def check_elasticsearch_reachable() -> str | None:
     """Testa o Elasticsearch com uma requisição GET na URL base.
@@ -1801,6 +1842,7 @@ def check_elasticsearch_reachable() -> str | None:
     except Exception as exc:  # noqa: BLE001
         return f"Elasticsearch indisponível em {base_es} ({exc})"
 
+
 def ensure_state_backends_available() -> None:
     """Exige que Redis e Elasticsearch estejam acessíveis antes do bug flow.
 
@@ -1815,6 +1857,7 @@ def ensure_state_backends_available() -> None:
     ]
     if failures:
         raise StateBackendUnavailableError("; ".join(failures))
+
 
 def record_bug_state_in_redis(
     plan: BugPlan,
@@ -1885,6 +1928,7 @@ def record_bug_state_in_redis(
         file=sys.stderr,
     )
     return False
+
 
 def send_bug_telemetry_to_es(
     plan: BugPlan,
@@ -1978,6 +2022,7 @@ def send_bug_telemetry_to_es(
         )
         return False
 
+
 def update_github_issue_status_label(
     plan: BugPlan,
     new_status: str,
@@ -2017,6 +2062,7 @@ def update_github_issue_status_label(
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return res.returncode == 0
 
+
 def ensure_pr_links_issue(
     repo_dir: Path,
     pr_number: int | None,
@@ -2055,6 +2101,7 @@ def ensure_pr_links_issue(
     )
     return edit_proc.returncode == 0
 
+
 def build_bug_pr_body(plan: BugPlan) -> str:
     """Monta o corpo Markdown padronizado para PR de correção de bug."""
     body_lines = [
@@ -2071,6 +2118,7 @@ def build_bug_pr_body(plan: BugPlan) -> str:
     if plan.issue_id:
         body_lines.append(f"Fixes #{plan.issue_id}\n")
     return "\n".join(body_lines)
+
 
 def commit_pending_bug_changes(repo_dir: Path, plan: BugPlan) -> None:
     """Adiciona e comita alterações pendentes do fix no repositório spoke."""
@@ -2100,6 +2148,7 @@ def commit_pending_bug_changes(repo_dir: Path, plan: BugPlan) -> None:
         check=False,
     )
 
+
 def resolve_bug_branch_name(plan: BugPlan) -> str:
     """Resolve o nome canônico da branch de bug (inclui `-w{W}-` quando multi-onda)."""
     slug = re.sub(r"[^a-z0-9\-]+", "-", plan.title.lower()).strip("-")[:30]
@@ -2107,6 +2156,7 @@ def resolve_bug_branch_name(plan: BugPlan) -> str:
     if plan.wave > 1 or plan.depends_on:
         return f"agent/bug-{issue_tag}-w{plan.wave}-{slug}"
     return f"agent/bug-{issue_tag}-{slug}"
+
 
 def publish_bug_pr(
     repo_dir: Path,
@@ -2196,6 +2246,7 @@ def publish_bug_pr(
     num = int(match_num.group(1)) if match_num else None
     return num, out_url, "Pull Request criado com sucesso."
 
+
 def merge_bug_pr_and_close_issue(
     repo_dir: Path,
     plan: BugPlan,
@@ -2255,8 +2306,10 @@ def merge_bug_pr_and_close_issue(
         f"Pull Request #{pr_number} mesclado e Issue #{plan.issue_id} encerrada.",
     )
 
+
 class BugGateBlockedError(ValueError):
     """Exceção disparada quando um bug viola o bloqueio anti-drift ou Gate 2."""
+
 
 def validate_bug_proposal_gate(
     bug_path: Path,
@@ -2290,6 +2343,7 @@ def validate_bug_proposal_gate(
             )
     return True, "OK"
 
+
 def append_regression_scenario_to_req(
     req_file: Path,
     change_id: str,
@@ -2314,6 +2368,7 @@ def append_regression_scenario_to_req(
     )
     return True
 
+
 def collect_bug_req_ids(bug_path: Path) -> list[str]:
     """Coleta lista deduplicada de `REQ-IDs` vinculados ao Change Proposal do bug."""
     proposal = load_change_proposal(bug_path)
@@ -2324,6 +2379,7 @@ def collect_bug_req_ids(bug_path: Path) -> list[str]:
             if cleaned and cleaned not in req_ids:
                 req_ids.append(cleaned)
     return req_ids
+
 
 def persist_bug_rca_and_freeze_waves(
     bug_path: Path,
@@ -2338,6 +2394,7 @@ def persist_bug_rca_and_freeze_waves(
     frontmatter["ishikawa_axis"] = ishikawa_axis
     frontmatter["root_cause_category"] = root_cause_category
     frontmatter["proposed_prevention"] = proposed_prevention
+    frontmatter["finished_at"] = datetime.now(UTC).isoformat()
     waves_raw = frontmatter.get("execution_waves", [])
     if isinstance(waves_raw, list):
         for wave in waves_raw:
@@ -2351,6 +2408,7 @@ def persist_bug_rca_and_freeze_waves(
         render_markdown_with_frontmatter(frontmatter, body),
         encoding="utf-8",
     )
+
 
 def promote_bug_prompts_atomically(
     proposal_prompts: list[str],
@@ -2372,6 +2430,7 @@ def promote_bug_prompts_atomically(
             f"{change_id}: {details}"
         )
     return active_prompts, list(promo_outcome.promoted)
+
 
 def emit_bug_finish_es_telemetry(
     change_id: str,
@@ -2410,6 +2469,7 @@ def emit_bug_finish_es_telemetry(
         proposed_prevention=proposed_prevention,
     )
 
+
 def handle_multi_wave_bug_completion(
     bug_path: Path,
     spec_hub_dir: Path,
@@ -2447,6 +2507,7 @@ def handle_multi_wave_bug_completion(
     )
     return None, list(outcome.updated_paths)
 
+
 def apply_bug_regression_scenario(
     spec_hub_dir: Path,
     primary_capability: str,
@@ -2462,6 +2523,7 @@ def apply_bug_regression_scenario(
             change_id,
             regression_scenario,
         )
+
 
 def validate_bug_finish_gates(
     bug_path: Path,
@@ -2484,6 +2546,7 @@ def validate_bug_finish_gates(
             f"faltam testes @pytest.mark.spec para {', '.join(trace_report.missing_reqs)}."
         )
     return req_ids
+
 
 def finish_bug_proposal(
     bug_path: Path,
