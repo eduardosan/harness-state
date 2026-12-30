@@ -46,6 +46,9 @@ dev = [
 [tool.isort]
 profile = "black"
 
+[tool.ruff.lint]
+extend-select = ["PLC0415"]
+
 [tool.pytest.ini_options]
 markers = [
     "spec(req_id): vincula o teste a um REQ-ID de Living Capability Spec",

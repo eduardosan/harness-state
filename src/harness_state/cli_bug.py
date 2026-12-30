@@ -8,7 +8,26 @@ from typing import Any
 import click
 from rich.console import Console
 
+from harness_state.bug import (
+    BugGateBlockedError,
+    BugPlan,
+    build_gcloud_logging_command,
+    execute_gcloud_log_query,
+    find_active_bug_proposal,
+    finish_bug_proposal,
+    load_cloud_environment_config,
+    plan_unified_bug_proposal,
+    send_bug_telemetry_to_es,
+    validate_bug_proposal_gate,
+)
+from harness_state.capabilities import load_all_capability_nodes
+from harness_state.change_orchestrator import run_change_wave
 from harness_state.cli_spec_hub import resolve_spec_hub_directory
+from harness_state.models import EscapeStage
+from harness_state.prompt_promotion import promote_prompts_to_production
+from harness_state.runtimes.roles import AgentRole, RoleBriefBuilder
+from harness_state.sensors.fail_first import verify_fail_first_red
+from harness_state.spec.lifecycle import load_change_proposal
 
 console = Console()
 
@@ -56,7 +75,6 @@ def bug_plan_cmd(
     cloud_log: Path | None,
 ) -> None:
     """Classifica o defeito (Tipo A/B) e cria `changes/active/BUG-XXX-*.md`."""
-    from harness_state.bug import BugPlan, plan_unified_bug_proposal
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     log_text = (
@@ -103,7 +121,6 @@ def resolve_bug_logs_config(
     dry_run: bool,
 ) -> dict[str, Any]:
     """Resolve configuração GCP/GKE para `harness bug logs`."""
-    from harness_state.bug import load_cloud_environment_config
 
     cloud_config: dict[str, Any] = {}
     if manifest_path is not None:
@@ -133,7 +150,6 @@ def locate_active_bug_for_finish(
     clean_ref: str,
 ) -> tuple[Path | None, Path | None]:
     """Localiza `BUG-XXX.md` ativo e a raiz do spec-hub correspondente."""
-    from harness_state.bug import find_active_bug_proposal
 
     if bug_change is not None and bug_change.is_file():
         resolved_hub = (
@@ -163,10 +179,8 @@ def finish_legacy_bug_issue(
     effective_prevention: str,
 ) -> dict[str, Any]:
     """Conclui fechamento legado de Issue sem `BUG-XXX.md` ativo."""
-    from harness_state.bug import BugPlan, send_bug_telemetry_to_es
 
     if prompts:
-        from harness_state.prompt_promotion import promote_prompts_to_production
 
         promo_outcome = promote_prompts_to_production(prompts)
         if promo_outcome.blocked:
@@ -259,10 +273,6 @@ def bug_logs_cmd(
     output_file: Path | None,
 ) -> None:
     """Consulta logs via GCP Cloud Logging (WIF `roles/logging.viewer`)."""
-    from harness_state.bug import (
-        build_gcloud_logging_command,
-        execute_gcloud_log_query,
-    )
 
     cloud_config = resolve_bug_logs_config(
         manifest_path=manifest_path,
@@ -329,7 +339,6 @@ def bug_verify_repro_cmd(
     repo_dir: Path,
 ) -> None:
     """Comprova falha Fail-First (`Red`) antes de editar `src/`."""
-    from harness_state.sensors.fail_first import verify_fail_first_red
 
     if not test_file.exists():
         raise click.ClickException(f"Arquivo de teste não encontrado: {test_file}")
@@ -367,9 +376,6 @@ def bug_verify_repro_cmd(
 )
 def bug_rca_cmd(bug_ref: str, spec_hub_dir: Path | None) -> None:
     """Gera o brief isolado do `RCA_INVESTIGATOR` com diretrizes e `escape_stage`."""
-    from harness_state.bug import find_active_bug_proposal
-    from harness_state.runtimes.roles import AgentRole, RoleBriefBuilder
-    from harness_state.spec.lifecycle import load_change_proposal
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     bug_path = find_active_bug_proposal(target_hub, bug_ref)
@@ -432,9 +438,6 @@ def bug_run_cmd(
     max_iterations: int,
 ) -> None:
     """Executa o fluxo de bugfix unificado (`BUG-XXX.md`) standalone no harness-state."""
-    from harness_state.bug import find_active_bug_proposal, validate_bug_proposal_gate
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.change_orchestrator import run_change_wave
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     bug_ref = spec_id or target
@@ -575,8 +578,6 @@ def bug_finish_cmd(
     scenario: str,
 ) -> None:
     """Finaliza `BUG-XXX.md` (ou Issue legada) com multi-onda, Langfuse e ES."""
-    from harness_state.bug import BugGateBlockedError, finish_bug_proposal
-    from harness_state.models import EscapeStage
 
     clean_ref = bug_ref.lstrip("#")
     numeric_issue_id = int(clean_ref) if clean_ref.isdigit() else None

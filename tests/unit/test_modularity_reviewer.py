@@ -16,6 +16,7 @@ from harness_state.models import (
 )
 from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
 from harness_state.runtimes.roles import (
+    ROLE_OBJECTIVES,
     ROLE_PERMISSIONS,
     ROLE_TOKEN_BUDGETS,
     AgentRole,
@@ -346,7 +347,6 @@ def test_learner_synthesizes_modularity_must_findings_into_prevention_proposals(
 @pytest.mark.spec("REQ-AR-02")
 def test_all_agent_prompts_are_in_english() -> None:
     """Business Rule: Todos os prompts de agentes, briefs e diretrizes de RCA devem estar em inglês."""
-    from harness_state.runtimes.roles import ROLE_OBJECTIVES
 
     forbidden_pt_markers = (
         "Você é",

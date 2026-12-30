@@ -8,7 +8,59 @@ import click
 from rich.console import Console
 from rich.table import Table
 
+from harness_state import installer
+from harness_state.baseline import (
+    apply_repo_baseline,
+    create_baseline_change_proposal,
+    scan_repo_baseline,
+    scan_workspace_baselines,
+)
+from harness_state.capabilities import (
+    DomainInspector,
+    build_catalog,
+    generate_obsidian_base,
+    load_all_capability_nodes,
+    load_all_requirements,
+    print_map_all_report,
+)
+from harness_state.change_orchestrator import (
+    approve_change_proposal,
+    check_upstream_fork_guard,
+    continue_change_proposal,
+    describe_restricted_repos,
+    finish_change_wave,
+    resolve_change_proposal_path,
+    run_change_wave,
+    verify_change_wave,
+)
+from harness_state.contracts import verify_contracts_against_ast
+from harness_state.learner import (
+    apply_hotspot_proposals,
+    fetch_es_sensor_events,
+    format_learning_proposals_markdown,
+    load_archived_bug_events,
+    synthesize_learning_proposals,
+    write_routed_learning_reports,
+)
+from harness_state.mcp_server import (
+    build_mcp_client_config,
+    create_mcp_server,
+    write_mcp_client_config,
+)
+from harness_state.sensors.drift_sensor import (
+    check_spec_code_drift_for_files,
+    check_traceability,
+    contract_relevant_for_repo,
+    get_git_changed_python_files,
+    has_matching_repo_owner,
+)
+from harness_state.spec.code_to_spec import sync_code_to_spec
 from harness_state.spec.discovery import SpecDiscoveryEngine
+from harness_state.spec.lifecycle import create_change_proposal, load_change_proposal
+from harness_state.workspace_sync import sync_workspace_context
+
+from .hub import init_spec_hub, update_spec_hub
+from .spec.legacy_migration import migrate_legacy_spec_hub
 
 console = Console()
 
@@ -94,10 +146,6 @@ def render_capability_tree(spec_hub_dir: Path) -> None:
     Args:
         spec_hub_dir: Raiz do `<project>-spec-hub`.
     """
-    from harness_state.capabilities import (
-        load_all_capability_nodes,
-        load_all_requirements,
-    )
 
     cap_nodes = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
     req_specs = [req for req, _ in load_all_requirements(spec_hub_dir)]
@@ -145,10 +193,6 @@ def render_capability_detail(spec_hub_dir: Path, capability_id: str) -> None:
     Raises:
         click.ClickException: Quando a capability não é encontrada.
     """
-    from harness_state.capabilities import (
-        load_all_capability_nodes,
-        load_all_requirements,
-    )
 
     cap_nodes = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
     target = next((c for c in cap_nodes if c.capability_id == capability_id), None)
@@ -219,7 +263,6 @@ def cap_show_cmd(capability_id: str, spec_hub_dir: Path | None) -> None:
 )
 def cap_build_catalog_cmd(spec_hub_dir: Path | None, with_dashboard: bool) -> None:
     """Gera deterministicamente catalog.yaml (e opcionalmente Dashboard.base)."""
-    from harness_state.capabilities import build_catalog, generate_obsidian_base
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     catalog = build_catalog(target_hub, write_file=True)
@@ -245,11 +288,6 @@ def warn_restricted_capability_owners(
     """
     if allow_upstream_fork or not (target_hub / "manifest.yaml").is_file():
         return
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.change_orchestrator import (
-        check_upstream_fork_guard,
-        describe_restricted_repos,
-    )
 
     capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
     target_cap = next(
@@ -306,7 +344,6 @@ def cap_change_cmd(
     allow_upstream_fork: bool = False,
 ) -> None:
     """Descobre requisitos existentes e cria um Change Proposal em changes/active/."""
-    from harness_state.spec.lifecycle import create_change_proposal
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     warn_restricted_capability_owners(capability_id, target_hub, allow_upstream_fork)
@@ -357,7 +394,6 @@ def cap_check_traceability_cmd(
     repo_dir: Path,
 ) -> None:
     """Valida cobertura `@pytest.mark.spec` para os REQ-IDs informados."""
-    from harness_state.sensors.drift_sensor import check_traceability
 
     report = check_traceability(list(req_ids), repo_dir)
     for req_id, refs in sorted(report.covered_reqs.items()):
@@ -388,12 +424,6 @@ def cap_verify_contracts_cmd(
     spec_hub_dir: Path | None,
 ) -> None:
     """Valida contratos públicos das Living Capabilities contra a AST real."""
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.contracts import verify_contracts_against_ast
-    from harness_state.sensors.drift_sensor import (
-        contract_relevant_for_repo,
-        has_matching_repo_owner,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
@@ -424,12 +454,6 @@ def run_drift_check_cli(
     base_ref: str | None,
 ) -> None:
     """Executa checagem AST Drift (completa ou escopada ao diff/staged)."""
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.sensors.drift_sensor import (
-        check_spec_code_drift_for_files,
-        get_git_changed_python_files,
-    )
-    from harness_state.spec.lifecycle import load_change_proposal
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
@@ -651,8 +675,6 @@ def sync_code_to_spec_cmd(
     json_output: bool,
 ) -> None:
     """Extrai assinaturas reais da AST e gera/anexa emenda no spec-hub."""
-    from harness_state.sensors.drift_sensor import get_git_changed_python_files
-    from harness_state.spec.code_to_spec import sync_code_to_spec
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     changed_files: list[str] | None = None
@@ -701,7 +723,6 @@ def mcp_group() -> None:
 )
 def mcp_serve_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
     """Inicia o servidor JSON-RPC 2.0 `harness-mcp` sobre stdio."""
-    from harness_state.mcp_server import create_mcp_server
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     server = create_mcp_server(target_hub, workspace_root)
@@ -723,7 +744,6 @@ def mcp_serve_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
 )
 def mcp_list_tools_cmd(spec_hub_dir: Path | None, workspace_root: Path) -> None:
     """Lista as tools registradas no servidor local `harness-mcp`."""
-    from harness_state.mcp_server import create_mcp_server
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     server = create_mcp_server(target_hub, workspace_root)
@@ -787,10 +807,6 @@ def mcp_config_cmd(
     stdout: bool,
 ) -> None:
     """Gera a configuração JSON canônica do servidor `harness-mcp`."""
-    from harness_state.mcp_server import (
-        build_mcp_client_config,
-        write_mcp_client_config,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     if stdout:
@@ -871,14 +887,6 @@ def learn_synthesize_cmd(
     json_output: bool,
 ) -> None:
     """Sintetiza propostas priorizadas (1=sensor -> 4=role_brief) para PRs HITL."""
-    from harness_state.learner import (
-        apply_hotspot_proposals,
-        fetch_es_sensor_events,
-        format_learning_proposals_markdown,
-        load_archived_bug_events,
-        synthesize_learning_proposals,
-        write_routed_learning_reports,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     sensor_events: list[dict[str, Any]] = []
@@ -929,8 +937,6 @@ def change_status_cmd(
     json_output: bool,
 ) -> None:
     """Exibe status e ondas de um `ChangeProposal`."""
-    from harness_state.change_orchestrator import resolve_change_proposal_path
-    from harness_state.spec.lifecycle import load_change_proposal
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     change_path = resolve_change_proposal_path(change_ref, target_hub)
@@ -971,10 +977,6 @@ def change_approve_cmd(
     spec_hub_repo: str,
 ) -> None:
     """Aprova um `ChangeProposal` no Gate 2 e emite `.harness/spec-lock.json`."""
-    from harness_state.change_orchestrator import (
-        approve_change_proposal,
-        resolve_change_proposal_path,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     change_path = resolve_change_proposal_path(change_ref, target_hub)
@@ -1037,10 +1039,6 @@ def change_run_cmd(
     allow_upstream_fork: bool = False,
 ) -> None:
     """Executa uma onda aprovada de `ChangeProposal` via `PydanticCoderRunner`."""
-    from harness_state.change_orchestrator import (
-        resolve_change_proposal_path,
-        run_change_wave,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     change_path = resolve_change_proposal_path(change_ref, target_hub)
@@ -1087,10 +1085,6 @@ def change_verify_cmd(
     json_output: bool,
 ) -> None:
     """Executa Traceability, Contract-to-AST e AST Drift para uma onda local."""
-    from harness_state.change_orchestrator import (
-        resolve_change_proposal_path,
-        verify_change_wave,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     change_path = resolve_change_proposal_path(change_ref, target_hub)
@@ -1141,10 +1135,6 @@ def change_continue_cmd(
     no_fail_first: bool,
 ) -> None:
     """Desbloqueia ondas prontas após `FROZEN` e retoma execução."""
-    from harness_state.change_orchestrator import (
-        continue_change_proposal,
-        resolve_change_proposal_path,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     change_path = resolve_change_proposal_path(change_ref, target_hub)
@@ -1173,10 +1163,6 @@ def change_finish_cmd(
     wave: int | None,
 ) -> None:
     """Congela uma onda concluída (`FROZEN`) ou consolida o `ChangeProposal` no Gate 5."""
-    from harness_state.change_orchestrator import (
-        finish_change_wave,
-        resolve_change_proposal_path,
-    )
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     change_path = resolve_change_proposal_path(change_ref, target_hub)
@@ -1231,7 +1217,6 @@ def hub_init_cmd(
     with_superpowers: bool,
 ) -> None:
     """Instancia um novo Spec Hub federado em <path>."""
-    from .hub import init_spec_hub
 
     init_spec_hub(
         path=path,
@@ -1281,7 +1266,6 @@ def hub_update_cmd(
     skip_workflows: bool,
 ) -> None:
     """Atualiza os workflows thin callers e sensores de um Spec Hub existente."""
-    from .hub import update_spec_hub
 
     update_spec_hub(
         path=path,
@@ -1340,7 +1324,6 @@ def hub_migrate_cmd(
     json_output: bool,
 ) -> None:
     """Converte um spec-hub legado (`capability.yaml` + `specs/SPEC-*.md`) para SDD v2."""
-    from .spec.legacy_migration import migrate_legacy_spec_hub
 
     prefix_map: dict[str, str] = {}
     for entry in req_prefixes:
@@ -1418,7 +1401,6 @@ def install_cmd(
 ) -> None:
     """Instala templates de harness, skills de hub/spoke e Superpowers."""
     if workspace_only:
-        from harness_state.workspace_sync import sync_workspace_context
 
         ws_res = sync_workspace_context(
             workspace_root=project_path,
@@ -1434,9 +1416,8 @@ def install_cmd(
         )
         return
 
-    from harness_state.installer import install_module_harness
 
-    res = install_module_harness(
+    res = installer.install_module_harness(
         project_path,
         with_superpowers=False if ci else with_superpowers,
         spec_hub_dir=spec_hub_dir,
@@ -1516,7 +1497,6 @@ def workspace_sync_cmd(
     json_output: bool,
 ) -> None:
     """Sincroniza instruções, skills multi-linguagem, agentes e configs MCP no workspace."""
-    from harness_state.workspace_sync import sync_workspace_context
 
     result = sync_workspace_context(
         workspace_root=workspace_path,
@@ -1613,7 +1593,6 @@ def baseline_status_cmd(
     json_output: bool,
 ) -> None:
     """Executa diagnóstico 0-token de modularização e harness da linguagem."""
-    from harness_state.baseline import scan_repo_baseline, scan_workspace_baselines
 
     reports = (
         [scan_repo_baseline(repo_path, include_restricted=include_restricted)]
@@ -1699,7 +1678,6 @@ def baseline_plan_cmd(
     json_output: bool,
 ) -> None:
     """Gera um Change Proposal (`CHG-XXX`) em ondas para repos sem baseline."""
-    from harness_state.baseline import create_baseline_change_proposal
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     plan = create_baseline_change_proposal(
@@ -1779,7 +1757,6 @@ def baseline_apply_cmd(
     json_output: bool,
 ) -> None:
     """Instala harness da linguagem, valida sensores e certifica `.harness/baseline.json`."""
-    from harness_state.baseline import apply_repo_baseline
 
     result = apply_repo_baseline(
         repo_dir=repo_path,
@@ -1817,7 +1794,6 @@ def baseline_apply_cmd(
 )
 def map_all_cmd(spec_hub_dir: Path | None, workspace_root: Path | None) -> None:
     """Mapeia e sincroniza o grafo de produtos, capacidades e contratos de todo o ecossistema."""
-    from harness_state.capabilities import DomainInspector, print_map_all_report
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     inspector = DomainInspector()

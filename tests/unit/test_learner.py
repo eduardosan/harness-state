@@ -1,6 +1,7 @@
 """Testes unitários para o motor de melhoria contínua harness_state.learner (REQ-BL-02)."""
 
 import json
+import urllib.request
 from pathlib import Path
 from typing import Self
 
@@ -10,8 +11,11 @@ from click.testing import CliRunner
 from harness_state.cli import main
 from harness_state.learner import (
     apply_hotspot_flag,
+    apply_hotspot_proposals,
+    fetch_es_sensor_events,
     load_archived_bug_events,
     synthesize_learning_proposals,
+    write_routed_learning_reports,
 )
 from harness_state.models import EscapeStage
 
@@ -163,13 +167,7 @@ def test_learner_es_fetch_hotspots_and_routed_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Business Rule: learner deve converter agregações ES, aplicar hotspot e gravar relatórios por repositório alvo."""
-    import urllib.request
 
-    from harness_state.learner import (
-        apply_hotspot_proposals,
-        fetch_es_sensor_events,
-        write_routed_learning_reports,
-    )
 
     cap_dir = tmp_path / "capabilities" / "quality-gates"
     cap_dir.mkdir(parents=True)

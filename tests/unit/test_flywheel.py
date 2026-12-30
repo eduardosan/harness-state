@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from click.testing import CliRunner
 
+from harness_state.cli import main
 from harness_state.flywheel import (
     FLYWHEEL_WORKFLOW_NAMES,
     check_flywheel_status,
@@ -226,9 +228,7 @@ def test_cli_flywheel_update_supports_no_sync_flag_and_warns_legacy_workflows(
     tmp_path: Path,
 ) -> None:
     """Business Rule: `harness flywheel update --no-sync` funciona sem uv.lock e alerta sobre workflows legados órfãos."""
-    from click.testing import CliRunner
 
-    from harness_state.cli import main
 
     target = tmp_path / "cli-flywheel"
     init_flywheel(target, harness_ref="main")

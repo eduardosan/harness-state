@@ -11,6 +11,7 @@ from harness_state.spec.lifecycle import (
     extract_yaml_frontmatter,
     load_change_proposal,
     render_markdown_with_frontmatter,
+    resolve_spec_file_path,
 )
 
 __all__ = [
@@ -169,10 +170,6 @@ def check_spec_gate_approval(
     Returns:
         Tupla contendo `(is_approved, status_string, resolved_path)`.
     """
-    from harness_state.spec.lifecycle import (
-        extract_yaml_frontmatter,
-        resolve_spec_file_path,
-    )
 
     spec_file = resolve_spec_file_path(
         spec_target=spec_target,

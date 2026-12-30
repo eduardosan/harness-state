@@ -1,24 +1,33 @@
 """Testes unitários para o módulo de ciclo de vida de bugs guiado por SDD."""
 
 import json
+import json as json_mod
+import urllib.request
 from pathlib import Path
 from typing import Any, Self
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 
 from harness_state.agents import AgentRunner, DetectedAgent
 from harness_state.bug import (
+    BugGateBlockedError,
     BugPlan,
     StateBackendUnavailableError,
     build_bug_feedback_prompt,
     build_bug_fix_prompt,
     build_gcloud_logging_command,
+    classify_bug_against_capability,
     compile_bug_issue_markdown,
+    create_bug_proposal,
     create_github_bug_issue,
     elicit_bug_plan_with_llm,
+    ensure_bug_plan_has_prompts,
     ensure_state_backends_available,
     extract_log_query_context_with_llm,
+    find_active_bug_proposal,
+    finish_bug_proposal,
     generate_test_file_from_plan,
     infer_spoke_from_prompt_heuristic,
     interactive_fetch_cloud_logs,
@@ -26,6 +35,7 @@ from harness_state.bug import (
     load_cloud_environment_config,
     merge_bug_pr_and_close_issue,
     parse_bug_issue_markdown,
+    plan_unified_bug_proposal,
     publish_bug_pr,
     record_bug_state_in_redis,
     refine_bug_plan_with_llm,
@@ -38,7 +48,15 @@ from harness_state.bug import (
     send_bug_telemetry_to_es,
     update_github_bug_issue,
     update_github_issue_status_label,
+    validate_bug_proposal_gate,
 )
+from harness_state.capabilities import load_all_capability_nodes
+from harness_state.models import BugClassification, EscapeStage, ExecutionWave
+from harness_state.sensors.prompt_sensor import (
+    PromptGovernanceSensor,
+    pull_prompts_from_langfuse_ssot,
+)
+from harness_state.spec.lifecycle import load_change_proposal
 
 
 class FlakyRedisFactory:
@@ -1305,7 +1323,6 @@ def test_pull_prompts_from_langfuse_ssot_empty_target_prompts_does_not_pull(
     tmp_path: Path,
 ) -> None:
     """Business Rule: target_prompts vazio não puxa nenhum prompt do SSOT."""
-    from harness_state.sensors.prompt_sensor import pull_prompts_from_langfuse_ssot
 
     mock_mgr = MagicMock(is_configured=True)
     pulled = pull_prompts_from_langfuse_ssot(
@@ -1439,7 +1456,6 @@ def test_ensure_bug_plan_has_prompts_auto_discovers_for_ai_agent(
     tmp_path: Path,
 ) -> None:
     """Business Rule: 'ensure_bug_plan_has_prompts' descobre prompts em ai-agent."""
-    from harness_state.bug import BugPlan, ensure_bug_plan_has_prompts
 
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -1477,7 +1493,6 @@ def test_ensure_bug_plan_has_prompts_auto_discovers_for_ai_agent(
 
 def test_elicit_bug_plan_with_llm_preserves_and_extracts_prompts() -> None:
     """Business Rule: 'elicit_bug_plan_with_llm' extrai 'prompts' do JSON do modelo."""
-    from harness_state.bug import elicit_bug_plan_with_llm
 
     mock_json = {
         "title": "fix(customer-support-vehicles): erro na instrução de busca",
@@ -1504,7 +1519,6 @@ def test_elicit_bug_plan_with_llm_preserves_and_extracts_prompts() -> None:
 
 def test_refine_bug_plan_with_llm_preserves_existing_prompts() -> None:
     """Business Rule: 'refine_bug_plan_with_llm' preserva prompts existentes."""
-    from harness_state.bug import BugPlan, refine_bug_plan_with_llm
 
     current = BugPlan(
         title="[Bug] Erro no bot",
@@ -1540,7 +1554,6 @@ def test_refine_bug_plan_with_llm_preserves_existing_prompts() -> None:
 
 def test_prompt_sensor_validate_accepts_dict_prompts(tmp_path: Path) -> None:
     """Business Rule: 'PromptGovernanceSensor.validate' suporta metadados."""
-    from harness_state.sensors.prompt_sensor import PromptGovernanceSensor
 
     spoke_dir = tmp_path / "spoke"
     spoke_dir.mkdir()
@@ -1568,8 +1581,6 @@ def test_prompt_sensor_validate_accepts_dict_prompts(tmp_path: Path) -> None:
 
 def test_refine_bug_plan_with_pydantic_coder_agent() -> None:
     """Business Rule: refine_bug_plan_with_llm deve executar com pydantic-coder via AgentRunner."""
-    from harness_state.agents import DetectedAgent
-    from harness_state.bug import BugPlan, refine_bug_plan_with_llm
 
     agent = DetectedAgent(
         id="pydantic-coder",
@@ -1610,7 +1621,6 @@ def test_refine_bug_plan_with_pydantic_coder_agent() -> None:
 
 def setup_bug_lifecycle_hub(tmp_path: Path) -> tuple[Path, Path]:
     """Cria spec-hub e repo Python mínimos para testes do ciclo unificado BUG-XXX."""
-    import yaml
 
     hub_dir = tmp_path / "demo-spec-hub"
     repo_dir = tmp_path / "demo-repo"
@@ -1689,13 +1699,6 @@ def setup_bug_lifecycle_hub(tmp_path: Path) -> tuple[Path, Path]:
 @pytest.mark.bug("ISSUE-101")
 def test_bug_type_a_adds_regression_scenario_without_gate2(tmp_path: Path) -> None:
     """Business Rule: Bug Tipo A sem alteração contratual dispensa Gate 2 e consolida cenário de regressão."""
-    from harness_state.bug import (
-        classify_bug_against_capability,
-        create_bug_proposal,
-        finish_bug_proposal,
-    )
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.models import BugClassification, EscapeStage, ExecutionWave
 
     hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
     caps = [cap for cap, _ in load_all_capability_nodes(hub_dir)]
@@ -1754,14 +1757,6 @@ def test_bug_type_a_adds_regression_scenario_without_gate2(tmp_path: Path) -> No
 @pytest.mark.bug("ISSUE-102")
 def test_bug_type_a_blocked_if_public_contract_changes(tmp_path: Path) -> None:
     """Business Rule: Bug Tipo A deve ser bloqueado e exigir promoção para type_b_spec_gap se contrato público mudar."""
-    from harness_state.bug import (
-        BugGateBlockedError,
-        create_bug_proposal,
-        finish_bug_proposal,
-        validate_bug_proposal_gate,
-    )
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.models import BugClassification, EscapeStage, ExecutionWave
 
     hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
     # Altera assinatura pública violando o contrato catalogado
@@ -1809,13 +1804,6 @@ def test_bug_type_a_blocked_if_public_contract_changes(tmp_path: Path) -> None:
 @pytest.mark.bug("ISSUE-103")
 def test_bug_type_b_requires_gate2_before_fixing(tmp_path: Path) -> None:
     """Business Rule: Bug Tipo B (lacuna de spec) deve exigir aprovação humana no Gate 2 antes de prosseguir."""
-    from harness_state.bug import (
-        classify_bug_against_capability,
-        create_bug_proposal,
-        validate_bug_proposal_gate,
-    )
-    from harness_state.capabilities import load_all_capability_nodes
-    from harness_state.models import BugClassification, ExecutionWave
 
     hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
     caps = [cap for cap, _ in load_all_capability_nodes(hub_dir)]
@@ -1860,9 +1848,6 @@ def test_bug_type_b_requires_gate2_before_fixing(tmp_path: Path) -> None:
 @pytest.mark.bug("ISSUE-104")
 def test_bug_finish_emits_escape_stage_and_consolidates(tmp_path: Path) -> None:
     """Business Rule: finish_bug_proposal deve persistir escape_stage/RCA no arquivo arquivado e emitir telemetria."""
-    from harness_state.bug import create_bug_proposal, finish_bug_proposal
-    from harness_state.models import BugClassification, EscapeStage, ExecutionWave
-    from harness_state.spec.lifecycle import load_change_proposal
 
     hub_dir, repo_dir = setup_bug_lifecycle_hub(tmp_path)
     emitted_events: list[dict[str, object]] = []
@@ -1914,12 +1899,6 @@ def test_bug_finish_emits_escape_stage_and_consolidates(tmp_path: Path) -> None:
 @pytest.mark.spec("REQ-BL-01")
 def test_plan_unified_bug_and_find_active_proposal(tmp_path: Path) -> None:
     """Business Rule: plan_unified_bug_proposal classifica o bug e find_active_bug_proposal localiza por change_id."""
-    from harness_state.bug import (
-        BugPlan,
-        find_active_bug_proposal,
-        plan_unified_bug_proposal,
-    )
-    from harness_state.models import BugClassification
 
     hub_dir = tmp_path / "hub"
     cap_dir = hub_dir / "capabilities" / "billing"
@@ -1970,7 +1949,6 @@ class RecordingUrlopen:
         self.body: dict[str, object] = {}
 
     def __call__(self, req: object, timeout: int = 4) -> DummyTelemetryResp:
-        import json as json_mod
 
         raw_data = getattr(req, "data", b"{}")
         if isinstance(raw_data, bytes):
@@ -1983,9 +1961,7 @@ def test_send_bug_telemetry_includes_rca_fields(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Business Rule: send_bug_telemetry_to_es deve incluir escape_stage, ishikawa_axis, root_cause_category e proposed_prevention."""
-    import urllib.request
 
-    from harness_state.bug import BugPlan, send_bug_telemetry_to_es
 
     recorder = RecordingUrlopen()
     monkeypatch.setenv("HOME", str(tmp_path))

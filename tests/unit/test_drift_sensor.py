@@ -17,6 +17,7 @@ from harness_state.models import (
 )
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift,
+    check_spec_code_drift_for_files,
     check_traceability,
 )
 
@@ -432,7 +433,6 @@ def test_traceability_collects_class_level_spec_marker(tmp_path: Path) -> None:
 @pytest.mark.spec("REQ-QG-02")
 def test_drift_for_files_ignores_legacy_unowned_modules(tmp_path: Path) -> None:
     """Business Rule: check_spec_code_drift_for_files deve ignorar UNOWNED_CODE fora de changed_files (boy scout)."""
-    from harness_state.sensors.drift_sensor import check_spec_code_drift_for_files
 
     write_sample_repo(tmp_path, "def legacy_fn() -> int:\n    return 1\n", "src/pkg/legacy.py")
     write_sample_repo(tmp_path, "def owned_fn(x: int) -> int:\n    return x\n", "src/pkg/owned.py")

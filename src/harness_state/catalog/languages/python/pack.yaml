@@ -13,6 +13,7 @@ ast_sensors:
   - PYF005
   - PYF006
   - PYF007
+  - PYF008
   - complexipy
 idiom_reviewer_groups:
   - A

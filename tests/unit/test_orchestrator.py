@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from harness_state.agents import DetectedAgent
 from harness_state.client import InMemoryStateStore
 from harness_state.judge import JudgeEvaluation
 from harness_state.models import SpecRun, SubTask, TaskState
@@ -246,7 +247,6 @@ def test_closure_gate_blocks_when_judge_rejects(tmp_path: Path) -> None:
 
 def test_orchestrator_executa_tarefa_com_pydantic_coder(tmp_path: Path) -> None:
     """Business Rule: orchestrator deve executar o loop agente-sensores com pydantic-coder."""
-    from harness_state.agents import DetectedAgent
 
     agent = DetectedAgent(
         id="pydantic-coder",

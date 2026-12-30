@@ -8,7 +8,9 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from harness_state.installer import get_catalog_root
 from harness_state.models import ChangeProposal, EscapeStage
+from harness_state.runtimes.llm_tiers import is_ollama_provider_name
 from harness_state.sensors.modularity_sensor import (
     ModularitySensorReport,
     ModularityThresholds,
@@ -377,7 +379,6 @@ def evaluate_idiom_review_trigger(
 
 def resolve_default_rca_guidelines_path() -> Path | None:
     """Localiza `rca_guidelines.md` empacotado em `catalog/prompts/` (ou fallback legado)."""
-    from harness_state.installer import get_catalog_root
 
     packaged = get_catalog_root() / "prompts" / "rca_guidelines.md"
     if packaged.is_file():
@@ -580,7 +581,6 @@ class RoleBriefBuilder:
         Returns:
             Brief estruturado em Markdown pronto para execução do papel.
         """
-        from harness_state.runtimes.llm_tiers import is_ollama_provider_name
 
         permission = ROLE_PERMISSIONS[role]
         apply_budget = (

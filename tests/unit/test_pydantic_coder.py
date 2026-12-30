@@ -3,7 +3,10 @@
 from pathlib import Path
 
 import pytest
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
 
+from harness_state.mcp_server import create_mcp_server
 from harness_state.models import SubTask
 from harness_state.runtimes.pydantic_coder import (
     PydanticCoderConfig,
@@ -128,7 +131,6 @@ async def test_pydantic_coder_attaches_mcp_server_for_in_process_tools(
     tmp_path: Path,
 ) -> None:
     """Business Rule: PydanticCoderRunner expõe tools MCP no brief e usa run_sensors."""
-    from harness_state.mcp_server import create_mcp_server
 
     hub_dir = tmp_path / "demo-spec-hub"
     (hub_dir / "capabilities").mkdir(parents=True)
@@ -168,7 +170,6 @@ class RecordingFunctionModelResponder:
         self.calls: list[str] = []
 
     def __call__(self, messages: list[object], _info: object) -> object:
-        from pydantic_ai.messages import ModelResponse, TextPart
 
         last_msg = messages[-1]
         parts = getattr(last_msg, "parts", [])
@@ -193,7 +194,6 @@ class MustFindingRoleExecutor:
 @pytest.mark.spec("REQ-AR-02")
 def test_pydantic_coder_runs_real_pydantic_ai_model_override(tmp_path: Path) -> None:
     """Business Rule: Com model_override/live_execution, PydanticCoderRunner executa pydantic_ai.Agent real sem stub."""
-    from pydantic_ai.models.function import FunctionModel
 
     responder = RecordingFunctionModelResponder()
     spec_path = tmp_path / "CHG-005.md"

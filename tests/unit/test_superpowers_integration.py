@@ -8,7 +8,10 @@ from harness_state.installer import (
     install_agent_guidelines,
     install_module_harness,
 )
-from harness_state.superpowers import install_superpowers_from_upstream
+from harness_state.superpowers import (
+    get_default_superpowers_cache_dir,
+    install_superpowers_from_upstream,
+)
 
 
 def test_install_module_harness_ci_mode_keeps_agent_context(tmp_path: Path) -> None:
@@ -280,7 +283,6 @@ def test_cache_dir_env_canonica_com_patrocinio_da_legada(monkeypatch) -> None:
     `FLYWHEEL_SUPERPOWERS_CACHE_DIR` segue aceita como fallback de compat;
     sem nenhuma, o default do pacote é `~/.cache/harness-state/superpowers`.
     """
-    from harness_state.superpowers import get_default_superpowers_cache_dir
 
     monkeypatch.setenv("HARNESS_SUPERPOWERS_CACHE_DIR", "/cache/canonico")
     monkeypatch.setenv("FLYWHEEL_SUPERPOWERS_CACHE_DIR", "/cache/legada")

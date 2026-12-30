@@ -1,6 +1,7 @@
 """Testes unitários da heurística LLM `opencode -> openrouter -> ollama` e multi-agente."""
 
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -8,6 +9,7 @@ from harness_state.bug import BugPlan, generate_test_file_from_plan
 from harness_state.installer import install_agent_guidelines, install_claude_agents
 from harness_state.judge import (
     MAX_FUNC_STAGE_SPEC_CHARS,
+    build_judge_evaluation_stages,
     compact_diff_for_functional_stage,
     compact_spec_for_functional_stage,
 )
@@ -195,9 +197,7 @@ def test_build_judge_evaluation_stages_default_three_tier_chain_and_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Business Rule: No modo padrão, Judge tenta opencode -> openrouter -> ollama e aplica budget só no ollama."""
-    from unittest.mock import MagicMock, patch
 
-    from harness_state.judge import build_judge_evaluation_stages
 
     monkeypatch.setenv("OPENCODE_API_KEY", "oc-key")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")

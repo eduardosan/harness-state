@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import json
+from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,10 @@ from rich.console import Console
 from rich.table import Table
 
 from harness_state.agents import AgentDetector, AgentSelector, DetectedAgent
+from harness_state.change_orchestrator import (
+    check_upstream_fork_guard,
+    describe_restricted_repos,
+)
 from harness_state.cli_bug import (
     bug_finish_cmd,
     bug_group,
@@ -88,6 +93,7 @@ from harness_state.models import SpecRun, SubTask, TaskState
 from harness_state.orchestrator import HarnessOrchestrator, parse_spec_with_waves
 from harness_state.spec.discovery import SpecDiscoveryEngine
 from harness_state.spec.evolution import SpecEvolutionEngine
+from harness_state.spec.fanout import sync_spoke_spec_to_hub
 from harness_state.spec.lifecycle import (
     approve_spec,
     create_spec_draft,
@@ -579,10 +585,6 @@ def enforce_plan_upstream_fork_guard(
     manifest_path = resolve_plan_manifest_path(spec_file, manifest_file, specs_dir)
     if manifest_path is None:
         return
-    from harness_state.change_orchestrator import (
-        check_upstream_fork_guard,
-        describe_restricted_repos,
-    )
 
     planned_repos = [task.repo for task in parsed_subtasks.values() if task.repo]
     blocked = check_upstream_fork_guard(
@@ -728,7 +730,6 @@ def list_available_plugins() -> list[Any]:
     Returns:
         Lista de entry points registrados (vazia quando nenhum plugin).
     """
-    from importlib.metadata import entry_points
 
     return list(entry_points(group="harness.plugins"))
 
@@ -1429,7 +1430,6 @@ def spec_sync_hub_cmd(
     workspace_root: Path | None,
 ) -> None:
     """Sincroniza sub-spec do spoke de volta para o spec-hub mestre."""
-    from harness_state.spec.fanout import sync_spoke_spec_to_hub
 
     outcome = sync_spoke_spec_to_hub(
         spoke_spec_path=repo_spec_path,

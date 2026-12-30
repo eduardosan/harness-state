@@ -6,6 +6,28 @@ from pathlib import Path
 import click
 from rich.console import Console
 
+from harness_state.audit import audit_sensitive_data
+from harness_state.config import (
+    ConfigurationError,
+    apply_config_to_environment,
+    load_harness_config,
+)
+from harness_state.judge import evaluate_local_diff
+from harness_state.release import (
+    compute_next_release_tag,
+    get_repo_declared_version,
+    get_repo_latest_release_tag,
+)
+from harness_state.sensors.ast_sensor import AstSensor, collect_paths
+from harness_state.sensors.complexity_sensor import run_complexity_sensor
+
+from .flywheel import (
+    check_flywheel_status,
+    init_flywheel,
+    update_all_flywheels,
+    update_flywheel,
+)
+
 console = Console()
 
 __all__ = [
@@ -62,7 +84,6 @@ def judge_cmd(
     base_ref: str | None,
 ) -> None:
     """Executa o LLM-as-a-Judge canônico ou a auto-avaliação local."""
-    from harness_state.judge import evaluate_local_diff
 
     if local:
         eval_result = evaluate_local_diff(
@@ -119,7 +140,6 @@ def flywheel_init(
     Cria estrutura de pastas, pyproject.toml com dependências,
     workflows CI thin callers e config.yaml inicial.
     """
-    from .flywheel import init_flywheel
 
     init_flywheel(path, version=version, config_file=config, harness_ref=harness_ref)
 
@@ -154,7 +174,6 @@ def flywheel_update(
     sync_deps: bool,
 ) -> None:
     """Atualiza um Flywheel existente: regenera workflows thin callers, bump de versões e valida imports."""
-    from .flywheel import update_flywheel
 
     update_flywheel(
         path,
@@ -168,7 +187,6 @@ def flywheel_update(
 @click.argument("path", type=click.Path(path_type=Path))
 def flywheel_status(path: Path) -> None:
     """Mostra health check do flywheel: versões instaladas vs disponíveis, validação de imports."""
-    from .flywheel import check_flywheel_status
 
     check_flywheel_status(path)
 
@@ -185,7 +203,6 @@ def flywheel_status(path: Path) -> None:
 )
 def flywheel_update_all(dry_run: bool, strategy: str, only: str | None) -> None:
     """Atualiza todos os flywheels configurados no config.yaml com release automático."""
-    from .flywheel import update_all_flywheels
 
     update_all_flywheels(
         dry_run=dry_run, strategy=only or None, strategy_semver=strategy
@@ -207,11 +224,6 @@ def flywheel_update_all(dry_run: bool, strategy: str, only: str | None) -> None:
 )
 def setup_cmd(project_path: Path, ci: bool) -> None:
     """Gera e valida o config.yaml do Harness a partir do ambiente ou local."""
-    from harness_state.config import (
-        ConfigurationError,
-        apply_config_to_environment,
-        load_harness_config,
-    )
 
     try:
         if project_path.suffix in (".yaml", ".yml"):
@@ -248,7 +260,6 @@ def setup_cmd(project_path: Path, ci: bool) -> None:
 )
 def config_cmd(project_path: Path, config_file: Path | None) -> None:
     """Exibe resumo sanitizado da configuração ativa do Harness."""
-    from harness_state.config import load_harness_config
 
     cfg, cfg_path = load_harness_config(
         project_root=project_path,
@@ -281,11 +292,6 @@ def config_cmd(project_path: Path, config_file: Path | None) -> None:
 )
 def release_cmd(repo_dir: Path, strategy: str) -> None:
     """Calcula ou emite a próxima release semântica do repositório."""
-    from harness_state.release import (
-        compute_next_release_tag,
-        get_repo_declared_version,
-        get_repo_latest_release_tag,
-    )
 
     latest_tag = get_repo_latest_release_tag(repo_dir) or get_repo_declared_version(
         repo_dir
@@ -315,7 +321,6 @@ def release_cmd(repo_dir: Path, strategy: str) -> None:
 )
 def audit_cmd(project_path: Path, check_sensitive: bool) -> None:
     """Audita repositório quanto a dados sensíveis e conformidade."""
-    from harness_state.audit import audit_sensitive_data
 
     if check_sensitive:
         offenders = audit_sensitive_data(project_path.resolve())
@@ -339,8 +344,6 @@ def run_local_verify(project_root: Path) -> bool:
     Returns:
         True se todas as verificações foram bem-sucedidas, False caso contrário.
     """
-    from harness_state.sensors.ast_sensor import AstSensor, collect_paths
-    from harness_state.sensors.complexity_sensor import run_complexity_sensor
 
     console.print(f"[bold blue]Iniciando verificação estática em {project_root}...[/bold blue]")
     passed = True

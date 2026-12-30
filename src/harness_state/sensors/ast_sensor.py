@@ -15,6 +15,9 @@ Verifica regras que o ``ruff`` nao cobre:
 * ``PYF005``: blocos try...except aninhados sao proibidos.
 * ``PYF006``: e proibido envolver imports em blocos try...except.
 * ``PYF007``: prefixo '_' e estritamente proibido fora de classes.
+* ``PYF008``: imports locais dentro de funcoes/metodos sao proibidos
+  (PEP 8 / ``PLC0415``); excecoes justificadas contra diretivas PEP exigem
+  ``# noqa: PYF008`` (ou ``# noqa: PLC0415``) validado pelo revisor.
 
 A saida segue o formato do ``ruff`` (``arquivo:linha:coluna: CODIGO mensagem``)
 para ser interpretada pelo ``format_feedback.sh``.
@@ -176,6 +179,299 @@ def pyf007_violation(line: int, col_offset: int) -> Violation:
     )
 
 
+def has_pyf008_noqa(lines: list[str], lineno: int) -> bool:
+    """Indica se a linha contem supressao explicita `# noqa:` para PYF008/PLC0415.
+
+    Args:
+        lines: Linhas do codigo fonte original.
+        lineno: Numero da linha (1-indexed).
+
+    Returns:
+        True quando houver `# noqa:` contendo PYF008 ou PLC0415.
+    """
+    if lineno < 1 or lineno > len(lines):
+        return False
+    line_text = lines[lineno - 1]
+    if "# noqa:" not in line_text:
+        return False
+    comment_tail = line_text.split("# noqa:", 1)[1].upper()
+    return "PYF008" in comment_tail or "PLC0415" in comment_tail
+
+
+def check_pyf001_nested_functions(
+    node: ast.AST, parent_map: dict[ast.AST, ast.AST]
+) -> list[Violation]:
+    """Detecta funcoes aninhadas proibidas (PYF001).
+
+    Inspeciona filhos diretos de ``FunctionDef`` / ``AsyncFunctionDef`` para
+    nao duplicar violacoes de netos. A excecao cobre apenas o ``wrapper`` com
+    ``functools.wraps`` em um decorador de nivel de modulo.
+
+    Args:
+        node: No AST atual.
+        parent_map: Mapa filho -> pai da arvore AST.
+
+    Returns:
+        Violacoes PYF001 encontradas no no.
+    """
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    violations: list[Violation] = []
+    for child in node.body:
+        if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        is_wraps_wrapper = any(
+            is_wraps_decorator(dec) for dec in child.decorator_list
+        )
+        if is_wraps_wrapper and not has_function_ancestor(parent_map, node):
+            continue
+        violations.append(
+            Violation(
+                rule="PYF001",
+                line=child.lineno,
+                column=child.col_offset + 1,
+                message=(
+                    "Funcao definida dentro de outra funcao. "
+                    "Use functools.wraps para decoradores ou extraia para o nivel do modulo."
+                ),
+            )
+        )
+    return violations
+
+
+def check_pyf002_builtin_subclasses(node: ast.AST) -> list[Violation]:
+    """Detecta heranca direta de colecoes builtin (PYF002).
+
+    Args:
+        node: No AST atual.
+
+    Returns:
+        Violacoes PYF002 encontradas no no.
+    """
+    if not isinstance(node, ast.ClassDef):
+        return []
+    return [
+        Violation(
+            rule="PYF002",
+            line=node.lineno,
+            column=node.col_offset + 1,
+            message=(
+                f"Classe herda diretamente de {base.id}. "
+                "Os metodos desses tipos, implementados em C, ignoram as "
+                "sobrescritas; use UserDict, UserList ou composicao."
+            ),
+        )
+        for base in node.bases
+        if isinstance(base, ast.Name) and base.id in FORBIDDEN_BASES
+    ]
+
+
+def check_pyf003_operator_type_error(node: ast.AST) -> list[Violation]:
+    """Detecta ``raise TypeError`` em operadores especiais (PYF003).
+
+    Args:
+        node: No AST atual.
+
+    Returns:
+        Violacoes PYF003 encontradas no no.
+    """
+    if (
+        not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        or node.name not in OPERATOR_DUNDERS
+    ):
+        return []
+    return [
+        Violation(
+            rule="PYF003",
+            line=child.lineno,
+            column=child.col_offset + 1,
+            message=(
+                "Levantar TypeError em operador impede "
+                "o operador reflexo; retorne NotImplemented."
+            ),
+        )
+        for child in ast.walk(node)
+        if isinstance(child, ast.Raise) and raises_type_error(child)
+    ]
+
+
+def check_pyf004_mutable_defaults(node: ast.AST) -> list[Violation]:
+    """Detecta argumentos padrao mutaveis em funcoes/metodos (PYF004).
+
+    Args:
+        node: No AST atual.
+
+    Returns:
+        Violacoes PYF004 encontradas no no.
+    """
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    return [
+        Violation(
+            rule="PYF004",
+            line=node.lineno,
+            column=node.col_offset + 1,
+            message=(
+                "Argumento padrao mutavel (list, dict, set). "
+                "Use None como padrao e crie o objeto dentro da funcao."
+            ),
+        )
+        for default in node.args.defaults
+        if isinstance(default, (ast.List, ast.Dict, ast.Set))
+    ]
+
+
+def check_pyf005_nested_try(node: ast.AST) -> list[Violation]:
+    """Detecta blocos ``try...except`` aninhados (PYF005).
+
+    Args:
+        node: No AST atual.
+
+    Returns:
+        Violacao PYF005 (no maximo uma por bloco ``try`` externo).
+    """
+    if not isinstance(node, ast.Try):
+        return []
+    for child in ast.walk(node):
+        if child is not node and isinstance(child, ast.Try):
+            return [
+                Violation(
+                    rule="PYF005",
+                    line=child.lineno,
+                    column=child.col_offset + 1,
+                    message=(
+                        "Blocos try...except aninhados sao proibidos. "
+                        "Use um unico bloco try com multiplos except."
+                    ),
+                )
+            ]
+    return []
+
+
+def check_pyf006_try_imports(node: ast.AST) -> list[Violation]:
+    """Detecta imports dentro de blocos ``try...except`` (PYF006).
+
+    Cobre ``body``, ``handlers``, ``orelse`` e ``finalbody``.
+
+    Args:
+        node: No AST atual.
+
+    Returns:
+        Violacao PYF006 (no maximo uma por bloco ``try``).
+    """
+    if not isinstance(node, ast.Try):
+        return []
+    try_body_stmts = [
+        *node.body,
+        *(stmt for handler in node.handlers for stmt in handler.body),
+        *node.orelse,
+        *node.finalbody,
+    ]
+    for stmt in try_body_stmts:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            return [
+                Violation(
+                    rule="PYF006",
+                    line=stmt.lineno,
+                    column=stmt.col_offset + 1,
+                    message=(
+                        "Imports dentro de try-except sao proibidos. "
+                        "Use importlib.util.find_spec para imports condicionais."
+                    ),
+                )
+            ]
+    return []
+
+
+def check_pyf007_leading_underscore(
+    node: ast.AST,
+    in_class: bool,
+    in_function: bool,
+) -> list[Violation]:
+    """Detecta prefixo '_' fora de classes (PYF007).
+
+    Nomes dunder (``__x__``) sao protocolos de linguagem e sao ignorados;
+    ``Assign``/``AnnAssign`` so contam em escopo de modulo.
+
+    Args:
+        node: No AST atual.
+        in_class: True se o pai direto e uma definicao de classe.
+        in_function: True se ha ancestral FunctionDef/AsyncFunctionDef.
+
+    Returns:
+        Violacoes PYF007 encontradas no no.
+    """
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if private_prefixed(node.name) and not in_class:
+            return [pyf007_violation(node.lineno, node.col_offset)]
+        return []
+    if in_class or in_function:
+        return []
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        if private_prefixed(node.target.id):
+            return [pyf007_violation(node.lineno, node.col_offset)]
+        return []
+    if not isinstance(node, ast.Assign):
+        return []
+    return [
+        pyf007_violation(node.lineno, node.col_offset)
+        for target in node.targets
+        if isinstance(target, ast.Name) and private_prefixed(target.id)
+    ]
+
+
+def check_pyf008_local_import(
+    node: ast.AST,
+    in_function: bool,
+    source_lines: list[str],
+) -> list[Violation]:
+    """Detecta imports locais dentro de funcoes/metodos (PYF008 / PLC0415).
+
+    Args:
+        node: No AST atual.
+        in_function: True se ha ancestral FunctionDef/AsyncFunctionDef.
+        source_lines: Linhas do codigo fonte original.
+
+    Returns:
+        Violacao PYF008 quando nao houver supressao explicita ``# noqa:``.
+    """
+    if (
+        not isinstance(node, (ast.Import, ast.ImportFrom))
+        or not in_function
+        or has_pyf008_noqa(source_lines, node.lineno)
+    ):
+        return []
+    return [
+        Violation(
+            rule="PYF008",
+            line=node.lineno,
+            column=node.col_offset + 1,
+            message=(
+                "Import local dentro de funcao/metodo e proibido "
+                "(PEP 8 / PLC0415). Mova o import para o topo do modulo; "
+                "excecoes justificadas contra diretivas PEP exigem "
+                "'# noqa: PYF008' validado pelo revisor."
+            ),
+        )
+    ]
+
+
+def build_parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    """Constroi mapa filho -> pai sobre a arvore AST.
+
+    Args:
+        tree: Arvore AST parseada.
+
+    Returns:
+        Dicionario mapeando cada no filho ao seu pai direto.
+    """
+    parent_map: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent_map[child] = node
+    return parent_map
+
+
 def check_source(source: str) -> list[Violation]:
     """Verifica um trecho de codigo fonte contra as regras do sensor AST.
 
@@ -198,160 +494,21 @@ def check_source(source: str) -> list[Violation]:
         ]
 
     violations: list[Violation] = []
-
-    # Add parent references to nodes for context-aware checks
-    # Use a dict to track parent relationships since AST nodes are immutable
-    parent_map: dict[ast.AST, ast.AST] = {}
-    for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            parent_map[child] = node
+    source_lines = source.splitlines()
+    parent_map = build_parent_map(tree)
 
     for node in ast.walk(tree):
-        # PYF001: nested function definitions — filhos DIRETOS apenas, para nao
-        # duplicar violacoes de netos (que sao checados quando o pai e visitado).
-        # A excecao de functools.wraps cobre apenas o wrapper de um decorador de
-        # nivel de modulo; wrapper dentro de decorador aninhado (factory) tambem
-        # viola — o padrao prescrito e classe com __call__.
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for child in node.body:
-                if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                is_wraps_wrapper = any(
-                    is_wraps_decorator(dec) for dec in child.decorator_list
-                )
-                if is_wraps_wrapper and not has_function_ancestor(parent_map, node):
-                    continue
-                violations.append(
-                    Violation(
-                        rule="PYF001",
-                        line=child.lineno,
-                        column=child.col_offset + 1,
-                        message=(
-                            "Funcao definida dentro de outra funcao. "
-                            "Use functools.wraps para decoradores ou extraia para o nivel do modulo."
-                        ),
-                    )
-                )
-
-        # PYF002: subclassing builtin containers
-        if isinstance(node, ast.ClassDef):
-            for base in node.bases:
-                if isinstance(base, ast.Name) and base.id in FORBIDDEN_BASES:
-                    violations.append(
-                        Violation(
-                            rule="PYF002",
-                            line=node.lineno,
-                            column=node.col_offset + 1,
-                            message=(
-                                f"Classe herda diretamente de {base.id}. "
-                                "Os metodos desses tipos, implementados em C, ignoram as "
-                                "sobrescritas; use UserDict, UserList ou composicao."
-                            ),
-                        )
-                    )
-
-        # PYF003: raise TypeError in operator (inclui operadores async)
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name in OPERATOR_DUNDERS
-        ):
-            for child in ast.walk(node):
-                if isinstance(child, ast.Raise) and raises_type_error(child):
-                    violations.append(
-                        Violation(
-                            rule="PYF003",
-                            line=child.lineno,
-                            column=child.col_offset + 1,
-                            message=(
-                                "Levantar TypeError em operador impede "
-                                "o operador reflexo; retorne NotImplemented."
-                            ),
-                        )
-                    )
-
-        # PYF004: mutable default arguments
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for default in node.args.defaults:
-                if isinstance(default, (ast.List, ast.Dict, ast.Set)):
-                    violations.append(
-                        Violation(
-                            rule="PYF004",
-                            line=node.lineno,
-                            column=node.col_offset + 1,
-                            message=(
-                                "Argumento padrao mutavel (list, dict, set). "
-                                "Use None como padrao e crie o objeto dentro da funcao."
-                            ),
-                        )
-                    )
-
-        # PYF005: nested try-except
-        if isinstance(node, ast.Try):
-            for child in ast.walk(node):
-                if child is node:
-                    continue
-                if isinstance(child, ast.Try):
-                    violations.append(
-                        Violation(
-                            rule="PYF005",
-                            line=child.lineno,
-                            column=child.col_offset + 1,
-                            message=(
-                                "Blocos try...except aninhados sao proibidos. "
-                                "Use um unico bloco try com multiplos except."
-                            ),
-                        )
-                    )
-                    break
-
-        # PYF006: try-except wrapping import — cobre body do try, handlers,
-        # orelse e finalbody: o import esta "dentro" do try-except em qualquer
-        # dessas posicoes.
-        if isinstance(node, ast.Try):
-            try_body_stmts = [
-                *node.body,
-                *(stmt for handler in node.handlers for stmt in handler.body),
-                *node.orelse,
-                *node.finalbody,
-            ]
-            for stmt in try_body_stmts:
-                if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                    violations.append(
-                        Violation(
-                            rule="PYF006",
-                            line=stmt.lineno,
-                            column=stmt.col_offset + 1,
-                            message=(
-                                "Imports dentro de try-except sao proibidos. "
-                                "Use importlib.util.find_spec para imports condicionais."
-                            ),
-                        )
-                    )
-                    break
-
-        # PYF007: leading underscore outside class — paridade com o sensor
-        # canônico do flywheel: nomes dunder ('__x__') sao protocolo, nao
-        # prefixo privado; Assign/AnnAssign so contam em escopo de modulo
-        # (guard `class_depth == 0 and not function_stack` do original).
-        # Atributos como self._x chegam como ast.Attribute e nao sao targets.
         parent = parent_map.get(node)
         in_class = isinstance(parent, ast.ClassDef)
         in_function = has_function_ancestor(parent_map, node)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if private_prefixed(node.name) and not in_class:
-                violations.append(pyf007_violation(node.lineno, node.col_offset))
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            if private_prefixed(node.target.id) and not in_class and not in_function:
-                violations.append(pyf007_violation(node.lineno, node.col_offset))
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                if (
-                    isinstance(target, ast.Name)
-                    and private_prefixed(target.id)
-                    and not in_class
-                    and not in_function
-                ):
-                    violations.append(pyf007_violation(node.lineno, node.col_offset))
+        violations.extend(check_pyf001_nested_functions(node, parent_map))
+        violations.extend(check_pyf002_builtin_subclasses(node))
+        violations.extend(check_pyf003_operator_type_error(node))
+        violations.extend(check_pyf004_mutable_defaults(node))
+        violations.extend(check_pyf005_nested_try(node))
+        violations.extend(check_pyf006_try_imports(node))
+        violations.extend(check_pyf007_leading_underscore(node, in_class, in_function))
+        violations.extend(check_pyf008_local_import(node, in_function, source_lines))
 
     return violations
 

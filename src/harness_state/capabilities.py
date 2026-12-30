@@ -5,6 +5,11 @@ from typing import Any
 
 import yaml
 
+from harness_state.baseline_marker import (
+    SUPPORTED_BASELINE_LANGUAGES,
+    has_complete_baseline_marker,
+    normalize_baseline_language,
+)
 from harness_state.capability_inspector import (
     BusinessCapability,
     CapabilityExtractor,
@@ -488,11 +493,6 @@ def build_catalog(
             }
         )
 
-    from harness_state.baseline_marker import (
-        SUPPORTED_BASELINE_LANGUAGES,
-        has_complete_baseline_marker,
-        normalize_baseline_language,
-    )
 
     workspace_root = spec_hub_dir.resolve().parent
     repo_baselines: dict[str, str] = {}

@@ -6,12 +6,32 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness_state.capabilities import is_restricted_repo, load_manifest
-from harness_state.installer import (
-    detect_project_language,
+from harness_state.capability_manifest import is_restricted_repo, load_manifest
+from harness_state.installer_assets import (
     discover_spec_hub_dir,
     get_catalog_root,
 )
+
+
+def detect_project_language(project_root: Path) -> str:
+    """Detecta a linguagem principal do repositório a partir de manifestos."""
+    if (project_root / "pyproject.toml").is_file() or (
+        project_root / "setup.py"
+    ).is_file():
+        return "python"
+    if (project_root / "go.mod").is_file():
+        return "go"
+    if (project_root / "package.json").is_file() or (
+        project_root / "tsconfig.json"
+    ).is_file():
+        return "typescript"
+    if (project_root / "manifest.yaml").is_file():
+        return "hub"
+    if (project_root / ".github" / "workflows").is_dir() or (
+        project_root / "cloudbuild"
+    ).is_dir():
+        return "cicd"
+    return "python"
 
 __all__ = [
     "BASELINE_LANGUAGE_ALIASES",

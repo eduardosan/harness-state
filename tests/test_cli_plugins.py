@@ -4,6 +4,7 @@ from typing import Any
 
 import click
 import pytest
+from click.testing import CliRunner
 
 import harness_state.cli as cli_module
 from harness_state.cli import main
@@ -13,7 +14,6 @@ def test_core_public_commands_present(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Business Rule: a CLI pública expõe init/status/update/plan/resume/get-spec."""
-    from click.testing import CliRunner
 
     runner = CliRunner()
     result = runner.invoke(main, ["--help"])
@@ -125,7 +125,6 @@ def test_binario_harness_resolve_comando_de_plugin_no_dispatch(
     "No such command 'setup'" porque os plugins nunca eram montados no grupo
     público — o chamador não pode precisar invocar `load_plugins_into` manualmente.
     """
-    from click.testing import CliRunner
 
     montar_plugin_setup_na_cli(monkeypatch)
 
@@ -138,7 +137,6 @@ def test_binario_harness_lista_comandos_de_plugin_na_ajuda(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Business Rule: `harness --help` expõe os comandos aportados por plugins."""
-    from click.testing import CliRunner
 
     montar_plugin_setup_na_cli(monkeypatch)
 

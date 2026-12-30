@@ -16,6 +16,7 @@ from harness_state.sensors.prompt_sensor import (
     find_local_prompt_file_for_name,
     is_prompt_file,
     pull_prompts_from_langfuse_ssot,
+    sync_missing_declared_prompts,
     sync_modified_prompts_as_draft,
 )
 
@@ -373,7 +374,6 @@ def test_sensor_validates_langfuse_draft_queries_with_draft_label(tmp_path: Path
 
 def test_sync_missing_declared_prompts_uses_file_and_symbol(tmp_path: Path) -> None:
     """Business Rule: Sincronização de prompts ausentes respeita file e symbol da spec."""
-    from harness_state.sensors.prompt_sensor import sync_missing_declared_prompts
 
     mock_mgr = MagicMock()
     mock_mgr.is_configured = True

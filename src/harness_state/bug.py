@@ -22,7 +22,7 @@ import yaml
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
-from harness_state import bug_classification
+from harness_state import bug_classification, prompt_promotion
 from harness_state.agents import AgentRunner
 from harness_state.bug_classification import (
     REQ_ID_PATTERN,
@@ -63,12 +63,15 @@ from harness_state.bug_topology import (
     resolve_spoke_wave_and_dependencies,
 )
 from harness_state.capabilities import load_all_capability_nodes, strip_wikilink
+from harness_state.client import redis_bug_key
 from harness_state.config import get_active_config
+from harness_state.labels import normalize_bug_label
 from harness_state.models import (
     BugClassification,
     CapabilityNode,
     EscapeStage,
 )
+from harness_state.runtimes.llm_tiers import LLMTierKind, resolve_llm_tier_chain
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift,
     check_traceability,
@@ -992,7 +995,6 @@ def request_tier_json_completion(
     stream: bool,
 ) -> dict[str, Any] | None:
     """Executa requisição JSON em um único tier LLM com candidatos de modelo."""
-    from harness_state.runtimes.llm_tiers import LLMTierKind
 
     extra_headers = dict(tier.headers) if tier.headers else None
     client = OpenAI(
@@ -1052,7 +1054,6 @@ def call_llm_json_completion(
     Returns:
         Dicionário com o payload JSON decodificado ou None em caso de falha.
     """
-    from harness_state.runtimes.llm_tiers import resolve_llm_tier_chain
 
     resolved_ollama_url = base_url
     resolved_ollama_key = api_key
@@ -1837,7 +1838,6 @@ def record_bug_state_in_redis(
     Returns:
         True se o registro foi salvo com sucesso no Redis, False caso contrário.
     """
-    from harness_state.client import redis_bug_key
 
     host, port = resolve_redis_endpoint()
 
@@ -1996,7 +1996,6 @@ def update_github_issue_status_label(
     Returns:
         True se a atualização foi executada com sucesso, False caso contrário.
     """
-    from harness_state.labels import normalize_bug_label
 
     if not plan.issue_id:
         return False
@@ -2364,9 +2363,8 @@ def promote_bug_prompts_atomically(
     )
     if not active_prompts:
         return active_prompts, []
-    from harness_state.prompt_promotion import promote_prompts_to_production
 
-    promo_outcome = promote_prompts_to_production(active_prompts)
+    promo_outcome = prompt_promotion.promote_prompts_to_production(active_prompts)
     if promo_outcome.blocked:
         details = "; ".join(promo_outcome.errors) or "erro na promoção atômica"
         raise BugGateBlockedError(

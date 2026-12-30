@@ -21,6 +21,7 @@ from harness_state.installer import (
     install_pre_commit_hook,
     install_sensors,
 )
+from harness_state.superpowers import install_superpowers_from_upstream
 
 console = Console()
 
@@ -140,7 +141,6 @@ def sync_hub_skills_and_sensors(
     install_agent_guidelines(hub_root)
 
     if with_superpowers:
-        from harness_state.superpowers import install_superpowers_from_upstream
 
         install_superpowers_from_upstream(project_root=hub_root)
 
