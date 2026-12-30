@@ -1233,4 +1233,36 @@ def test_reusable_flywheel_learner_stages_only_existing_paths() -> None:
     assert "[ -e " in raw or "[ -d " in raw
 
 
+@pytest.mark.spec("REQ-BL-02")
+@pytest.mark.spec("REQ-QG-04")
+def test_reusable_learning_workflows_capture_ls_remote_exit_code_without_negation() -> (
+    None
+):
+    """Business Rule: Workflows de aprendizado devem capturar o código de saída de `git ls-remote --exit-code` sem negação `if ! git` para preservar exit code 2 vs erros de rede/auth."""
+    repo_root = Path(__file__).resolve().parents[2]
+    workflows_dir = repo_root / ".github" / "workflows"
+
+    for wf_name in ("reusable-flywheel-learner.yml", "reusable-bug-post-merge.yml"):
+        wf_path = workflows_dir / wf_name
+        raw = wf_path.read_text(encoding="utf-8")
+
+        ls_remote_lines = [
+            line
+            for line in raw.splitlines()
+            if "ls-remote --exit-code" in line and not line.lstrip().startswith("#")
+        ]
+        assert ls_remote_lines, f"{wf_name}: deve consultar branch via ls-remote"
+        for line in ls_remote_lines:
+            assert "if ! git " not in line, (
+                f"{wf_name}: não usar 'if ! git' com ls-remote --exit-code"
+            )
+            assert "|| LS_RC=$?" in line, (
+                f"{wf_name}: deve capturar LS_RC via '|| LS_RC=$?'"
+            )
+
+        validator = CICDValidator(repo_root)
+        validator.validate_file(wf_path)
+        assert validator.violations == [], f"{wf_name}: {validator.violations}"
+
+
 

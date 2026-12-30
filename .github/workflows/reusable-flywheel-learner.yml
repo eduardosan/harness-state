@@ -247,9 +247,7 @@ jobs:
             git commit -m "chore(learnings): registrar aprendizados sintetizados pelo Learner v2"
             LS_RC=0
             # Business Rule: ls-remote --exit-code returns 2 when remote branch does not exist yet; other non-zero codes fail fast.
-            if ! git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" ls-remote --exit-code --heads origin "$HUB_BRANCH" >/dev/null 2>&1; then
-              LS_RC=$?
-            fi
+            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" ls-remote --exit-code --heads origin "$HUB_BRANCH" >/dev/null 2>&1 || LS_RC=$?
             if [ "$LS_RC" -eq 0 ]; then
               git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" fetch --depth 1 origin "+refs/heads/${HUB_BRANCH}:refs/remotes/origin/${HUB_BRANCH}"
               REMOTE_SHA="$(git rev-parse "refs/remotes/origin/${HUB_BRANCH}")"
