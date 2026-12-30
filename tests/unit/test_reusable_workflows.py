@@ -595,10 +595,32 @@ def test_reusable_flywheel_learner_invokes_harness_learn_synthesize() -> None:
     assert "chore/learnings-" in raw
     assert "learning" in raw
     assert "git add learnings/" in raw
-    assert "target_guide" not in raw
-    assert "route_external_prs" not in raw
     assert "learned_reports" not in raw
+    assert "peter-evans/create-pull-request" not in raw
     assert "continue-on-error" not in raw
+
+    parsed = yaml.safe_load(raw)
+    assert isinstance(parsed, dict)
+    on_block = parsed.get("on") or parsed.get(True)
+    assert isinstance(on_block, dict)
+    wf_call = on_block["workflow_call"]
+
+    inputs = wf_call["inputs"]
+    for deprecated_input in ("target_guide", "route_external_prs"):
+        assert deprecated_input in inputs
+        assert inputs[deprecated_input].get("required") is False
+        assert "DEPRECATED" in str(inputs[deprecated_input].get("description", ""))
+
+    secrets = wf_call["secrets"]
+    assert secrets["BOT_APP_ID"].get("required") is False
+    assert secrets["BOT_PRIVATE_KEY"].get("required") is False
+
+    assert inputs["spec_hub_repo"]["required"] is True
+    assert "default" not in inputs["spec_hub_repo"]
+
+    assert 'if [ ! -d "spec-hub" ]' in raw
+    assert "exit 1" in raw
+    assert '{"new": [], "reinforced": [], "tier": ""}' not in raw
 
     validator = CICDValidator(repo_root)
     validator.validate_file(wf_path)
