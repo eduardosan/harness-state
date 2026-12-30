@@ -23,6 +23,12 @@ from harness_state.bug import (
 from harness_state.capabilities import load_all_capability_nodes
 from harness_state.change_orchestrator import run_change_wave
 from harness_state.cli_spec_hub import resolve_spec_hub_directory
+from harness_state.github_tracking import (
+    close_tracking_issue,
+    ensure_change_tracking_issue,
+    extract_tracking_issue,
+    resolve_hub_github_repo,
+)
 from harness_state.models import EscapeStage
 from harness_state.prompt_promotion import promote_prompts_to_production
 from harness_state.runtimes.roles import AgentRole, RoleBriefBuilder
@@ -67,12 +73,24 @@ def bug_group() -> None:
     default=None,
     help="Arquivo opcional com trecho curado de log",
 )
+@click.option(
+    "--create-issue/--no-create-issue",
+    default=True,
+    help="Cria/reutiliza Issue de rastreamento no repositório GitHub do Spec Hub",
+)
+@click.option(
+    "--repo",
+    default="",
+    help="Repositório GitHub explícito (owner/repo) para a Issue de rastreamento",
+)
 def bug_plan_cmd(
     symptom: str,
     spec_hub_dir: Path | None,
     spoke: str,
     capability: str,
     cloud_log: Path | None,
+    create_issue: bool = True,
+    repo: str = "",
 ) -> None:
     """Classifica o defeito (Tipo A/B) e cria `changes/active/BUG-XXX-*.md`."""
 
@@ -98,6 +116,17 @@ def bug_plan_cmd(
         spec_hub_dir=target_hub,
         stack_or_log=log_text,
     )
+    tracking_issue_num: int | None = None
+    tracking_issue_url: str | None = None
+    if create_issue:
+        try:
+            tracking_issue_num, tracking_issue_url = ensure_change_tracking_issue(
+                bug_path,
+                repo=repo or None,
+                spec_hub_dir=target_hub,
+            )
+        except OSError:
+            tracking_issue_num, tracking_issue_url = None, None
     click.echo(
         json.dumps(
             {
@@ -106,6 +135,8 @@ def bug_plan_cmd(
                 "capability": plan.affected_capability,
                 "classification": classification.value,
                 "req_ids": req_ids,
+                "tracking_issue": tracking_issue_num,
+                "tracking_issue_url": tracking_issue_url,
             },
             indent=2,
             ensure_ascii=False,
@@ -228,6 +259,32 @@ def close_bug_github_issue(
     if comment:
         close_cmd.extend(["--comment", comment])
     subprocess.run(close_cmd, capture_output=True, text=True, check=False)
+
+
+def maybe_close_bug_issue_on_finish(
+    result: dict[str, Any],
+    numeric_issue_id: int | None,
+    tracked_issue_num: int | None,
+    target_hub: Path | None,
+    repo: str,
+    comment: str,
+    clean_ref: str,
+) -> None:
+    """Encerra Issue de origem ou Issue de rastreamento quando permitido no Gate 5."""
+    if not result.get("should_close_origin_issue"):
+        return
+    issue_to_close = numeric_issue_id or tracked_issue_num
+    target_repo = resolve_hub_github_repo(target_hub, repo or None)
+    if issue_to_close is None or not target_repo:
+        return
+    if tracked_issue_num is not None and numeric_issue_id is None:
+        close_tracking_issue(
+            issue_to_close,
+            target_repo,
+            comment or f"Resolvido e arquivado no Gate 5 ({clean_ref}).",
+        )
+        return
+    close_bug_github_issue(issue_to_close, target_repo, comment)
 
 @bug_group.command(name="logs")
 @click.option("--container", required=True, help="Nome do container no cluster GKE.")
@@ -585,6 +642,9 @@ def bug_finish_cmd(
     bug_path, target_hub = locate_active_bug_for_finish(
         bug_change, spec_hub_dir, clean_ref
     )
+    tracked_issue_num: int | None = None
+    if bug_path is not None:
+        tracked_issue_num, _ = extract_tracking_issue(bug_path)
 
     if bug_path is not None and target_hub is not None:
         try:
@@ -620,7 +680,14 @@ def bug_finish_cmd(
             effective_prevention=effective_prevention,
         )
 
-    if result.get("should_close_origin_issue") and numeric_issue_id is not None and repo:
-        close_bug_github_issue(numeric_issue_id, repo, comment)
+    maybe_close_bug_issue_on_finish(
+        result=result,
+        numeric_issue_id=numeric_issue_id,
+        tracked_issue_num=tracked_issue_num,
+        target_hub=target_hub,
+        repo=repo,
+        comment=comment,
+        clean_ref=clean_ref,
+    )
 
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))

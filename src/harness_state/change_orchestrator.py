@@ -17,6 +17,11 @@ from harness_state.capabilities import (
 )
 from harness_state.client import resolve_hub_ecosystem
 from harness_state.contracts import verify_contracts_against_ast
+from harness_state.github_tracking import (
+    close_tracking_issue,
+    extract_tracking_issue,
+    resolve_hub_github_repo,
+)
 from harness_state.mcp_server import create_mcp_server
 from harness_state.models import (
     ChangeProposal,
@@ -603,15 +608,36 @@ def promote_change_prompts_if_configured(
     return (not outcome.blocked), list(outcome.promoted), pending
 
 
+def maybe_close_change_tracking_issue(
+    tracking_issue_num: int | None,
+    change_id: str,
+    spec_hub_dir: Path,
+    hub_repo: str | None,
+    issue_closer: Callable[[int, str, str], bool] | None,
+) -> int | None:
+    """Fecha Issue de rastreamento no GitHub ao consolidar o Gate 5."""
+    if tracking_issue_num is None:
+        return None
+    target_repo = resolve_hub_github_repo(spec_hub_dir, hub_repo)
+    if not target_repo:
+        return None
+    closer = issue_closer if issue_closer is not None else close_tracking_issue
+    comment = f"✅ `{change_id}` consolidado no Gate 5 e arquivado em `changes/archive/`."
+    return tracking_issue_num if closer(tracking_issue_num, target_repo, comment) else None
+
+
 def finish_change_wave(
     change_path: Path,
     spec_hub_dir: Path,
     wave_number: int | None = None,
     state_store: Any | None = None,
     prompt_promoter: Callable[[list[str]], tuple[bool, list[str]]] | None = None,
+    hub_repo: str | None = None,
+    issue_closer: Callable[[int, str, str], bool] | None = None,
 ) -> dict[str, Any]:
     """Registra conclusão da onda (`FROZEN`) e consolida no Gate 5 quando final."""
     proposal = load_change_proposal(change_path)
+    tracking_issue_num, _ = extract_tracking_issue(change_path)
     wave = select_wave(proposal, wave_number)
     if wave is None:
         raise ValueError(f"Nenhuma onda pendente encontrada em {change_path.name}.")
@@ -645,6 +671,15 @@ def finish_change_wave(
                 ecosystem=ecosystem,
             )
         )
+    closed_tracking_issue: int | None = None
+    if outcome.should_close_origin_issue:
+        closed_tracking_issue = maybe_close_change_tracking_issue(
+            tracking_issue_num=tracking_issue_num,
+            change_id=outcome.change_id,
+            spec_hub_dir=spec_hub_dir,
+            hub_repo=hub_repo,
+            issue_closer=issue_closer,
+        )
     return {
         "change_id": outcome.change_id,
         "wave": outcome.wave,
@@ -653,6 +688,7 @@ def finish_change_wave(
         "is_final_wave": outcome.is_final_wave,
         "consolidated": outcome.consolidated,
         "should_close_origin_issue": outcome.should_close_origin_issue,
+        "closed_tracking_issue": closed_tracking_issue,
         "unblocked_waves": list(outcome.unblocked_waves),
         "updated_paths": [str(path) for path in outcome.updated_paths],
         "promoted_prompts": promoted_prompts,

@@ -34,6 +34,7 @@ from harness_state.change_orchestrator import (
     verify_change_wave,
 )
 from harness_state.contracts import verify_contracts_against_ast
+from harness_state.github_tracking import ensure_change_tracking_issue
 from harness_state.learner import (
     apply_hotspot_proposals,
     fetch_es_sensor_events,
@@ -336,12 +337,24 @@ def warn_restricted_capability_owners(
     default=False,
     help="Confirma autorização explícita para mudança envolvendo repositório upstream-fork",
 )
+@click.option(
+    "--create-issue/--no-create-issue",
+    default=True,
+    help="Cria/reutiliza Issue de rastreamento no repositório GitHub do Spec Hub",
+)
+@click.option(
+    "--repo",
+    default="",
+    help="Repositório GitHub explícito (owner/repo) para a Issue de rastreamento",
+)
 def cap_change_cmd(
     capability_id: str,
     intent: str,
     spec_hub_dir: Path | None,
     change_type: str,
     allow_upstream_fork: bool = False,
+    create_issue: bool = True,
+    repo: str = "",
 ) -> None:
     """Descobre requisitos existentes e cria um Change Proposal em changes/active/."""
 
@@ -374,6 +387,21 @@ def cap_change_cmd(
     console.print(f"  Ação sugerida: [yellow]{delta_action}[/yellow]")
     if req_matches:
         console.print(f"  Requisitos relacionados: {', '.join(req_matches)}")
+    if create_issue:
+        try:
+            issue_num, issue_url = ensure_change_tracking_issue(
+                out_path,
+                repo=repo or None,
+                spec_hub_dir=target_hub,
+            )
+            if issue_num is not None and issue_url:
+                console.print(
+                    f"  Issue GitHub vinculada: [cyan]#{issue_num}[/cyan] {issue_url}"
+                )
+        except OSError as exc:
+            console.print(
+                f"[yellow]⚠[/yellow] Não foi possível criar Issue GitHub: {exc}"
+            )
 
 @cap_group.command(name="check-traceability")
 @click.option(
