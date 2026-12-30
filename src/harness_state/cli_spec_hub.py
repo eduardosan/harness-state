@@ -1034,8 +1034,12 @@ def change_approve_cmd(
         if issue_num is not None:
             result["tracking_issue"] = issue_num
             result["tracking_issue_url"] = issue_url
-    except OSError:
-        pass
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: falha ao sincronizar Issue GitHub para "
+            f"{change_path.name}: {exc}",
+            err=True,
+        )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
 
 @change_group.command(name="run")
@@ -1109,8 +1113,12 @@ def change_run_cmd(
             f"🔄 Execução da onda `{wave_num}` ({status_label}).",
             spec_hub_dir=target_hub,
         )
-    except OSError:
-        pass
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: falha ao comentar Issue GitHub para "
+            f"{change_path.name}: {exc}",
+            err=True,
+        )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
     if result.get("blocked"):
         raise SystemExit(2)
@@ -1279,7 +1287,12 @@ def issue_sync_cmd(
             spec_hub_dir=spec_hub_dir,
             comment=comment,
         )
-    except OSError:
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: erro ao sincronizar Issue GitHub para "
+            f"{artifact_path.name}: {exc}",
+            err=True,
+        )
         issue_num, issue_url = None, None
     if json_output:
         click.echo(
@@ -1330,7 +1343,12 @@ def issue_comment_cmd(
             repo=repo or None,
             spec_hub_dir=spec_hub_dir,
         )
-    except OSError:
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: erro ao comentar Issue GitHub para "
+            f"{artifact_path.name}: {exc}",
+            err=True,
+        )
         ok = False
     if ok:
         console.print("[bold green]✓[/bold green] Comentário publicado na Issue.")
@@ -1363,7 +1381,12 @@ def issue_close_cmd(
             repo=repo or None,
             spec_hub_dir=spec_hub_dir,
         )
-    except OSError:
+    except OSError as exc:
+        click.echo(
+            f"⚠️ Aviso: erro ao fechar Issue GitHub para "
+            f"{artifact_path.name}: {exc}",
+            err=True,
+        )
         closed = None
     if closed is not None:
         console.print(f"[bold green]✓[/bold green] Issue #{closed} encerrada.")
