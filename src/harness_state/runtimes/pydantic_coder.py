@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, UsageLimits
 
 from harness_state.models import AffectedCapability, ChangeProposal, SubTask
 from harness_state.pyproject_packages import resolve_python_package_roots
@@ -96,6 +96,9 @@ def build_change_from_task(task: SubTask, spec_path: Path) -> ChangeProposal:
     )
 
 
+DEFAULT_CODER_MAX_REQUESTS = 30
+
+
 @dataclass(slots=True)
 class PydanticCoderConfig:
     """Configuração do runtime Pydantic AI Coder.
@@ -112,9 +115,26 @@ class PydanticCoderConfig:
     model_name: str | None = None
     base_url: str | None = None
     api_key: str | None = None
-    max_request_limit: int = 30
+    max_request_limit: int = DEFAULT_CODER_MAX_REQUESTS
     enable_subagents: bool = True
     local_workspace_root: Path = field(default_factory=Path.cwd)
+
+
+def resolve_coder_max_requests(env_map: Mapping[str, str]) -> int:
+    """Resolve o limite positivo de requisições do coder a partir do ambiente.
+
+    Args:
+        env_map: Mapeamento de variáveis de ambiente.
+
+    Returns:
+        Inteiro positivo de ``HARNESS_CODER_MAX_REQUESTS`` ou o default ``30``.
+    """
+    raw = env_map.get("HARNESS_CODER_MAX_REQUESTS", "").strip()
+    if raw.isascii() and raw.isdigit():
+        parsed = int(raw)
+        if parsed > 0:
+            return parsed
+    return DEFAULT_CODER_MAX_REQUESTS
 
 
 def resolve_pydantic_coder_settings(
@@ -150,6 +170,7 @@ def resolve_pydantic_coder_settings(
         model_name=model,
         base_url=base_url,
         api_key=api_key,
+        max_request_limit=resolve_coder_max_requests(env_map),
     )
 
 
@@ -297,6 +318,36 @@ class PydanticCoderRunner:
         if self.mcp_server is not None:
             agent.tool_plain(adapter.call_harness_mcp)
 
+    def _build_usage_limits(self) -> UsageLimits | None:
+        """Constrói `UsageLimits` quando `max_request_limit` é positivo."""
+        if self.config.max_request_limit > 0:
+            return UsageLimits(request_limit=self.config.max_request_limit)
+        return None
+
+    def _execute_role_agent(
+        self,
+        model: object,
+        system_prompt: str,
+        role: AgentRole,
+        spoke_dir: Path,
+        usage_limits: UsageLimits | None,
+    ) -> str:
+        """Instancia e executa um `Agent` Pydantic AI para um papel e modelo."""
+        agent: Agent[None, str] = Agent(
+            model=model,  # type: ignore[arg-type]
+            output_type=str,
+            system_prompt=system_prompt,
+        )
+        if spoke_dir.is_dir():
+            self._register_role_tools(agent, ROLE_PERMISSIONS[role], spoke_dir)
+        user_prompt = (
+            f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
+            "Follow all rules in the system prompt strictly and return a concise structured result."
+        )
+        return str(
+            run_agent_sync_safe(agent, user_prompt, usage_limits=usage_limits).output
+        )
+
     def _run_pydantic_ai_role(
         self,
         role: AgentRole,
@@ -313,25 +364,16 @@ class PydanticCoderRunner:
         quando a execução cai no fallback `ollama`.
         """
 
-
         t_role = time.monotonic()
+        usage_limits = self._build_usage_limits()
         emit_live_progress(
             f"🤖 Papel {role.value} iniciado ({spoke_dir.name})...",
             enabled=self.live_execution,
         )
         if self.model_override is not None:
-            agent: Agent[None, str] = Agent(
-                model=self.model_override,  # type: ignore[arg-type]
-                output_type=str,
-                system_prompt=brief,
+            output = self._execute_role_agent(
+                self.model_override, brief, role, spoke_dir, usage_limits
             )
-            if spoke_dir.is_dir():
-                self._register_role_tools(agent, ROLE_PERMISSIONS[role], spoke_dir)
-            user_prompt = (
-                f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
-                "Follow all rules in the system prompt strictly and return a concise structured result."
-            )
-            output = str(run_agent_sync_safe(agent, user_prompt).output)
             emit_live_progress(
                 f"✓ Orquestrador: papel {role.value} concluído em "
                 f"{time.monotonic() - t_role:.1f}s.",
@@ -363,20 +405,9 @@ class PydanticCoderRunner:
             )
             try:
                 model = build_tier_pydantic_model(tier)
-                tier_agent: Agent[None, str] = Agent(
-                    model=model,  # type: ignore[arg-type]
-                    output_type=str,
-                    system_prompt=tier_brief,
+                output = self._execute_role_agent(
+                    model, tier_brief, role, spoke_dir, usage_limits
                 )
-                if spoke_dir.is_dir():
-                    self._register_role_tools(
-                        tier_agent, ROLE_PERMISSIONS[role], spoke_dir
-                    )
-                user_prompt = (
-                    f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
-                    "Follow all rules in the system prompt strictly and return a concise structured result."
-                )
-                output = str(run_agent_sync_safe(tier_agent, user_prompt).output)
                 emit_live_progress(
                     f"✓ Orquestrador: papel {role.value} concluído em "
                     f"{time.monotonic() - t_role:.1f}s.",
