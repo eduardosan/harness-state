@@ -599,6 +599,22 @@ class PydanticCoderRunner:
             return False
         return True
 
+    def _needs_test_engineer(self, req_ids: list[str]) -> bool:
+        """Indica se o `TEST_ENGINEER` deve anteceder o `CODER` na rodada."""
+        return self.include_test_engineer or (self.enforce_fail_first and bool(req_ids))
+
+    def _record_gate_failures(
+        self, red_ok: bool, sensors_ok: bool, green_ok: bool
+    ) -> None:
+        """Registra no ledger os gates Fail-First/Sensores reprovados."""
+        for name, ok in (
+            ("fail_first_red", red_ok),
+            ("sensors", sensors_ok),
+            ("fail_first_green", green_ok),
+        ):
+            if not ok:
+                self._last_gate_failures.append(name)
+
     def _run_fail_first_red_gate(
         self,
         change: ChangeProposal,
@@ -813,7 +829,7 @@ class PydanticCoderRunner:
                 )
             )
 
-        if self.include_test_engineer or (self.enforce_fail_first and req_ids):
+        if self._needs_test_engineer(req_ids):
             results.append(
                 self._invoke_role(
                     AgentRole.TEST_ENGINEER, change, spoke_dir, diff, target_files
@@ -835,12 +851,7 @@ class PydanticCoderRunner:
         deliverable_ok = self._check_deliverable_gate(
             req_ids, baseline_snapshot, spoke_dir
         )
-        if not red_ok:
-            self._last_gate_failures.append("fail_first_red")
-        if not sensors_ok:
-            self._last_gate_failures.append("sensors")
-        if not green_ok:
-            self._last_gate_failures.append("fail_first_green")
+        self._record_gate_failures(red_ok, sensors_ok, green_ok)
         self._last_pipeline_passed = (
             red_ok and sensors_ok and green_ok and deliverable_ok
         )

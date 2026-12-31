@@ -313,7 +313,7 @@ def test_pydantic_coder_live_execution_emits_stderr_progress_lines(
 
 
 
-def _init_git_spoke(spoke_dir: Path) -> None:
+def init_git_spoke(spoke_dir: Path) -> None:
     """Inicializa um spoke git mínimo com um commit inicial limpo."""
     subprocess.run(["git", "init", "-q", str(spoke_dir)], check=True)
     subprocess.run(
@@ -331,7 +331,7 @@ def _init_git_spoke(spoke_dir: Path) -> None:
     )
 
 
-def _write_change_with_requirement(spec_path: Path, req_id: str = "REQ-QG-01") -> None:
+def write_change_with_requirement(spec_path: Path, req_id: str = "REQ-QG-01") -> None:
     """Grava um Change Proposal real (`type: change`) com um `REQ-ID` declarado."""
     spec_path.write_text(
         "---\n"
@@ -374,9 +374,9 @@ async def test_pydantic_coder_fails_when_change_wave_produces_no_artifact(
     """Business Rule: Onda com requisitos exige artefato rastreável no spoke git para reportar exit_code=0."""
     spoke_dir = tmp_path / "spoke"
     spoke_dir.mkdir()
-    _init_git_spoke(spoke_dir)
+    init_git_spoke(spoke_dir)
     change_path = tmp_path / "CHG-006.md"
-    _write_change_with_requirement(change_path)
+    write_change_with_requirement(change_path)
     task = SubTask(id="CHG-006-W1", repo="org/spoke", wave=1, branch="change/chg-006")
 
     noop_runner = PydanticCoderRunner(role_executor=RecordingRoleExecutor())
@@ -403,7 +403,7 @@ async def test_pydantic_coder_fails_when_spoke_is_not_git_auditable(
     spoke_dir = tmp_path / "plain"
     spoke_dir.mkdir()
     change_path = tmp_path / "CHG-006.md"
-    _write_change_with_requirement(change_path)
+    write_change_with_requirement(change_path)
     task = SubTask(id="CHG-006-W1", repo="org/spoke", wave=1, branch="change/chg-006")
 
     runner = PydanticCoderRunner(role_executor=RecordingRoleExecutor())
@@ -422,7 +422,7 @@ async def test_pydantic_coder_deliverable_gate_skips_spec_without_requirements(
     """Business Rule: Specs sem requisitos não disparam o gate de deliverable (não-regressão)."""
     spoke_dir = tmp_path / "spoke"
     spoke_dir.mkdir()
-    _init_git_spoke(spoke_dir)
+    init_git_spoke(spoke_dir)
     spec_path = tmp_path / "CHG-012.md"
     spec_path.write_text("# CHG-012", encoding="utf-8")
     task = SubTask(id="t1", repo="org/spoke", wave=1, branch="agent/t1")
