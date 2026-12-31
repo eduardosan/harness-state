@@ -46,6 +46,7 @@ from harness_state.runtimes.llm_tiers import (
     is_opencode_model_name,
     is_openrouter_model_name,
     resolve_llm_tier_chain,
+    run_agent_sync_safe,
 )
 from harness_state.runtimes.pydantic_validator import (
     VALIDATOR_DEFAULT_BASE_URL,
@@ -229,7 +230,7 @@ class PydanticJudgeModel:
             api_key=self.api_key or "ollama",
         )
         agent: Agent[None, str] = Agent(model=chat_model, output_type=str)
-        return str(agent.run_sync(prompt).output)
+        return str(run_agent_sync_safe(agent, prompt).output)
 
 @dataclass(slots=True)
 class PydanticRuleMetric:

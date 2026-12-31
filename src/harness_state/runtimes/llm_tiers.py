@@ -10,12 +10,15 @@ LLM-as-a-Judge (`PydanticValidatorRunner` / `judge.py`), garantindo que:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import uuid
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel
@@ -408,6 +411,39 @@ class LLMTiersExhaustedError(RuntimeError):
     """Levantada quando todos os tiers da cadeia `opencode -> openrouter -> ollama` falham."""
 
 
+def has_running_event_loop() -> bool:
+    """Indica se há um event loop asyncio ativo na thread corrente.
+
+    Returns:
+        `True` quando existe um loop ativo, `False` caso contrário.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def run_agent_sync_safe(agent: Agent[Any, Any], user_prompt: str) -> Any:
+    """Executa `agent.run_sync(user_prompt)` com segurança dentro ou fora de loop asyncio.
+
+    Quando chamado dentro de um event loop já em execução (ex: `run_task`),
+    despacha `agent.run_sync` em uma thread dedicada via `ThreadPoolExecutor`
+    para evitar `RuntimeError: This event loop is already running`.
+
+    Args:
+        agent: Instância configurada de `pydantic_ai.Agent`.
+        user_prompt: Prompt textual enviado ao agente.
+
+    Returns:
+        Resultado retornado por `agent.run_sync(user_prompt)`.
+    """
+    if not has_running_event_loop():
+        return agent.run_sync(user_prompt)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(agent.run_sync, user_prompt).result()
+
+
 def run_typed_agent[OutputModelT: BaseModel](
     result_type: type[OutputModelT],
     system_prompt: str,
@@ -440,7 +476,7 @@ def run_typed_agent[OutputModelT: BaseModel](
         retries=retries,
         model_settings=model_settings or ModelSettings(temperature=0.0),
     )
-    run_result = agent.run_sync(user_prompt)
+    run_result = run_agent_sync_safe(agent, user_prompt)
     return run_result.output
 
 

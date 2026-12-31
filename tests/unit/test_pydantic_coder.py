@@ -1,13 +1,16 @@
 """Testes unitários para o executor Pydantic AI Coder no harness-state."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
+from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
 from harness_state.mcp_server import create_mcp_server
 from harness_state.models import SubTask
+from harness_state.runtimes.llm_tiers import run_agent_sync_safe
 from harness_state.runtimes.pydantic_coder import (
     PydanticCoderConfig,
     PydanticCoderRunner,
@@ -241,4 +244,41 @@ def test_idiom_reviewer_loop_caps_at_max_two_rounds(tmp_path: Path) -> None:
     assert roles.count("idiom_reviewer") == 2
     assert roles.count("coder") == 2
     assert roles[-1] == "verifier"
+
+
+@pytest.mark.spec("REQ-AR-02")
+def test_pydantic_coder_run_task_live_succeeds_inside_running_event_loop(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: `run_task` em modo live não falha com event loop já ativo."""
+    responder = RecordingFunctionModelResponder()
+    spec_path = tmp_path / "CHG-018.md"
+    spec_path.write_text("# CHG-018", encoding="utf-8")
+    task = SubTask(id="t1", repo="demo-spoke", wave=1, branch="agent/t1")
+    runner = PydanticCoderRunner(
+        model_override=FunctionModel(responder),  # type: ignore[arg-type]
+        live_execution=True,
+        include_test_engineer=True,
+    )
+
+    exit_code, output = asyncio.run(
+        runner.run_task(task=task, spec_path=spec_path, spoke_dir=tmp_path)
+    )
+
+    assert exit_code == 0
+    assert "t1" in output
+    assert len(responder.calls) == 3
+
+
+@pytest.mark.spec("REQ-AR-02")
+@pytest.mark.asyncio
+async def test_run_agent_sync_safe_handles_active_event_loop() -> None:
+    """Business Rule: `run_agent_sync_safe` funciona dentro de event loop ativo."""
+    responder = RecordingFunctionModelResponder()
+    agent: Agent[None, str] = Agent(
+        model=FunctionModel(responder),  # type: ignore[arg-type]
+        output_type=str,
+    )
+    output = str(run_agent_sync_safe(agent, "ping").output)
+    assert output == "real-agent-ok"
 
