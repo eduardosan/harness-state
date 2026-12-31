@@ -7,6 +7,7 @@ ferramentas de auditoria e conformidade.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -26,6 +27,7 @@ from harness_state.runtimes.coder_prompts import (
 from harness_state.runtimes.llm_tiers import (
     build_tier_pydantic_model,
     resolve_llm_tier_chain,
+    run_agent_sync_safe,
 )
 from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 from harness_state.runtimes.roles import (
@@ -309,7 +311,7 @@ class PydanticCoderRunner:
                 f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
                 "Follow all rules in the system prompt strictly and return a concise structured result."
             )
-            return str(agent.run_sync(user_prompt).output)
+            return str(run_agent_sync_safe(agent, user_prompt).output)
 
         tiers = resolve_llm_tier_chain(
             primary_model_override=self.config.model_name or "",
@@ -343,7 +345,7 @@ class PydanticCoderRunner:
                     f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
                     "Follow all rules in the system prompt strictly and return a concise structured result."
                 )
-                return str(tier_agent.run_sync(user_prompt).output)
+                return str(run_agent_sync_safe(tier_agent, user_prompt).output)
             except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
                 last_error = exc
         raise RuntimeError(
@@ -763,7 +765,8 @@ class PydanticCoderRunner:
             )
             return (0, str(res)) if res is not None else (0, "Success")
 
-        steps = self.execute_role_pipeline(
+        steps = await asyncio.to_thread(
+            self.execute_role_pipeline,
             task=task,
             spec_path=spec_path,
             spoke_dir=spoke_dir,
