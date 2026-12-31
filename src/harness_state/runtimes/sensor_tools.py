@@ -16,6 +16,10 @@ from harness_state.sensors.complexity_sensor import (
 from harness_state.sensors.complexity_sensor import (
     run_complexity_sensor as execute_complexity_scan,
 )
+from harness_state.sensors.fail_first import (
+    build_pytest_subprocess_env,
+    resolve_pytest_command,
+)
 
 SubprocessRunner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -33,15 +37,23 @@ def run_tdd_test(
     Returns:
         Tupla `(sucesso, feedback_ou_stdout)`.
     """
-    exec_runner = runner or subprocess.run
-    cmd = ["pytest", str(test_path), "-v"]
+    extra_args = [str(test_path), "-v"]
+    cmd = (
+        ["pytest", *extra_args]
+        if runner is not None
+        else resolve_pytest_command(test_path.parent, extra_args)
+    )
     try:
-        proc = exec_runner(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        if runner is not None:
+            proc = runner(cmd, capture_output=True, text=True, check=False)
+        else:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=build_pytest_subprocess_env(),
+            )
     except OSError as exc:
         return False, f"Falha ao executar pytest para {test_path}: {exc}"
 

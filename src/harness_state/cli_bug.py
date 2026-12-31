@@ -36,7 +36,11 @@ from harness_state.models import EscapeStage
 from harness_state.prompt_promotion import promote_prompts_to_production
 from harness_state.runtimes.llm_tiers import LLMTiersExhaustedError
 from harness_state.runtimes.roles import AgentRole, RoleBriefBuilder
-from harness_state.sensors.fail_first import verify_fail_first_red
+from harness_state.sensors.fail_first import (
+    build_pytest_subprocess_env,
+    resolve_pytest_command,
+    verify_fail_first_red,
+)
 from harness_state.spec.lifecycle import (
     extract_yaml_frontmatter,
     load_change_proposal,
@@ -542,9 +546,11 @@ def bug_verify_repro_cmd(
         click.echo("Reprodução Fail-First (Red) comprovada com sucesso.")
         return
 
+    pytest_cmd = resolve_pytest_command(repo_dir, ["-q", str(test_file)])
     proc = subprocess.run(
-        ["pytest", "-q", str(test_file)],
+        pytest_cmd,
         cwd=repo_dir,
+        env=build_pytest_subprocess_env(),
         capture_output=True,
         text=True,
         check=False,

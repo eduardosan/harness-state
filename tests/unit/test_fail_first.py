@@ -1,6 +1,8 @@
 """Testes unitários do Fail-First Proof (`Red → Green`) para features (`REQ-QG-01`, `REQ-AR-02`)."""
 
+import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -8,6 +10,7 @@ from harness_state.models import SubTask
 from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
 from harness_state.runtimes.roles import AgentRole
 from harness_state.sensors.fail_first import (
+    resolve_pytest_command,
     verify_fail_first_green,
     verify_fail_first_red,
 )
@@ -147,3 +150,33 @@ def test_pydantic_coder_enforce_fail_first_runs_red_retry_and_green(
         AgentRole.VERIFIER,
     ]
     assert pytest_stub.calls == 4
+
+
+@pytest.mark.spec("REQ-AR-02")
+def test_resolve_pytest_command_prefers_spoke_venv_then_uv_run(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Resolve pytest via `.venv` do spoke, `uv run` ou fallback."""
+    extra = ["-q", "-m", "spec", "tests/test_a.py"]
+
+    venv_pytest = tmp_path / ".venv" / "bin" / "pytest"
+    venv_pytest.parent.mkdir(parents=True)
+    venv_pytest.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert resolve_pytest_command(tmp_path, extra) == [str(venv_pytest), *extra]
+
+    venv_pytest.unlink()
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    with patch(
+        "harness_state.sensors.fail_first.shutil.which",
+        side_effect=lambda name: "/usr/bin/uv" if name == "uv" else None,
+    ):
+        assert resolve_pytest_command(tmp_path, extra) == ["uv", "run", "pytest", *extra]
+
+    (tmp_path / "pyproject.toml").unlink()
+    with patch("harness_state.sensors.fail_first.shutil.which", return_value=None):
+        assert resolve_pytest_command(tmp_path, extra) == [
+            sys.executable,
+            "-m",
+            "pytest",
+            *extra,
+        ]

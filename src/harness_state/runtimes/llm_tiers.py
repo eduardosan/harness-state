@@ -39,6 +39,22 @@ DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_OLLAMA_API_KEY = "ollama"
 DEFAULT_OLLAMA_MODEL = "agentic-qwen"
 DEFAULT_OLLAMA_SECONDARY_MODEL = "qwen2.5-coder:14b"
+DEFAULT_LLM_HTTP_TIMEOUT_SECONDS = 120.0
+
+
+def resolve_llm_http_timeout_seconds(
+    environ: Mapping[str, str] | None = None,
+) -> float:
+    """Resolve timeout HTTP (em segundos) para chamadas OpenAI-compatible."""
+    env_map = environ if environ is not None else os.environ
+    raw = env_map.get("HARNESS_LLM_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_LLM_HTTP_TIMEOUT_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return DEFAULT_LLM_HTTP_TIMEOUT_SECONDS
+    return parsed if parsed > 0 else DEFAULT_LLM_HTTP_TIMEOUT_SECONDS
 
 
 class LLMTierKind(StrEnum):
@@ -376,6 +392,8 @@ def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
             base_url=tier.base_url,
             api_key=tier.api_key or "unconfigured",
             default_headers=dict(tier.headers) if tier.headers else None,
+            timeout=resolve_llm_http_timeout_seconds(),
+            max_retries=1,
         )
         return OpenAIChatModel(
             tier.model_name,
