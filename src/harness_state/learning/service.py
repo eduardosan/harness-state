@@ -327,6 +327,47 @@ def resolve_learning_primary_capability(
     return "bug-lifecycle"
 
 
+def build_learning_chg_sections(record: LearningRecord) -> str:
+    """Constrói seções Markdown determinísticas com sugestões e contexto do LRN.
+
+    Args:
+        record: Registro de aprendizado aprovado que originou o `CHG-XXX`.
+
+    Returns:
+        Bloco Markdown pronto para anexar ao corpo do `ChangeProposal`.
+    """
+    sections: list[str] = []
+    proposed = record.proposed_action.strip()
+    if proposed:
+        sections.append(
+            f"## Ação Proposta (Origem: `{record.learning_id}`)\n\n{proposed}"
+        )
+
+    context_lines = [
+        f"- **Origem:** `{record.learning_id}` (`{record.signature}`)",
+        (
+            f"- **Escape stage:** `{record.escape_stage.value}` · "
+            f"**Prioridade:** `P{record.priority}` · "
+            f"**Ocorrências:** `{record.occurrences}`"
+        ),
+    ]
+    if record.target_repo.strip():
+        context_lines.append(f"- **Repositório alvo:** `{record.target_repo.strip()}`")
+    if record.target_path.strip():
+        context_lines.append(f"- **Caminho alvo:** `{record.target_path.strip()}`")
+    sections.append("## Contexto do Aprendizado\n\n" + "\n".join(context_lines))
+
+    if record.affected_components:
+        comp_lines = "\n".join(f"- `{item}`" for item in record.affected_components)
+        sections.append(f"### Componentes Afetados\n\n{comp_lines}")
+
+    if record.source_events:
+        event_lines = "\n".join(f"- `{item}`" for item in record.source_events)
+        sections.append(f"### Eventos de Origem\n\n{event_lines}")
+
+    return "\n\n".join(sections)
+
+
 def approve_learning_record(
     learning_id: str,
     spec_hub_dir: Path,
@@ -358,8 +399,10 @@ def approve_learning_record(
     )
     frontmatter, body = extract_yaml_frontmatter(chg_path.read_text(encoding="utf-8"))
     frontmatter["source_learning"] = record.learning_id
+    extra_sections = build_learning_chg_sections(record)
+    enriched_body = f"{body.rstrip()}\n\n{extra_sections}\n" if extra_sections else body
     chg_path.write_text(
-        render_markdown_with_frontmatter(frontmatter, body),
+        render_markdown_with_frontmatter(frontmatter, enriched_body),
         encoding="utf-8",
     )
     change_id = str(frontmatter.get("change_id") or "")

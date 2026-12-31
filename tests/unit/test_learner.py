@@ -601,6 +601,58 @@ def test_cli_learn_approve_creates_chg_and_links_learning(tmp_path: Path) -> Non
 
 
 @pytest.mark.spec("REQ-BL-02")
+def test_cli_learn_approve_copies_learning_suggestions_and_context_into_chg(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: `harness learn approve` copia sugestões e contexto do LRN."""
+    proposed = (
+        "1) Enforce pre-commit sensor gate. "
+        "2) Add checked-in baseline ratchet keyed by file+rule+line-hash."
+    )
+    upsert_learning(
+        tmp_path,
+        LearningRecord(
+            learning_id="LRN-001",
+            title="Bloquear violações recorrentes no pre-commit",
+            signature="sensor_gap:pre_commit_blocking_gate",
+            summary="Sensores rodam apenas como relatório pós-hoc.",
+            proposed_action=proposed,
+            status=LearningStatus.PROPOSED,
+            escape_stage=EscapeStage.SENSOR_GAP,
+            priority=1,
+            target_repo="harness-state",
+            target_path="src/harness_state/sensors/",
+            occurrences=3,
+            affected_components=["harness-state", "lint sensor"],
+            source_events=["Lint", "Cognitive Complexity"],
+            created_at=datetime(2026, 12, 30, 8, 0, 0, tzinfo=UTC),
+            last_reinforced_at=datetime(2026, 12, 30, 9, 0, 0, tzinfo=UTC),
+            model_provenance="opencode/deepseek-v4.1-flash",
+        ),
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        ["learn", "approve", "LRN-001", "--spec-hub-dir", str(tmp_path)],
+    )
+
+    assert res.exit_code == 0, res.output
+    chg_files = list((tmp_path / "changes" / "active").glob("CHG-*.md"))
+    assert len(chg_files) == 1
+    chg_text = chg_files[0].read_text(encoding="utf-8")
+    assert "source_learning: LRN-001" in chg_text
+    assert "## Ação Proposta" in chg_text
+    assert proposed in chg_text
+    assert "sensor_gap" in chg_text
+    assert "P1" in chg_text
+    assert "harness-state" in chg_text
+    assert "src/harness_state/sensors/" in chg_text
+    assert "lint sensor" in chg_text
+    assert "Cognitive Complexity" in chg_text
+
+
+@pytest.mark.spec("REQ-BL-02")
 def test_cli_learn_discard_updates_status_and_reason(tmp_path: Path) -> None:
     """Business Rule: `harness learn discard LRN-001 --reason ...` deve marcar status discarded e gravar discard_reason."""
     upsert_learning(
