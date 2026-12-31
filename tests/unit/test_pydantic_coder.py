@@ -1,6 +1,7 @@
 """Testes unitários para o executor Pydantic AI Coder no harness-state."""
 
 import asyncio
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -310,3 +311,124 @@ def test_pydantic_coder_live_execution_emits_stderr_progress_lines(
         assert f"🤖 Papel {role_name}" in captured.err
         assert f"✓ Orquestrador: papel {role_name}" in captured.err
 
+
+
+def _init_git_spoke(spoke_dir: Path) -> None:
+    """Inicializa um spoke git mínimo com um commit inicial limpo."""
+    subprocess.run(["git", "init", "-q", str(spoke_dir)], check=True)
+    subprocess.run(
+        ["git", "-C", str(spoke_dir), "config", "user.email", "test@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(spoke_dir), "config", "user.name", "Test Runner"],
+        check=True,
+    )
+    (spoke_dir / "README.md").write_text("# spoke\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(spoke_dir), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(spoke_dir), "commit", "-q", "-m", "init"], check=True
+    )
+
+
+def _write_change_with_requirement(spec_path: Path, req_id: str = "REQ-QG-01") -> None:
+    """Grava um Change Proposal real (`type: change`) com um `REQ-ID` declarado."""
+    spec_path.write_text(
+        "---\n"
+        "type: change\n"
+        "change_id: CHG-006\n"
+        "change_type: feature\n"
+        "status: APPROVED\n"
+        "primary_capability: quality-gates\n"
+        "affected_capabilities:\n"
+        "- capability: quality-gates\n"
+        "  role: upstream-contract\n"
+        "  requirements:\n"
+        f"  - {req_id}\n"
+        "---\n\n# Feature\n",
+        encoding="utf-8",
+    )
+
+
+class FileWritingRoleExecutor:
+    """Stub determinístico que só escreve arquivo no papel indicado."""
+
+    def __init__(self, writing_role: str = "coder") -> None:
+        self.writing_role = writing_role
+
+    def __call__(self, role: object, brief: str, spoke_dir: Path) -> str:
+        if getattr(role, "value", str(role)) == self.writing_role:
+            target = spoke_dir / "src" / "feature.py"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                "def feature() -> int:\n    return 1\n", encoding="utf-8"
+            )
+        return "ok"
+
+
+@pytest.mark.spec("REQ-AR-02")
+@pytest.mark.asyncio
+async def test_pydantic_coder_fails_when_change_wave_produces_no_artifact(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Onda com requisitos exige artefato rastreável no spoke git para reportar exit_code=0."""
+    spoke_dir = tmp_path / "spoke"
+    spoke_dir.mkdir()
+    _init_git_spoke(spoke_dir)
+    change_path = tmp_path / "CHG-006.md"
+    _write_change_with_requirement(change_path)
+    task = SubTask(id="CHG-006-W1", repo="org/spoke", wave=1, branch="change/chg-006")
+
+    noop_runner = PydanticCoderRunner(role_executor=RecordingRoleExecutor())
+    exit_code, output = await noop_runner.run_task(
+        task=task, spec_path=change_path, spoke_dir=spoke_dir
+    )
+    assert exit_code == 1
+    assert "deliverable" in output
+
+    writing_runner = PydanticCoderRunner(role_executor=FileWritingRoleExecutor())
+    ok_code, ok_output = await writing_runner.run_task(
+        task=task, spec_path=change_path, spoke_dir=spoke_dir
+    )
+    assert ok_code == 0
+    assert "gates reprovados" not in ok_output
+
+
+@pytest.mark.spec("REQ-AR-02")
+@pytest.mark.asyncio
+async def test_pydantic_coder_fails_when_spoke_is_not_git_auditable(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Spoke não auditável não pode reportar sucesso quando exige artefato rastreável."""
+    spoke_dir = tmp_path / "plain"
+    spoke_dir.mkdir()
+    change_path = tmp_path / "CHG-006.md"
+    _write_change_with_requirement(change_path)
+    task = SubTask(id="CHG-006-W1", repo="org/spoke", wave=1, branch="change/chg-006")
+
+    runner = PydanticCoderRunner(role_executor=RecordingRoleExecutor())
+    exit_code, output = await runner.run_task(
+        task=task, spec_path=change_path, spoke_dir=spoke_dir
+    )
+    assert exit_code == 1
+    assert "deliverable" in output
+
+
+@pytest.mark.spec("REQ-AR-02")
+@pytest.mark.asyncio
+async def test_pydantic_coder_deliverable_gate_skips_spec_without_requirements(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Specs sem requisitos não disparam o gate de deliverable (não-regressão)."""
+    spoke_dir = tmp_path / "spoke"
+    spoke_dir.mkdir()
+    _init_git_spoke(spoke_dir)
+    spec_path = tmp_path / "CHG-012.md"
+    spec_path.write_text("# CHG-012", encoding="utf-8")
+    task = SubTask(id="t1", repo="org/spoke", wave=1, branch="agent/t1")
+
+    runner = PydanticCoderRunner(role_executor=RecordingRoleExecutor())
+    exit_code, _output = await runner.run_task(
+        task=task, spec_path=spec_path, spoke_dir=spoke_dir
+    )
+    assert exit_code == 0
