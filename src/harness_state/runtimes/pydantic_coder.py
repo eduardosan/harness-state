@@ -11,6 +11,8 @@ import asyncio
 import importlib.util
 import json
 import os
+import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +49,19 @@ from harness_state.spec.lifecycle import (
     extract_yaml_frontmatter,
     load_change_proposal,
 )
+
+
+def emit_live_progress(message: str, *, enabled: bool) -> None:
+    """Emite linha de progresso imediatamente em `stderr` mantendo `stdout` JSON limpo.
+
+    Args:
+        message: Texto de progresso (ex.: `🤖 Papel coder iniciado...`).
+        enabled: Quando False, não escreve nada.
+    """
+    if not enabled:
+        return
+    sys.stderr.write(f"{message}\n")
+    sys.stderr.flush()
 
 
 @dataclass(slots=True)
@@ -299,6 +314,11 @@ class PydanticCoderRunner:
         """
 
 
+        t_role = time.monotonic()
+        emit_live_progress(
+            f"🤖 Papel {role.value} iniciado ({spoke_dir.name})...",
+            enabled=self.live_execution,
+        )
         if self.model_override is not None:
             agent: Agent[None, str] = Agent(
                 model=self.model_override,  # type: ignore[arg-type]
@@ -311,7 +331,13 @@ class PydanticCoderRunner:
                 f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
                 "Follow all rules in the system prompt strictly and return a concise structured result."
             )
-            return str(run_agent_sync_safe(agent, user_prompt).output)
+            output = str(run_agent_sync_safe(agent, user_prompt).output)
+            emit_live_progress(
+                f"✓ Orquestrador: papel {role.value} concluído em "
+                f"{time.monotonic() - t_role:.1f}s.",
+                enabled=self.live_execution,
+            )
+            return output
 
         tiers = resolve_llm_tier_chain(
             primary_model_override=self.config.model_name or "",
@@ -330,6 +356,11 @@ class PydanticCoderRunner:
                     extra_feedback=extra_feedback,
                     active_provider="ollama",
                 )
+            emit_live_progress(
+                f"🤖 Tier {tier.kind.value}/{tier.model_name} "
+                f"executando {role.value}...",
+                enabled=self.live_execution,
+            )
             try:
                 model = build_tier_pydantic_model(tier)
                 tier_agent: Agent[None, str] = Agent(
@@ -345,9 +376,20 @@ class PydanticCoderRunner:
                     f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
                     "Follow all rules in the system prompt strictly and return a concise structured result."
                 )
-                return str(run_agent_sync_safe(tier_agent, user_prompt).output)
+                output = str(run_agent_sync_safe(tier_agent, user_prompt).output)
+                emit_live_progress(
+                    f"✓ Orquestrador: papel {role.value} concluído em "
+                    f"{time.monotonic() - t_role:.1f}s.",
+                    enabled=self.live_execution,
+                )
+                return output
             except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
                 last_error = exc
+                emit_live_progress(
+                    f"⚠️ Tier {tier.kind.value}/{tier.model_name} falhou "
+                    f"({type(exc).__name__}); tentando próximo tier...",
+                    enabled=self.live_execution,
+                )
         raise RuntimeError(
             f"Todos os tiers LLM falharam para o papel {role.value}: {last_error}"
         ) from last_error

@@ -1,6 +1,9 @@
 """Sensor determinístico de Fail-First Proof (`Red → Green`) para features e bugs."""
 
+import os
+import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +55,33 @@ def normalize_runner_output(result: Any) -> tuple[int, str]:
     return int(getattr(result, "returncode", 1)), combined
 
 
+def resolve_pytest_command(repo_dir: Path, extra_args: list[str]) -> list[str]:
+    """Resolve o comando pytest ideal para `repo_dir` (venv, `uv run`, PATH ou módulo).
+
+    Args:
+        repo_dir: Diretório raiz do repositório spoke.
+        extra_args: Argumentos extras repassados ao `pytest`.
+
+    Returns:
+        Lista de argumentos pronta para execução via `subprocess.run`.
+    """
+    venv_pytest = repo_dir / ".venv" / "bin" / "pytest"
+    if venv_pytest.is_file():
+        return [str(venv_pytest), *extra_args]
+    if (repo_dir / "pyproject.toml").is_file() and shutil.which("uv"):
+        return ["uv", "run", "pytest", *extra_args]
+    if shutil.which("pytest"):
+        return ["pytest", *extra_args]
+    return [sys.executable, "-m", "pytest", *extra_args]
+
+
+def build_pytest_subprocess_env() -> dict[str, str]:
+    """Retorna cópia do ambiente sem `VIRTUAL_ENV` para evitar conflito no `uv run`."""
+    env = dict(os.environ)
+    env.pop("VIRTUAL_ENV", None)
+    return env
+
+
 def run_targeted_spec_pytest(
     repo_dir: Path,
     req_ids: list[str],
@@ -64,19 +94,22 @@ def run_targeted_spec_pytest(
         for path in test_files
         if path.is_relative_to(repo_dir)
     ]
-    cmd = ["pytest", "-q", "-m", "spec", *rel_files]
+    extra_args = ["-q", "-m", "spec", *rel_files]
+    cmd = ["pytest", *extra_args]
     if runner is not None:
         code, output = normalize_runner_output(runner(cmd, cwd=repo_dir))
         return code, output, cmd
+    exec_cmd = resolve_pytest_command(repo_dir, extra_args)
     proc = subprocess.run(
-        cmd,
+        exec_cmd,
         cwd=repo_dir,
+        env=build_pytest_subprocess_env(),
         capture_output=True,
         text=True,
         check=False,
     )
     code, output = normalize_runner_output(proc)
-    return code, output, cmd
+    return code, output, exec_cmd
 
 
 def verify_fail_first_red(

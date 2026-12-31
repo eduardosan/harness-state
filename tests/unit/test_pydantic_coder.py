@@ -282,3 +282,31 @@ async def test_run_agent_sync_safe_handles_active_event_loop() -> None:
     output = str(run_agent_sync_safe(agent, "ping").output)
     assert output == "real-agent-ok"
 
+
+@pytest.mark.spec("REQ-AR-02")
+def test_pydantic_coder_live_execution_emits_stderr_progress_lines(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Business Rule: Modo live emite progresso em stderr mantendo stdout limpo."""
+    responder = RecordingFunctionModelResponder()
+    spec_path = tmp_path / "CHG-018.md"
+    spec_path.write_text("# CHG-018", encoding="utf-8")
+    task = SubTask(id="t1", repo="demo-spoke", wave=1, branch="agent/t1")
+    runner = PydanticCoderRunner(
+        model_override=FunctionModel(responder),  # type: ignore[arg-type]
+        live_execution=True,
+        include_test_engineer=True,
+    )
+
+    exit_code, _output = asyncio.run(
+        runner.run_task(task=task, spec_path=spec_path, spoke_dir=tmp_path)
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.out == ""
+    for role_name in ("test_engineer", "coder", "verifier"):
+        assert f"🤖 Papel {role_name}" in captured.err
+        assert f"✓ Orquestrador: papel {role_name}" in captured.err
+
