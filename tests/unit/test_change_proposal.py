@@ -6,14 +6,16 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
+from harness_state.change_orchestrator import select_wave
 from harness_state.cli import main
-from harness_state.models import AffectedCapability, ExecutionWave
+from harness_state.models import AffectedCapability, ChangeProposal, ExecutionWave
 from harness_state.spec.lifecycle import (
     create_change_proposal,
     extract_yaml_frontmatter,
     get_next_change_id,
     load_change_proposal,
 )
+from harness_state.spec.proposals import parse_execution_waves
 
 
 def create_minimal_hub(hub_dir: Path) -> None:
@@ -180,3 +182,66 @@ def test_cli_cap_change_detects_modify_req_and_creates_proposal(
     assert proposal.primary_capability == "spec-lifecycle"
     assert proposal.status == "DRAFT"
     assert len(proposal.execution_waves) == 1
+
+
+@pytest.mark.spec("REQ-LC-01")
+def test_parse_execution_waves_preserves_explicit_wave_zero() -> None:
+    """Business Rule: `wave: 0` (spike) é numeração válida e não pode ser coagido para 1."""
+    waves = parse_execution_waves(
+        [
+            {
+                "wave": 0,
+                "capability": "bug-lifecycle",
+                "repo": "org/harness-state",
+                "requirements": ["REQ-BL-018-02"],
+                "depends_on": [],
+                "release_gate": False,
+            },
+            {
+                "wave": 1,
+                "capability": "bug-lifecycle",
+                "repo": "org/harness-state",
+                "requirements": ["REQ-BL-018-01"],
+                "depends_on": [0],
+                "release_gate": True,
+            },
+        ]
+    )
+
+    assert [w.wave for w in waves] == [0, 1]
+    assert waves[1].depends_on == [0]
+
+
+@pytest.mark.spec("REQ-LC-01")
+def test_parse_execution_waves_falls_back_to_positional_when_wave_missing() -> None:
+    """Business Rule: `wave` ausente ou vazio continua caindo no fallback posicional (len+1)."""
+    waves = parse_execution_waves(
+        [
+            {"capability": "bug-lifecycle", "repo": "org/harness-state"},
+            {"wave": None, "capability": "bug-lifecycle", "repo": "org/harness-state"},
+        ]
+    )
+
+    assert [w.wave for w in waves] == [1, 2]
+
+
+@pytest.mark.spec("REQ-LC-01")
+def test_select_wave_zero_returns_spike_wave_not_none() -> None:
+    """Business Rule: `select_wave(prop, 0)` devolve a onda de spike; duas ondas não podem colidir em `wave == 1`."""
+    waves = parse_execution_waves(
+        [
+            {"wave": 0, "capability": "bug-lifecycle", "repo": "org/harness-state"},
+            {"wave": 1, "capability": "bug-lifecycle", "repo": "org/harness-state", "depends_on": [0]},
+        ]
+    )
+    proposal = ChangeProposal(
+        change_id="CHG-999",
+        primary_capability="bug-lifecycle",
+        execution_waves=waves,
+    )
+
+    selected = select_wave(proposal, 0)
+
+    assert selected is not None
+    assert selected.wave == 0
+    assert len({w.wave for w in proposal.execution_waves}) == 2

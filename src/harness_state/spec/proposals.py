@@ -164,9 +164,15 @@ def parse_execution_waves(raw_items: Any) -> list[ExecutionWave]:
         )
         raw_deps = item.get("depends_on", [])
         deps = [int(d) for d in raw_deps] if isinstance(raw_deps, list) else []
+        raw_wave = item.get("wave")
+        wave_number = (
+            len(waves) + 1
+            if raw_wave is None or (isinstance(raw_wave, str) and not raw_wave.strip())
+            else int(raw_wave)
+        )
         waves.append(
             ExecutionWave(
-                wave=int(item.get("wave") or len(waves) + 1),
+                wave=wave_number,
                 capability=strip_wikilink(str(item.get("capability") or "")),
                 repo=str(item.get("repo") or ""),
                 requirements=reqs,
