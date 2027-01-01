@@ -334,7 +334,7 @@ def read_core_hooks_path(config_text: str) -> str:
     hooks_path = ""
     for raw_line in config_text.splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#") or line.startswith(";"):
+        if not line or line.startswith(("#", ";")):
             continue
         if line.startswith("[") and line.endswith("]"):
             in_core_section = line[1:-1].strip().lower() == "core"
