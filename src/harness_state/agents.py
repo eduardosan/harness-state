@@ -4,7 +4,6 @@ Este módulo contém apenas as **definições** (dataclasses, funções de detec
 A **execução** (AgentRunner, AgentExecutor, AgentRuntime) permanece no flywheel.
 """
 
-import asyncio
 import json
 import os
 import re
@@ -18,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_state.models import SubTask
+from harness_state.runtimes.llm_tiers import run_coroutine_sync_safe
 from harness_state.runtimes.pydantic_coder import (
     PydanticCoderRunner,
     resolve_pydantic_coder_settings,
@@ -1304,7 +1304,7 @@ class AgentRunner:
             config.model_name = agent.default_model
 
         runner = PydanticCoderRunner(config=config)
-        return asyncio.run(
+        return run_coroutine_sync_safe(
             runner.run_task(
                 task=task,
                 spec_path=spec_path,

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,11 @@ from harness_state.bug import (
     validate_bug_proposal_gate,
 )
 from harness_state.capabilities import load_all_capability_nodes
-from harness_state.change_orchestrator import run_change_wave
+from harness_state.change_orchestrator import (
+    resolve_spoke_dir_for_wave,
+    run_change_wave,
+    select_wave,
+)
 from harness_state.cli_spec_hub import resolve_spec_hub_directory
 from harness_state.github_tracking import (
     close_tracking_issue,
@@ -590,6 +595,69 @@ def bug_rca_cmd(bug_ref: str, spec_hub_dir: Path | None) -> None:
     click.echo(brief)
 
 
+def resolve_bug_workspace_root(
+    workspace_root: Path | None,
+    target_hub: Path,
+) -> Path:
+    """Resolve a raiz do workspace contendo os repositórios spokes.
+
+    Args:
+        workspace_root: Override explícito informado via `--workspace-root`.
+        target_hub: Diretório resolvido do spec-hub.
+
+    Returns:
+        Caminho absoluto da raiz do workspace (default: pai do spec-hub).
+    """
+    if workspace_root is not None:
+        return workspace_root.resolve()
+    return target_hub.resolve().parent
+
+
+def resolve_bug_gate_repo_dir(
+    bug_path: Path,
+    resolved_workspace: Path,
+    repo_dir: Path,
+) -> Path:
+    """Resolve o diretório spoke usado na validação anti-drift do bug.
+
+    Args:
+        bug_path: Caminho do `BUG-*.md` ativo.
+        resolved_workspace: Raiz do workspace contendo os spokes.
+        repo_dir: Diretório passado via `--repo-dir` (default `.`).
+
+    Returns:
+        Diretório spoke existente para auditoria de drift, ou `repo_dir`.
+    """
+    if repo_dir != Path(".") and repo_dir.is_dir():
+        return repo_dir
+    proposal = load_change_proposal(bug_path)
+    wave = select_wave(proposal, None)
+    if wave is None:
+        return repo_dir
+    candidate = resolve_spoke_dir_for_wave(wave, resolved_workspace)
+    return candidate if candidate.is_dir() else repo_dir
+
+
+def raise_for_wave_failure(result: Mapping[str, Any]) -> None:
+    """Encerra o comando Click com exit code não-zero quando a onda falhar ou bloquear.
+
+    Args:
+        result: Payload JSON retornado por `run_change_wave`.
+
+    Raises:
+        SystemExit: Com código `2` se bloqueada ou com `exit_code` da onda se não-zero.
+    """
+    if result.get("blocked"):
+        raise SystemExit(2)
+    wave_exit = result.get("exit_code")
+    if (
+        isinstance(wave_exit, int)
+        and not isinstance(wave_exit, bool)
+        and wave_exit != 0
+    ):
+        raise SystemExit(wave_exit)
+
+
 @bug_group.command(name="run")
 @click.argument("target")
 @click.option("--agent", "agent_name", default=None, help="Runtime do agente.")
@@ -602,6 +670,12 @@ def bug_rca_cmd(bug_ref: str, spec_hub_dir: Path | None) -> None:
     type=click.Path(path_type=Path),
     default=None,
     help="Diretório do spec-hub.",
+)
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Raiz local contendo os repositórios spokes.",
 )
 @click.option(
     "--repo-dir",
@@ -634,6 +708,7 @@ def bug_run_cmd(
     repo_dir: Path,
     continue_session: bool,
     max_iterations: int,
+    workspace_root: Path | None = None,
 ) -> None:
     """Executa o fluxo de bugfix unificado (`BUG-XXX.md`) standalone no harness-state."""
 
@@ -644,8 +719,10 @@ def bug_run_cmd(
         raise click.ClickException(
             f"Bug '{bug_ref}' não encontrado em {target_hub}/changes/active."
         )
+    resolved_ws = resolve_bug_workspace_root(workspace_root, target_hub)
+    gate_repo_dir = resolve_bug_gate_repo_dir(bug_path, resolved_ws, repo_dir)
     capabilities = [cap for cap, _ in load_all_capability_nodes(target_hub)]
-    allowed, reason = validate_bug_proposal_gate(bug_path, repo_dir, capabilities)
+    allowed, reason = validate_bug_proposal_gate(bug_path, gate_repo_dir, capabilities)
     if not allowed:
         raise click.ClickException(reason)
 
@@ -665,7 +742,6 @@ def bug_run_cmd(
         )
         return
 
-    workspace_root = repo_dir.resolve().parent
     try:
         sync_artifact_tracking_issue(bug_path, spec_hub_dir=target_hub)
     except OSError as exc:
@@ -676,7 +752,7 @@ def bug_run_cmd(
     result = run_change_wave(
         change_path=bug_path,
         spec_hub_dir=target_hub,
-        workspace_root=workspace_root,
+        workspace_root=resolved_ws,
         live_execution=not skip_agent,
     )
     try:
@@ -706,6 +782,7 @@ def bug_run_cmd(
             ensure_ascii=False,
         )
     )
+    raise_for_wave_failure(result)
 
 
 @bug_group.command(name="finish")
