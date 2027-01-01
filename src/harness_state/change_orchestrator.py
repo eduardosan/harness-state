@@ -98,6 +98,26 @@ def resolve_spoke_dir_for_wave(wave: ExecutionWave, workspace_root: Path) -> Pat
     return workspace_root / repo_name
 
 
+def resolve_gate2_provenance(
+    change_path: Path,
+    spec_hub_dir: Path,
+) -> tuple[str, str]:
+    """Recupera a proveniência do spec-hub pinada no Gate 2.
+
+    Args:
+        change_path: Caminho do Change Proposal aprovado.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+
+    Returns:
+        Tupla `(spec_hub_repo, spec_hub_sha)`; o SHA é auto-resolvido a partir do
+        `HEAD` do spec-hub quando o Change Proposal não o declarou.
+    """
+    frontmatter, _ = extract_yaml_frontmatter(change_path.read_text(encoding="utf-8"))
+    repo = str(frontmatter.get("spec_hub_repo") or "")
+    sha = str(frontmatter.get("spec_hub_sha") or "")
+    return repo, sha or get_spec_hub_head_sha(spec_hub_dir)
+
+
 def get_spec_hub_head_sha(spec_hub_dir: Path) -> str:
     """Retorna o commit SHA `HEAD` do `spec-hub`, ou `'local'` se indisponível."""
     if not (spec_hub_dir / ".git").exists():
@@ -349,6 +369,9 @@ def approve_change_proposal(
 ) -> dict[str, Any]:
     """Aprova um `ChangeProposal` (Gate 2), desbloqueia ondas e emite lockfiles por onda.
 
+    A proveniência do spec-hub (`spec_hub_repo`/`spec_hub_sha`) fica pinada no
+    frontmatter para ser preservada em toda reemissão posterior do lockfile.
+
     Args:
         change_path: Caminho do Change Proposal em `changes/active/`.
         spec_hub_dir: Raiz do `<project>-spec-hub`.
@@ -371,13 +394,16 @@ def approve_change_proposal(
         unblock_ready_waves(waves_raw)
         frontmatter["execution_waves"] = waves_raw
     orphan_reqs = validate_gate2_requirements(waves_raw, change_path, spec_hub_dir)
+    resolved_sha = spec_hub_sha or get_spec_hub_head_sha(spec_hub_dir)
     frontmatter["status"] = "APPROVED"
+    frontmatter["spec_hub_sha"] = resolved_sha
+    if spec_hub_repo:
+        frontmatter["spec_hub_repo"] = spec_hub_repo
     change_path.write_text(
         render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8"
     )
 
     proposal = load_change_proposal(change_path)
-    resolved_sha = spec_hub_sha or get_spec_hub_head_sha(spec_hub_dir)
     active_waves = [
         wave
         for wave in proposal.execution_waves
@@ -733,7 +759,15 @@ def run_change_wave(
             "gate_waiting": prompt_sync["error"],
         }
 
-    lockfile_path = write_wave_lockfile(proposal, wave, spec_hub_dir, workspace_root)
+    pinned_repo, pinned_sha = resolve_gate2_provenance(change_path, spec_hub_dir)
+    lockfile_path = write_wave_lockfile(
+        proposal,
+        wave,
+        spec_hub_dir,
+        workspace_root,
+        spec_hub_repo=pinned_repo,
+        spec_hub_sha=pinned_sha,
+    )
 
     if (
         sync_workspace

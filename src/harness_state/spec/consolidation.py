@@ -19,6 +19,7 @@ __all__ = [
     "apply_consolidation_to_affected_capabilities",
     "extract_ast_amendments_from_markdown",
     "group_ast_amendments_by_capability",
+    "materialize_added_requirement_file",
     "replace_moved_capability_contract",
     "update_capability_file_on_consolidation",
     "update_requirement_contracts_for_moved_symbols",
@@ -69,6 +70,45 @@ def update_requirement_file_on_consolidation(
         frontmatter["status"] = "active"
     frontmatter["last_change"] = f"[[{change_stem}]]"
     req_file.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
+    return True
+
+def materialize_added_requirement_file(
+    req_file: Path,
+    req_id: str,
+    capability_id: str,
+    cap_file: Path,
+) -> bool:
+    """Materializa o arquivo `REQ-*.md` de um requisito adicionado (`ADD_REQ`).
+
+    Args:
+        req_file: Caminho destino do requisito na capability consolidada.
+        req_id: Identificador do requisito (ex.: `REQ-LC-99`).
+        capability_id: Capability proprietária do requisito.
+        cap_file: Arquivo da Living Capability, fonte do `phase` herdado.
+
+    Returns:
+        True quando o arquivo foi criado; False quando já existia ou a
+        capability consolidada ainda não existe.
+    """
+    if req_file.is_file() or not cap_file.is_file():
+        return False
+    cap_frontmatter, _ = extract_yaml_frontmatter(cap_file.read_text(encoding="utf-8"))
+    raw_phase = cap_frontmatter.get("phase", 1)
+    phase = raw_phase if isinstance(raw_phase, int) else 1
+    frontmatter: dict[str, Any] = {
+        "type": "requirement",
+        "req_id": req_id,
+        "capability": f"[[{strip_wikilink(capability_id)}]]",
+        "phase": phase,
+        "status": "planned",
+        "contracts": [],
+        "test_refs": [],
+    }
+    req_file.parent.mkdir(parents=True, exist_ok=True)
+    req_file.write_text(
+        render_markdown_with_frontmatter(frontmatter, f"# {req_id}\n"),
+        encoding="utf-8",
+    )
     return True
 
 def extract_ast_amendments_from_markdown(body: str) -> list[dict[str, str]]:
@@ -304,7 +344,11 @@ def apply_consolidation_to_affected_capabilities(
             updated_paths.append(cap_file)
         for req_id in affected.requirements:
             req_file = cap_dir / f"{req_id}.md"
-            if update_requirement_file_on_consolidation(req_file, change_stem):
+            created = materialize_added_requirement_file(
+                req_file, req_id, affected.capability, cap_file
+            )
+            updated = update_requirement_file_on_consolidation(req_file, change_stem)
+            if created or updated:
                 updated_paths.append(req_file)
 
     for extra_cap, cap_amendments in amendments_by_cap.items():
