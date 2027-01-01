@@ -571,6 +571,13 @@ def consolidate_change_proposal(
 ) -> list[Path]:
     """Consolida atomicamente um Change Proposal concluído em todas as capabilities afetadas.
 
+    Requisitos adicionados (`ADD_REQ`) ainda sem arquivo próprio são materializados
+    em `capabilities/<cap>/REQ-*.md` em vez de deixar wikilink órfão. Cada onda do
+    Change Proposal tem o lockfile autoritativo já emitido no spoke irmão
+    revalidado para `wave_status: FROZEN` (paridade com `finish_change_wave`),
+    preservando o espelho `.harness/spec-lock.json` apontando para a última onda
+    emitida no Gate 2.
+
     Args:
         change_path: Caminho do Change Proposal em `changes/active/`.
         spec_hub_dir: Raiz do `<project>-spec-hub`.
@@ -610,6 +617,15 @@ def consolidate_change_proposal(
     change_path.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
     shutil.move(str(change_path), str(archived_path))
     updated_paths.append(archived_path)
+
+    for wave in proposal.execution_waves:
+        refresh_wave_lockfile_for_sibling_spoke(
+            spec_hub_dir=spec_hub_dir,
+            change_id=proposal.change_id,
+            wave=wave.wave,
+            repo=wave.repo,
+            wave_status="FROZEN",
+        )
 
     build_catalog(spec_hub_dir, write_file=True)
     updated_paths.append(spec_hub_dir / "catalog.yaml")
