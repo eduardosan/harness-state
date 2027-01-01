@@ -20,6 +20,7 @@ from harness_state.models import (
     EscapeStage,
     ExecutionWave,
 )
+from harness_state.obsidian_markdown import extract_obsidian_frontmatter
 from harness_state.spec.waves import calculate_composite_waves
 
 __all__ = [
@@ -60,28 +61,7 @@ def extract_yaml_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     Returns:
         Tupla contendo `(dicionario_frontmatter, corpo_markdown)`.
     """
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return {}, text
-
-    end_idx = -1
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-
-    if end_idx == -1:
-        return {}, text
-
-    yaml_block = "\n".join(lines[1:end_idx])
-    body = "\n".join(lines[end_idx + 1 :])
-    try:
-        parsed = yaml.safe_load(yaml_block)
-        if isinstance(parsed, dict):
-            return parsed, body
-    except yaml.YAMLError:
-        return {}, text
-    return {}, body
+    return extract_obsidian_frontmatter(text)
 
 def render_markdown_with_frontmatter(frontmatter: dict[str, Any], body: str) -> str:
     """Serializa frontmatter YAML e corpo Markdown preservando ordem das chaves."""

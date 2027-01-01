@@ -31,6 +31,7 @@ from harness_state.mcp_config import (
     write_mcp_client_config,
 )
 from harness_state.models import RequirementSpec
+from harness_state.obsidian_markdown import strip_obsidian_wikilink
 from harness_state.runtimes.llm_tiers import LLMTiersExhaustedError
 from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
 from harness_state.runtimes.roles import (
@@ -106,10 +107,7 @@ def normalize_capability_id(raw: str) -> str:
     Returns:
         Identificador limpo da capability sem delimitadores de wikilink nem espaços extras.
     """
-    cleaned = raw.strip()
-    if cleaned.startswith("[[") and cleaned.endswith("]]"):
-        cleaned = cleaned[2:-2].split("|", 1)[0]
-    return cleaned.strip()
+    return strip_obsidian_wikilink(raw)
 
 
 def collect_sensor_python_targets(

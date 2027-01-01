@@ -37,6 +37,7 @@ from harness_state.runtimes.roles import (
     RoleBriefBuilder,
     RolePermission,
 )
+from harness_state.spec.judge_context import build_structured_judge_spec_context
 
 VALIDATOR_DEFAULT_PRIMARY_MODEL = "opencode-go/deepseek-v4.1-flash"
 VALIDATOR_DEFAULT_FALLBACK_MODEL = "agentic-qwen"
@@ -568,6 +569,8 @@ class PydanticValidatorRunner:
         brief: str,
         spoke_dir: Path,
         diff: str = "",
+        change_path: Path | None = None,
+        spec_hub_dir: Path | None = None,
     ) -> ValidationVerdict:
         """Executa a etapa `AgentRole.VERIFIER` para um `ChangeProposal` no pipeline.
 
@@ -576,6 +579,8 @@ class PydanticValidatorRunner:
             brief: Brief isolado do papel `VERIFIER`.
             spoke_dir: Raiz local do repositório spoke.
             diff: Diff unificado atual da rodada.
+            change_path: Caminho opcional do Change Proposal para contexto estruturado.
+            spec_hub_dir: Raiz opcional do `<project>-spec-hub` para resolução de links.
 
         Returns:
             `ValidationVerdict` tipado da verificação.
@@ -586,7 +591,13 @@ class PydanticValidatorRunner:
                 score=100,
                 summary=f"skipped: sem diff para verificar em {change.change_id} ({spoke_dir.name}).",
             )
-        user_prompt = f"{brief}\n\nUnified diff:\n{diff.strip()}"
+        spec_context = (
+            build_structured_judge_spec_context(change_path, spec_hub_dir)
+            if change_path is not None and change_path.is_file()
+            else ""
+        )
+        prefix = f"{spec_context}\n\n{brief}" if spec_context else brief
+        user_prompt = f"{prefix}\n\nUnified diff:\n{diff.strip()}"
         verdict = self._run_with_fallback(
             ValidationVerdict,
             VALIDATOR_SYSTEM_PROMPT,
