@@ -1,6 +1,5 @@
 """Orquestrador local de `ChangeProposal` (`harness change ...`) para Living Capabilities."""
 
-import asyncio
 import os
 import re
 import subprocess
@@ -30,6 +29,7 @@ from harness_state.models import (
     SubTask,
 )
 from harness_state.release import is_dependency_release_satisfied
+from harness_state.runtimes.llm_tiers import run_coroutine_sync_safe
 from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift_for_files,
@@ -143,6 +143,53 @@ def write_wave_lockfile(
     return write_spec_lockfile(spoke_dir, enriched)
 
 
+async def save_change_with_store_lifecycle(
+    state_store: Any,
+    proposal: ChangeProposal,
+    ecosystem: str,
+    spec_hub_sha: str,
+) -> None:
+    """Persiste `proposal` garantindo `__aexit__` do store antes do loop encerrar."""
+    if hasattr(state_store, "__aenter__") and hasattr(state_store, "__aexit__"):
+        async with state_store:
+            await state_store.save_change(
+                proposal,
+                ecosystem=ecosystem,
+                spec_hub_sha=spec_hub_sha,
+            )
+        return
+    await state_store.save_change(
+        proposal,
+        ecosystem=ecosystem,
+        spec_hub_sha=spec_hub_sha,
+    )
+
+
+async def update_change_wave_with_store_lifecycle(
+    state_store: Any,
+    change_id: str,
+    wave: int,
+    wave_status: str,
+    ecosystem: str,
+) -> None:
+    """Atualiza status de onda garantindo `__aexit__` do store antes do loop encerrar."""
+    if hasattr(state_store, "__aenter__") and hasattr(state_store, "__aexit__"):
+        async with state_store:
+            await state_store.update_change_wave(
+                change_id,
+                wave,
+                wave_status,
+                ecosystem=ecosystem,
+            )
+        return
+    await state_store.update_change_wave(
+        change_id,
+        wave,
+        wave_status,
+        ecosystem=ecosystem,
+    )
+
+
 def sync_change_state_to_store(
     state_store: Any | None,
     proposal: ChangeProposal,
@@ -153,11 +200,12 @@ def sync_change_state_to_store(
     if state_store is None or not hasattr(state_store, "save_change"):
         return False
     ecosystem = resolve_hub_ecosystem(spec_hub_dir)
-    asyncio.run(
-        state_store.save_change(
+    run_coroutine_sync_safe(
+        save_change_with_store_lifecycle(
+            state_store,
             proposal,
-            ecosystem=ecosystem,
-            spec_hub_sha=spec_hub_sha,
+            ecosystem,
+            spec_hub_sha,
         )
     )
     return True
@@ -636,7 +684,7 @@ def run_change_wave(
         wave=wave.wave,
         branch=branch,
     )
-    exit_code, output = asyncio.run(
+    exit_code, output = run_coroutine_sync_safe(
         active_runner.run_task(
             task=subtask,
             spec_path=change_path,
@@ -776,12 +824,13 @@ def finish_change_wave(
     outcome = record_wave_completion(change_path, wave.wave, spec_hub_dir)
     if state_store is not None and hasattr(state_store, "update_change_wave"):
         ecosystem = resolve_hub_ecosystem(spec_hub_dir)
-        asyncio.run(
-            state_store.update_change_wave(
+        run_coroutine_sync_safe(
+            update_change_wave_with_store_lifecycle(
+                state_store,
                 proposal.change_id,
                 wave.wave,
                 outcome.wave_status,
-                ecosystem=ecosystem,
+                ecosystem,
             )
         )
     closed_tracking_issue: int | None = None

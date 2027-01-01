@@ -1304,6 +1304,13 @@ def change_run_cmd(
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
     if result.get("blocked"):
         raise SystemExit(2)
+    wave_exit = result.get("exit_code")
+    if (
+        isinstance(wave_exit, int)
+        and not isinstance(wave_exit, bool)
+        and wave_exit != 0
+    ):
+        raise SystemExit(wave_exit)
 
 
 @change_group.command(name="verify")
@@ -1400,6 +1407,15 @@ def change_continue_cmd(
         enforce_fail_first=not no_fail_first,
     )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    if result.get("blocked"):
+        raise SystemExit(2)
+    wave_exit = result.get("exit_code")
+    if (
+        isinstance(wave_exit, int)
+        and not isinstance(wave_exit, bool)
+        and wave_exit != 0
+    ):
+        raise SystemExit(wave_exit)
 
 
 @change_group.command(name="finish")

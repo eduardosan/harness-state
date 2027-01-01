@@ -12,15 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import os
 import sys
 import uuid
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+import httpx2
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel
 from pydantic_ai import Agent, PromptedOutput, UsageLimits
@@ -419,6 +421,70 @@ def resolve_llm_tier_chain(
     return tiers
 
 
+class ManagedAsyncHttpxClientFactory:
+    """Fábrica de `httpx2.AsyncClient` sem `AsyncHttpxClientWrapper.__del__`.
+
+    Permite que o `Provider` do Pydantic AI feche o cliente na mesma loop da
+    execução (`async with agent:`) e crie outro cliente limpo caso o mesmo
+    modelo seja reutilizado em outro event loop.
+    """
+
+    def __init__(self, timeout: float) -> None:
+        """Inicializa a fábrica com o timeout HTTP configurado.
+
+        Args:
+            timeout: Timeout em segundos aplicado aos clientes criados.
+        """
+        self._timeout = timeout
+
+    def __call__(self) -> httpx2.AsyncClient:
+        """Cria uma nova instância limpa de `httpx2.AsyncClient`."""
+        return httpx2.AsyncClient(timeout=self._timeout)
+
+
+class ManagedOpenAICompatibleProvider(OpenAICompatibleProvider):
+    """Provedor OpenAI-compatible com cliente `httpx2.AsyncClient` gerenciado.
+
+    Evita o `AsyncHttpxClientWrapper.__del__` interno do SDK OpenAI, que agenda
+    `aclose()` no loop já encerrado durante garbage collection e emite
+    `RuntimeError: Event loop is closed`.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        base_url: str,
+        api_key: str,
+        default_headers: Mapping[str, str] | None = None,
+        timeout: float = DEFAULT_LLM_HTTP_TIMEOUT_SECONDS,
+        max_retries: int = 1,
+    ) -> None:
+        """Inicializa o provedor com fábrica gerenciada de `httpx2.AsyncClient`.
+
+        Args:
+            name: Identificador do provedor (ex.: `opencode-go`).
+            base_url: URL base da API OpenAI-compatible.
+            api_key: Chave de API do provedor.
+            default_headers: Cabeçalhos HTTP adicionais opcionais.
+            timeout: Timeout HTTP em segundos.
+            max_retries: Limite de retries do SDK OpenAI.
+        """
+        factory = ManagedAsyncHttpxClientFactory(timeout=timeout)
+        http_client = factory()
+        client = AsyncOpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            default_headers=dict(default_headers) if default_headers else None,
+            timeout=timeout,
+            max_retries=max_retries,
+            http_client=http_client,
+        )
+        super().__init__(name, openai_client=client)
+        self._own_http_client = http_client
+        self._http_client_factory = factory
+
+
 def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
     """Instancia `OpenAIChatModel` do Pydantic AI correspondente ao `tier`.
 
@@ -429,18 +495,15 @@ def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
         Instância de `OpenAIChatModel` pronta para uso no `Agent`.
     """
     if tier.kind == LLMTierKind.OPENCODE:
-        client = AsyncOpenAI(
-            base_url=tier.base_url,
-            api_key=tier.api_key or "unconfigured",
-            default_headers=dict(tier.headers) if tier.headers else None,
-            timeout=resolve_llm_http_timeout_seconds(),
-            max_retries=1,
-        )
         return OpenAIChatModel(
             tier.model_name,
-            provider=OpenAICompatibleProvider(
+            provider=ManagedOpenAICompatibleProvider(
                 tier.provider_name or "opencode-go",
-                openai_client=client,
+                base_url=tier.base_url,
+                api_key=tier.api_key or "unconfigured",
+                default_headers=dict(tier.headers) if tier.headers else None,
+                timeout=resolve_llm_http_timeout_seconds(),
+                max_retries=1,
             ),
         )
     if tier.kind == LLMTierKind.OPENROUTER:
@@ -483,21 +546,106 @@ def has_running_event_loop() -> bool:
     return True
 
 
+def run_coroutine_sync_safe[ResultT](coro: Coroutine[Any, Any, ResultT]) -> ResultT:
+    """Executa uma corrotina de forma síncrona com segurança em qualquer contexto.
+
+    Quando não há event loop ativo na thread atual, delega diretamente para
+    `asyncio.run(coro)`. Quando já existe um loop rodando, executa
+    `asyncio.run(coro)` em uma thread dedicada com `contextvars.Context`
+    isolado para evitar `RuntimeError: asyncio.run() cannot be called from a
+    running event loop`.
+
+    Args:
+        coro: Corrotina Python a executar até a conclusão.
+
+    Returns:
+        Valor retornado pela corrotina.
+    """
+    if not has_running_event_loop():
+        return asyncio.run(coro)
+    ctx = contextvars.Context()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(ctx.run, asyncio.run, coro).result()
+
+
+def supports_async_agent_context(agent: Any) -> bool:
+    """Indica se `agent` suporta `async with agent:` e `await agent.run(...)`.
+
+    Args:
+        agent: Instância de `pydantic_ai.Agent` ou stub síncrono de teste.
+
+    Returns:
+        `True` quando expõe `async def run` e protocolo de contexto assíncrono.
+    """
+    return (
+        inspect.iscoroutinefunction(getattr(agent, "run", None))
+        and hasattr(agent, "__aenter__")
+        and hasattr(agent, "__aexit__")
+    )
+
+
+async def execute_agent_async_isolated(
+    agent: Any,
+    user_prompt: str,
+    usage_limits: UsageLimits | None,
+) -> Any:
+    """Executa `agent.run` dentro de `async with agent:` fechando clientes HTTP.
+
+    Args:
+        agent: Instância configurada de `pydantic_ai.Agent`.
+        user_prompt: Prompt textual enviado ao agente.
+        usage_limits: Limites opcionais de uso (`UsageLimits`).
+
+    Returns:
+        Resultado retornado por `agent.run`.
+    """
+    async with agent:
+        if usage_limits is None:
+            return await agent.run(user_prompt)
+        return await agent.run(user_prompt, usage_limits=usage_limits)
+
+
+def run_agent_in_clean_loop(
+    agent: Any,
+    user_prompt: str,
+    usage_limits: UsageLimits | None,
+) -> Any:
+    """Executa um agente em um event loop limpo ou cai para stub síncrono legado.
+
+    Args:
+        agent: Instância de `pydantic_ai.Agent` ou stub síncrono.
+        user_prompt: Prompt textual enviado ao agente.
+        usage_limits: Limites opcionais de uso (`UsageLimits`).
+
+    Returns:
+        Resultado retornado pela execução do agente.
+    """
+    if supports_async_agent_context(agent):
+        return asyncio.run(
+            execute_agent_async_isolated(agent, user_prompt, usage_limits)
+        )
+    if usage_limits is None:
+        return agent.run_sync(user_prompt)
+    return agent.run_sync(user_prompt, usage_limits=usage_limits)
+
+
 def run_agent_sync_safe(
     agent: Agent[Any, Any],
     user_prompt: str,
     *,
     usage_limits: UsageLimits | None = None,
 ) -> Any:
-    """Executa `agent.run_sync` com segurança em thread e contexto isolados.
+    """Executa um agente com segurança em thread, contexto e event loop isolados.
 
     Executa sempre em uma thread dedicada via `ThreadPoolExecutor` com um
     `contextvars.Context` vazio, evitando tanto
     `RuntimeError: This event loop is already running` quando chamado dentro de
     um event loop asyncio ativo quanto o bloqueio de callbacks síncronos do
     Pydantic AI (`_in_sync_callback`) ao rodar dentro de uma tool síncrona.
-    Quando `usage_limits` é `None`, chama apenas `agent.run_sync(user_prompt)`
-    para preservar compatibilidade com stubs legados.
+    Para agentes reais, entra em `async with agent:` dentro de `asyncio.run`
+    para fechar todos os clientes `httpx2.AsyncClient` antes do loop encerrar.
+    Quando `usage_limits` é `None`, não repassa o kwarg para preservar
+    compatibilidade com stubs legados.
 
     Args:
         agent: Instância configurada de `pydantic_ai.Agent`.
@@ -505,17 +653,16 @@ def run_agent_sync_safe(
         usage_limits: Limites opcionais de uso (`UsageLimits`) repassados ao agente.
 
     Returns:
-        Resultado retornado por `agent.run_sync`.
+        Resultado retornado pela execução do agente.
     """
     ctx = contextvars.Context()
     with ThreadPoolExecutor(max_workers=1) as executor:
-        if usage_limits is None:
-            return executor.submit(ctx.run, agent.run_sync, user_prompt).result()
         return executor.submit(
             ctx.run,
-            agent.run_sync,
+            run_agent_in_clean_loop,
+            agent,
             user_prompt,
-            usage_limits=usage_limits,
+            usage_limits,
         ).result()
 
 
