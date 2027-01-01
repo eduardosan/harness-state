@@ -67,6 +67,7 @@ __all__ = [
     "ensure_git_info_exclude",
     "make_jsonrpc_error",
     "make_jsonrpc_response",
+    "normalize_capability_id",
     "resolve_git_exclude_path",
     "write_mcp_client_config",
 ]
@@ -94,6 +95,21 @@ def make_jsonrpc_error(request_id: Any, code: int, message: str) -> dict[str, An
         "id": request_id,
         "error": {"code": code, "message": message},
     }
+
+
+def normalize_capability_id(raw: str) -> str:
+    """Normaliza identificador de capability removendo wikilinks Obsidian e espaços.
+
+    Args:
+        raw: Identificador bruto, possivelmente envolvido por ``[[...]]`` e alias ``|...``.
+
+    Returns:
+        Identificador limpo da capability sem delimitadores de wikilink nem espaços extras.
+    """
+    cleaned = raw.strip()
+    if cleaned.startswith("[[") and cleaned.endswith("]]"):
+        cleaned = cleaned[2:-2].split("|", 1)[0]
+    return cleaned.strip()
 
 
 def collect_sensor_python_targets(
@@ -395,7 +411,7 @@ class HarnessMCPServer:
 
     def _tool_cap_get(self, args: dict[str, Any]) -> dict[str, Any]:
         """Retorna capability e seus requisitos associados."""
-        capability_id = str(args["capability_id"])
+        capability_id = normalize_capability_id(str(args["capability_id"]))
         caps = [cap for cap, _ in load_all_capability_nodes(self.spec_hub_dir)]
         target = next((cap for cap in caps if cap.capability_id == capability_id), None)
         if target is None:
@@ -409,7 +425,7 @@ class HarnessMCPServer:
 
     def _tool_propose_change(self, args: dict[str, Any]) -> dict[str, Any]:
         """Executa descoberta prévia e cria um Change Proposal."""
-        capability_id = str(args["capability_id"])
+        capability_id = normalize_capability_id(str(args["capability_id"]))
         intent = str(args["intent"])
         change_type = str(args.get("change_type") or "feature").lower()
         engine = SpecDiscoveryEngine(
@@ -556,7 +572,7 @@ class HarnessMCPServer:
 
     def _tool_propose_spec_amendment(self, args: dict[str, Any]) -> dict[str, Any]:
         """Registra uma emenda governada de spec como Change Proposal."""
-        capability_id = str(args["capability_id"])
+        capability_id = normalize_capability_id(str(args["capability_id"]))
         summary = str(args["summary"])
         req_ids = [str(r) for r in args.get("req_ids", [])]
         repo_dir_raw = args.get("repo_dir")
@@ -821,7 +837,17 @@ class HarnessMCPServer:
         """Invoca diretamente uma tool registrada pelo nome."""
         if name not in self.tools:
             raise KeyError(f"Tool MCP desconhecida: {name}")
-        return self.tools[name].handler(arguments or {})
+        tool = self.tools[name]
+        payload = arguments or {}
+        required = tool.input_schema.get("required") or []
+        missing = [field for field in required if field not in payload]
+        if missing:
+            accepted = sorted((tool.input_schema.get("properties") or {}).keys())
+            raise ValueError(
+                f"Argumentos obrigatórios ausentes para '{name}': "
+                f"{', '.join(missing)}. Propriedades aceitas: {', '.join(accepted)}"
+            )
+        return tool.handler(payload)
 
     def handle_jsonrpc_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Processa uma mensagem JSON-RPC 2.0 do protocolo MCP."""

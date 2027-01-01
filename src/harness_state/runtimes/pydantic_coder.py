@@ -264,6 +264,30 @@ def output_has_must_findings(output_text: str) -> bool:
     )
 
 
+def format_mcp_tool_catalog(tools: list[dict[str, Any]]) -> str:
+    """Formata o catálogo de tools MCP com parâmetros, tipos e descrições.
+
+    Args:
+        tools: Metadados retornados por ``mcp_server.list_tools()``.
+
+    Returns:
+        Bloco Markdown com uma linha ``- <tool>(<params>): <descrição>`` por tool.
+    """
+    lines: list[str] = []
+    for tool in tools:
+        name = str(tool.get("name", ""))
+        description = str(tool.get("description", ""))
+        schema: dict[str, Any] = tool.get("inputSchema") or {}
+        properties: dict[str, Any] = schema.get("properties") or {}
+        required = set(schema.get("required") or [])
+        params = [
+            f"{prop}{'*' if prop in required else '?'}: {(meta or {}).get('type', 'any')!s}"
+            for prop, meta in properties.items()
+        ]
+        lines.append(f"- {name}({', '.join(params)}): {description}")
+    return "\n".join(lines)
+
+
 ALLOWED_WRITE_PREFIXES: dict[RolePermission, tuple[str, ...]] = {
     RolePermission.WRITE_TESTS: ("tests/",),
     RolePermission.WRITE_CODE: ("src/",),
@@ -323,12 +347,30 @@ class WorkspaceToolAdapter:
         target.write_text(content, encoding="utf-8")
         return f"OK: gravado {norm}"
 
+    def _inject_default_repo_dir(self, tool_name: str, args: dict[str, Any]) -> None:
+        """Injeta ``repo_dir`` do spoke quando declarado no schema e omitido pelo caller."""
+        tools_attr = getattr(self.mcp_server, "tools", {})
+        if not isinstance(tools_attr, Mapping) or tool_name not in tools_attr:
+            return
+        schema = getattr(tools_attr[tool_name], "input_schema", {})
+        if not isinstance(schema, Mapping):
+            return
+        properties = schema.get("properties")
+        if (
+            isinstance(properties, Mapping)
+            and "repo_dir" in properties
+            and not args.get("repo_dir")
+        ):
+            args["repo_dir"] = str(self.resolved_root)
+
     def call_harness_mcp(self, tool_name: str, arguments_json: str = "{}") -> str:
         """Invoca uma tool do Control Plane `harness-mcp` in-process."""
         if self.mcp_server is None:
             return "ERRO: harness-mcp não anexado."
         try:
             args = json.loads(arguments_json) if arguments_json.strip() else {}
+            if isinstance(args, dict):
+                self._inject_default_repo_dir(tool_name, args)
             result = self.mcp_server.call_tool(tool_name, args)
         except KeyError as exc:
             tools_attr = getattr(self.mcp_server, "tools", ())
@@ -336,8 +378,10 @@ class WorkspaceToolAdapter:
             if available:
                 return f"ERRO: {exc}. Tools disponíveis: {available}"
             return f"ERRO: {exc}"
-        except (ValueError, json.JSONDecodeError) as exc:
+        except json.JSONDecodeError as exc:
             return f"ERRO: argumentos JSON inválidos para '{tool_name}': {exc}"
+        except ValueError as exc:
+            return f"ERRO: {exc}"
         return json.dumps(result, ensure_ascii=False)
 
 
@@ -485,6 +529,7 @@ class PydanticCoderRunner:
                     target_files or [],
                     extra_feedback=extra_feedback,
                     active_provider="ollama",
+                    repo_dir=spoke_dir if spoke_dir.is_dir() else None,
                 )
             tier_label = format_tier_label(tier)
             emit_live_progress(
@@ -538,13 +583,12 @@ class PydanticCoderRunner:
         if extra_feedback.strip():
             brief = f"{brief}\n\n## Previous Round Feedback\n{extra_feedback.strip()}"
         if self.mcp_server is not None:
-            tool_names = [
-                str(tool["name"]) for tool in self.mcp_server.list_tools()
-            ]
+            catalog = format_mcp_tool_catalog(self.mcp_server.list_tools())
+            repo_line = f"Active repo_dir: {repo_dir}\n" if repo_dir is not None else ""
             brief = (
                 f"{brief}\n\n"
                 "## Available MCP Tools (harness-mcp)\n"
-                f"- {', '.join(tool_names)}"
+                f"{repo_line}{catalog}"
             )
         return brief
 
