@@ -451,6 +451,8 @@ def publish_wave_pr_if_enabled(
     pr_publisher: (
         Callable[[Path, ChangeProposal, ExecutionWave, str], tuple[str, str]] | None
     ) = None,
+    change_path: Path | None = None,
+    spec_hub_dir: Path | None = None,
 ) -> tuple[str, str]:
     """Publica o PR da onda quando o runner concluir com sucesso e estiver habilitado.
 
@@ -462,6 +464,8 @@ def publish_wave_pr_if_enabled(
         exit_code: Código de retorno do runner da onda.
         live_execution: Indica se a execução real está habilitada.
         pr_publisher: Callback opcional para publicação do Pull Request.
+        change_path: Caminho opcional do arquivo ``CHG-*.md`` para ler tracking issue.
+        spec_hub_dir: Diretório opcional do Spec Hub para resolver ``hub_repo``.
 
     Returns:
         Tupla ``(pr_url, pr_error)``.
@@ -473,8 +477,23 @@ def publish_wave_pr_if_enabled(
     )
     if not should_publish:
         return "", ""
-    publisher = pr_publisher or publish_wave_pr
-    return publisher(spoke_dir, proposal, wave, branch)
+    if pr_publisher is not None:
+        return pr_publisher(spoke_dir, proposal, wave, branch)
+    tracking_issue, tracking_issue_url = (
+        extract_tracking_issue(change_path) if change_path is not None else (None, "")
+    )
+    hub_repo = (
+        resolve_hub_github_repo(spec_hub_dir) if spec_hub_dir is not None else None
+    )
+    return publish_wave_pr(
+        spoke_dir,
+        proposal,
+        wave,
+        branch,
+        tracking_issue=tracking_issue,
+        tracking_issue_url=tracking_issue_url,
+        hub_repo=hub_repo,
+    )
 
 
 def run_change_wave(
@@ -632,6 +651,8 @@ def run_change_wave(
         exit_code=exit_code,
         live_execution=live_execution,
         pr_publisher=pr_publisher,
+        change_path=change_path,
+        spec_hub_dir=spec_hub_dir,
     )
 
     return {

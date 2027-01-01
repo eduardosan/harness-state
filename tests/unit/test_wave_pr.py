@@ -10,8 +10,10 @@ import pytest
 
 from harness_state.change_orchestrator import (
     approve_change_proposal,
+    publish_wave_pr_if_enabled,
     run_change_wave,
 )
+from harness_state.github_tracking import record_tracking_issue_in_frontmatter
 from harness_state.models import (
     AffectedCapability,
     ChangeProposal,
@@ -19,15 +21,21 @@ from harness_state.models import (
     SubTask,
 )
 from harness_state.runtimes.pydantic_coder import PydanticCoderRunner
-from harness_state.spec.lifecycle import create_change_proposal
+from harness_state.spec.lifecycle import (
+    create_change_proposal,
+    load_change_proposal,
+)
 from harness_state.spec.wave_pr import (
     build_wave_commit_message,
     build_wave_pr_body,
     ensure_wave_branch,
+    extract_repo_slug_from_issue_url,
     find_open_wave_pr_url,
+    is_final_execution_wave,
     is_git_repository,
     normalize_issue_ref,
     publish_wave_pr,
+    resolve_wave_issue_reference,
 )
 
 
@@ -119,6 +127,43 @@ def make_sample_proposal(
         issue_ref=issue_ref,
     )
     return proposal, wave
+
+
+def make_multi_wave_proposal(
+    wave_statuses: Sequence[str],
+    change_id: str = "CHG-018",
+    change_type: str = "feature",
+    issue_ref: str | None = None,
+    capability: str = "spec-lifecycle",
+    repo: str = "org/demo-spoke",
+) -> ChangeProposal:
+    """Constrói uma `ChangeProposal` com múltiplas ondas e status definidos."""
+    waves = [
+        ExecutionWave(
+            wave=index,
+            capability=capability,
+            repo=repo,
+            requirements=["REQ-LC-01"],
+            depends_on=[] if index == 0 else [index - 1],
+            status=status,
+        )
+        for index, status in enumerate(wave_statuses)
+    ]
+    return ChangeProposal(
+        change_id=change_id,
+        change_type=change_type,
+        status="APPROVED",
+        primary_capability=capability,
+        affected_capabilities=[
+            AffectedCapability(
+                capability=capability,
+                role="upstream-contract",
+                requirements=["REQ-LC-01"],
+            )
+        ],
+        execution_waves=waves,
+        issue_ref=issue_ref,
+    )
 
 
 def setup_approved_hub_and_spoke(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -351,6 +396,27 @@ class RecordingPrPublisher:
     ) -> tuple[str, str]:
         """Registra os argumentos recebidos e retorna `(pr_url, pr_error)`."""
         self.calls.append((spoke_dir, proposal, wave, branch))
+        return self.result
+
+
+class RecordingPublishWavePr:
+    """Stub gravador para validar repasse de tracking issue a `publish_wave_pr`."""
+
+    def __init__(
+        self,
+        result: tuple[str, str] = ("https://github.com/org/demo-spoke/pull/88", ""),
+    ) -> None:
+        """Inicializa o stub com o retorno simulado de `publish_wave_pr`.
+
+        Args:
+            result: Tupla ``(pr_url, pr_error)`` retornada pelo stub.
+        """
+        self.result = result
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
+        """Registra argumentos posicionais e nomeados recebidos."""
+        self.calls.append((args, kwargs))
         return self.result
 
 
@@ -1074,3 +1140,389 @@ def test_run_change_wave_skips_pr_publisher_when_runner_fails(tmp_path: Path) ->
     assert result["pr_error"] == ""
     assert runner.called is True
     assert publisher.calls == []
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_is_final_execution_wave_single_wave_returns_true() -> None:
+    """Business Rule: Proposta com onda única é tratada como onda final."""
+    proposal = make_multi_wave_proposal(["PENDING"])
+    assert is_final_execution_wave(proposal, proposal.execution_waves[0]) is True
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_is_final_execution_wave_intermediate_wave_returns_false() -> None:
+    """Business Rule: Onda não é final quando existe outra onda `PENDING`."""
+    proposal = make_multi_wave_proposal(["PENDING", "PENDING"])
+    assert is_final_execution_wave(proposal, proposal.execution_waves[0]) is False
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_is_final_execution_wave_last_wave_when_others_frozen_returns_true() -> None:
+    """Business Rule: Onda é final quando todas as demais estão em estado concluído."""
+    proposal = make_multi_wave_proposal(["FROZEN", "PENDING"])
+    assert is_final_execution_wave(proposal, proposal.execution_waves[1]) is True
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_is_final_execution_wave_empty_waves_returns_false() -> None:
+    """Business Rule: Proposta sem ondas nunca trata onda externa como final."""
+    proposal = make_multi_wave_proposal([])
+    orphan_wave = ExecutionWave(
+        wave=0,
+        capability="spec-lifecycle",
+        repo="org/demo-spoke",
+        requirements=["REQ-LC-01"],
+        depends_on=[],
+        status="PENDING",
+    )
+    assert is_final_execution_wave(proposal, orphan_wave) is False
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_is_final_execution_wave_missing_wave_returns_false() -> None:
+    """Business Rule: Onda ausente de `execution_waves` retorna False mesmo com FROZEN."""
+    proposal = make_multi_wave_proposal(["FROZEN"])
+    missing_wave = ExecutionWave(
+        wave=99,
+        capability="spec-lifecycle",
+        repo="org/demo-spoke",
+        requirements=["REQ-LC-01"],
+        depends_on=[],
+        status="PENDING",
+    )
+    assert is_final_execution_wave(proposal, missing_wave) is False
+
+
+@pytest.mark.spec("REQ-LC-02")
+@pytest.mark.parametrize(
+    ("issue_url", "expected"),
+    [
+        (
+            "https://github.com/eduardosan/harness-spec-hub/issues/120",
+            "eduardosan/harness-spec-hub",
+        ),
+        (
+            "https://github.com/eduardosan/harness-spec-hub.git/issues/120",
+            "eduardosan/harness-spec-hub",
+        ),
+        (
+            "https://github.com/eduardosan/harness-spec-hub/issues/120?foo=bar",
+            "eduardosan/harness-spec-hub",
+        ),
+        (
+            "https://github.com/eduardosan/harness-spec-hub/issues/120#issuecomment-1",
+            "eduardosan/harness-spec-hub",
+        ),
+        ("https://evil.example/github.com/owner/repo/issues/120", ""),
+        ("https://fakegithub.com/owner/repo/issues/120", ""),
+        ("https://github.com/owner/repo/issues/120abc", ""),
+        ("", ""),
+        ("   ", ""),
+        ("https://example.com/not-a-github-issue", ""),
+        ("not-a-url", ""),
+    ],
+)
+def test_extract_repo_slug_from_issue_url_parses_valid_and_invalid_urls(
+    issue_url: str,
+    expected: str,
+) -> None:
+    """Business Rule: Extrai `owner/repo` de URL de issue GitHub ou string vazia."""
+    assert extract_repo_slug_from_issue_url(issue_url) == expected
+
+
+@pytest.mark.spec("REQ-LC-02")
+@pytest.mark.parametrize(
+    ("issue_ref", "tracking_issue", "tracking_issue_url", "hub_repo", "expected"),
+    [
+        (
+            "120",
+            None,
+            "",
+            "eduardosan/harness-spec-hub",
+            "eduardosan/harness-spec-hub#120",
+        ),
+        (
+            "eduardosan/outro#55",
+            None,
+            "",
+            "eduardosan/harness-spec-hub",
+            "eduardosan/outro#55",
+        ),
+        (
+            None,
+            120,
+            "https://github.com/eduardosan/harness-spec-hub/issues/120",
+            None,
+            "eduardosan/harness-spec-hub#120",
+        ),
+        (
+            None,
+            120,
+            "",
+            "eduardosan/harness-spec-hub",
+            "eduardosan/harness-spec-hub#120",
+        ),
+        (None, 120, "", None, "#120"),
+        (
+            None,
+            120,
+            "",
+            "eduardosan/harness-spec-hub.git/",
+            "eduardosan/harness-spec-hub#120",
+        ),
+        ("GH-120", None, "", "eduardosan/harness-spec-hub", "GH-120"),
+        (None, 0, "", None, ""),
+        (
+            None,
+            0,
+            "https://github.com/eduardosan/harness-spec-hub/issues/0",
+            "eduardosan/harness-spec-hub",
+            "",
+        ),
+        (None, -1, "", None, ""),
+        (
+            None,
+            -1,
+            "https://github.com/eduardosan/harness-spec-hub/issues/120",
+            "eduardosan/harness-spec-hub",
+            "",
+        ),
+        (None, None, "", None, ""),
+    ],
+)
+def test_resolve_wave_issue_reference_resolves_cross_repo_precedence(
+    issue_ref: str | None,
+    tracking_issue: int | None,
+    tracking_issue_url: str,
+    hub_repo: str | None,
+    expected: str,
+) -> None:
+    """Business Rule: Resolve referência cross-repo preservando slug explícito."""
+    proposal, _wave = make_sample_proposal(issue_ref=issue_ref)
+    resolved = resolve_wave_issue_reference(
+        proposal,
+        tracking_issue=tracking_issue,
+        tracking_issue_url=tracking_issue_url,
+        hub_repo=hub_repo,
+    )
+    assert resolved == expected
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_build_wave_pr_body_intermediate_wave_uses_refs_without_closing_keywords(
+) -> None:
+    """Business Rule: Onda intermediária usa `Refs` sem `Closes` nem `Fixes`."""
+    proposal, wave = make_sample_proposal(change_type="feature", issue_ref=None)
+
+    body = build_wave_pr_body(
+        proposal,
+        wave,
+        "change/chg-018-w0",
+        is_final_wave=False,
+        issue_ref_override="eduardosan/harness-spec-hub#120",
+    )
+
+    assert "Refs eduardosan/harness-spec-hub#120" in body
+    assert "Closes " not in body
+    assert "Fixes " not in body
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_build_wave_pr_body_final_feature_wave_uses_closes_keyword() -> None:
+    """Business Rule: Última onda de feature usa `Closes <slug>#<num>`."""
+    proposal, wave = make_sample_proposal(change_type="feature", issue_ref=None)
+
+    body = build_wave_pr_body(
+        proposal,
+        wave,
+        "change/chg-018-w0",
+        is_final_wave=True,
+        issue_ref_override="eduardosan/harness-spec-hub#120",
+    )
+
+    assert "Closes eduardosan/harness-spec-hub#120" in body
+    assert "Refs " not in body
+    assert "Fixes " not in body
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_build_wave_pr_body_final_bug_wave_uses_fixes_keyword() -> None:
+    """Business Rule: Última onda de bug usa `Fixes <slug>#<num>`."""
+    proposal, wave = make_sample_proposal(
+        change_id="BUG-042",
+        change_type="bug",
+        issue_ref=None,
+    )
+
+    body = build_wave_pr_body(
+        proposal,
+        wave,
+        "change/bug-042-w0",
+        is_final_wave=True,
+        issue_ref_override="eduardosan/harness-spec-hub#120",
+    )
+
+    assert "Fixes eduardosan/harness-spec-hub#120" in body
+    assert "Refs " not in body
+    assert "Closes " not in body
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_publish_wave_pr_closes_tracking_issue_on_final_wave(tmp_path: Path) -> None:
+    """Business Rule: Onda única/final fecha `tracking_issue` cross-repo no PR."""
+    repo_dir, _origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    branch = "change/chg-018-w0"
+    run_git(repo_dir, "checkout", "-b", branch)
+    (repo_dir / "feature.py").write_text("VALUE = 10\n", encoding="utf-8")
+    proposal = make_multi_wave_proposal(["PENDING"], issue_ref=None)
+    wave = proposal.execution_waves[0]
+    cmd_runner = RecordingGhRunner(
+        pr_list_stdout="[]",
+        pr_create_stdout="https://github.com/org/repo/pull/101\n",
+    )
+    tracking_url = "https://github.com/eduardosan/harness-spec-hub/issues/120"
+
+    pr_url, error = publish_wave_pr(
+        repo_dir,
+        proposal,
+        wave,
+        branch,
+        cmd_runner=cmd_runner,
+        tracking_issue=120,
+        tracking_issue_url=tracking_url,
+    )
+
+    assert pr_url == "https://github.com/org/repo/pull/101"
+    assert error == ""
+    create_cmd = next(
+        cmd for cmd in cmd_runner.gh_calls if cmd[:3] == ["gh", "pr", "create"]
+    )
+    body = create_cmd[create_cmd.index("--body") + 1]
+    assert "Closes eduardosan/harness-spec-hub#120" in body
+    assert "Refs " not in body
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_publish_wave_pr_fixes_tracking_issue_on_final_bug_wave(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Onda final de bug usa `Fixes <slug>#<num>` no corpo do PR."""
+    repo_dir, _origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    branch = "change/bug-042-w0"
+    run_git(repo_dir, "checkout", "-b", branch)
+    (repo_dir / "bugfix.py").write_text("FIXED = True\n", encoding="utf-8")
+    proposal = make_multi_wave_proposal(
+        ["PENDING"],
+        change_id="BUG-042",
+        change_type="bug",
+        issue_ref=None,
+    )
+    wave = proposal.execution_waves[0]
+    cmd_runner = RecordingGhRunner(
+        pr_list_stdout="[]",
+        pr_create_stdout="https://github.com/org/repo/pull/103\n",
+    )
+    tracking_url = "https://github.com/eduardosan/harness-spec-hub/issues/120"
+
+    pr_url, error = publish_wave_pr(
+        repo_dir,
+        proposal,
+        wave,
+        branch,
+        cmd_runner=cmd_runner,
+        tracking_issue=120,
+        tracking_issue_url=tracking_url,
+    )
+
+    assert pr_url == "https://github.com/org/repo/pull/103"
+    assert error == ""
+    create_cmd = next(
+        cmd for cmd in cmd_runner.gh_calls if cmd[:3] == ["gh", "pr", "create"]
+    )
+    body = create_cmd[create_cmd.index("--body") + 1]
+    assert "Fixes eduardosan/harness-spec-hub#120" in body
+    assert "Refs " not in body
+    assert "Closes " not in body
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_publish_wave_pr_refs_tracking_issue_when_other_wave_pending(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Com outra onda `PENDING`, PR referencia issue sem fechá-la."""
+    repo_dir, _origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    branch = "change/chg-018-w0"
+    run_git(repo_dir, "checkout", "-b", branch)
+    (repo_dir / "feature.py").write_text("VALUE = 11\n", encoding="utf-8")
+    proposal = make_multi_wave_proposal(["PENDING", "PENDING"], issue_ref=None)
+    wave = proposal.execution_waves[0]
+    cmd_runner = RecordingGhRunner(
+        pr_list_stdout="[]",
+        pr_create_stdout="https://github.com/org/repo/pull/102\n",
+    )
+    tracking_url = "https://github.com/eduardosan/harness-spec-hub/issues/120"
+
+    pr_url, error = publish_wave_pr(
+        repo_dir,
+        proposal,
+        wave,
+        branch,
+        cmd_runner=cmd_runner,
+        tracking_issue=120,
+        tracking_issue_url=tracking_url,
+    )
+
+    assert pr_url == "https://github.com/org/repo/pull/102"
+    assert error == ""
+    create_cmd = next(
+        cmd for cmd in cmd_runner.gh_calls if cmd[:3] == ["gh", "pr", "create"]
+    )
+    body = create_cmd[create_cmd.index("--body") + 1]
+    assert "Refs eduardosan/harness-spec-hub#120" in body
+    assert "Closes " not in body
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_publish_wave_pr_if_enabled_forwards_tracking_issue_and_hub_repo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: Repassa `tracking_issue`, URL e `hub_repo` a `publish_wave_pr`."""
+    hub_dir, spoke_dir, change_path = setup_approved_hub_and_spoke(tmp_path)
+    run_git(hub_dir, "init", "-b", "main")
+    run_git(
+        hub_dir,
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/eduardosan/harness-spec-hub.git",
+    )
+    tracking_url = "https://github.com/eduardosan/harness-spec-hub/issues/120"
+    record_tracking_issue_in_frontmatter(change_path, 120, tracking_url)
+    proposal = load_change_proposal(change_path)
+    wave = proposal.execution_waves[0]
+    recorder = RecordingPublishWavePr()
+    monkeypatch.setattr(
+        "harness_state.change_orchestrator.publish_wave_pr",
+        recorder,
+    )
+
+    pr_url, pr_error = publish_wave_pr_if_enabled(
+        spoke_dir=spoke_dir,
+        proposal=proposal,
+        wave=wave,
+        branch="change/chg-018-w1",
+        exit_code=0,
+        live_execution=True,
+        pr_publisher=None,
+        change_path=change_path,
+        spec_hub_dir=hub_dir,
+    )
+
+    assert pr_url == "https://github.com/org/demo-spoke/pull/88"
+    assert pr_error == ""
+    assert len(recorder.calls) == 1
+    _args, kwargs = recorder.calls[0]
+    assert kwargs["tracking_issue"] == 120
+    assert kwargs["tracking_issue_url"] == tracking_url
+    assert kwargs["hub_repo"] == "eduardosan/harness-spec-hub"

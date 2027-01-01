@@ -1,14 +1,20 @@
 """Automação determinística de branch Git e Pull Request por onda de execução."""
 
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 from harness_state.models import ChangeProposal, ExecutionWave
+from harness_state.spec.lifecycle import COMPLETED_WAVE_STATES
 
 PROTECTED_BRANCHES: frozenset[str] = frozenset({"main", "master"})
 DEFAULT_CMD_TIMEOUT_SECONDS: int = 60
+GITHUB_ISSUE_URL_REPO_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/"
+    r"([^/\s]+/[^/\s]+?)(?:\.git)?/issues/\d+(?:[/?#]|$)"
+)
 
 
 def is_git_repository(spoke_dir: Path) -> bool:
@@ -121,6 +127,73 @@ def normalize_issue_ref(issue_ref: str | None) -> str:
     return stripped
 
 
+def is_final_execution_wave(
+    proposal: ChangeProposal,
+    wave: ExecutionWave,
+) -> bool:
+    """Verifica se a onda atual é a última onda pendente da proposta.
+
+    Args:
+        proposal: Proposta de mudança contendo todas as ondas de execução.
+        wave: Onda sendo publicada no Pull Request atual.
+
+    Returns:
+        ``True`` quando ``wave`` pertence à proposta e todas as demais ondas
+        estiverem em estado concluído.
+    """
+    if not any(item.wave == wave.wave for item in proposal.execution_waves):
+        return False
+    return all(
+        item.status.upper() in COMPLETED_WAVE_STATES
+        for item in proposal.execution_waves
+        if item.wave != wave.wave
+    )
+
+
+def extract_repo_slug_from_issue_url(issue_url: str) -> str:
+    """Extrai o slug ``owner/repo`` de uma URL de Issue do GitHub.
+
+    Args:
+        issue_url: URL completa da Issue no GitHub.
+
+    Returns:
+        Slug ``owner/repo`` extraído ou string vazia quando inválida.
+    """
+    match = GITHUB_ISSUE_URL_REPO_RE.search(issue_url.strip())
+    return match.group(1) if match else ""
+
+
+def resolve_wave_issue_reference(
+    proposal: ChangeProposal,
+    tracking_issue: int | None = None,
+    tracking_issue_url: str = "",
+    hub_repo: str | None = None,
+) -> str:
+    """Resolve a referência de Issue (preferencialmente cross-repo) para o PR.
+
+    Args:
+        proposal: Proposta de mudança associada à onda.
+        tracking_issue: Número opcional da Issue de rastreamento no hub.
+        tracking_issue_url: URL opcional da Issue de rastreamento no hub.
+        hub_repo: Slug ``owner/repo`` opcional do repositório Spec Hub.
+
+    Returns:
+        Referência formatada (ex.: ``owner/repo#120``, ``#120``) ou string vazia.
+    """
+    cleaned_hub = (hub_repo or "").strip().rstrip("/").removesuffix(".git")
+    repo_slug = extract_repo_slug_from_issue_url(tracking_issue_url) or cleaned_hub
+    normalized = normalize_issue_ref(proposal.issue_ref)
+    if normalized:
+        if "/" in normalized:
+            return normalized
+        if normalized.startswith("#") and repo_slug:
+            return f"{repo_slug}{normalized}"
+        return normalized
+    if tracking_issue is not None and tracking_issue > 0:
+        return f"{repo_slug}#{tracking_issue}" if repo_slug else f"#{tracking_issue}"
+    return ""
+
+
 def build_wave_commit_message(proposal: ChangeProposal, wave: ExecutionWave) -> str:
     """Constrói mensagem de commit convencional para uma onda de execução.
 
@@ -140,6 +213,9 @@ def build_wave_pr_body(
     proposal: ChangeProposal,
     wave: ExecutionWave,
     branch: str,
+    *,
+    is_final_wave: bool = False,
+    issue_ref_override: str | None = None,
 ) -> str:
     """Monta o corpo estruturado do Pull Request da onda.
 
@@ -147,6 +223,9 @@ def build_wave_pr_body(
         proposal: Proposta de mudança associada à onda.
         wave: Definição da onda executada.
         branch: Nome da branch head do Pull Request.
+        is_final_wave: Quando ``True``, usa palavra-chave de fechamento da Issue.
+        issue_ref_override: Referência de Issue pré-resolvida que substitui
+            ``proposal.issue_ref`` quando fornecida.
 
     Returns:
         Markdown estruturado com metadados, requisitos e referência à Issue.
@@ -163,9 +242,17 @@ def build_wave_pr_body(
     if wave.requirements:
         reqs = ", ".join(f"`{req}`" for req in wave.requirements)
         lines.append(f"- **Requirements:** {reqs}")
-    normalized_ref = normalize_issue_ref(proposal.issue_ref)
-    if normalized_ref:
-        lines.extend(["", f"Refs {normalized_ref}"])
+    resolved_ref = (
+        issue_ref_override
+        if issue_ref_override is not None
+        else normalize_issue_ref(proposal.issue_ref)
+    )
+    if resolved_ref:
+        if is_final_wave:
+            keyword = "Fixes" if proposal.change_type.lower() == "bug" else "Closes"
+        else:
+            keyword = "Refs"
+        lines.extend(["", f"{keyword} {resolved_ref}"])
     return "\n".join(lines)
 
 
@@ -402,6 +489,10 @@ def publish_wave_pr(
     wave: ExecutionWave,
     branch: str,
     cmd_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    is_final_wave: bool | None = None,
+    tracking_issue: int | None = None,
+    tracking_issue_url: str = "",
+    hub_repo: str | None = None,
 ) -> tuple[str, str]:
     """Commita, envia ao remoto e abre (ou reutiliza) o Pull Request da onda.
 
@@ -411,6 +502,10 @@ def publish_wave_pr(
         wave: Definição da onda executada.
         branch: Nome da branch alvo da onda.
         cmd_runner: Executor compatível com ``subprocess.run`` usado para ``gh``.
+        is_final_wave: Override opcional indicando se esta é a última onda.
+        tracking_issue: Número opcional da Issue de rastreamento no Spec Hub.
+        tracking_issue_url: URL opcional da Issue de rastreamento no Spec Hub.
+        hub_repo: Slug ``owner/repo`` opcional do Spec Hub.
 
     Returns:
         Tupla ``(pr_url, error)``. Em caso de bloqueio ou falha, ``pr_url`` é vazio.
@@ -435,7 +530,24 @@ def publish_wave_pr(
         if push_proc.returncode != 0:
             return "", format_command_error(push_proc, "git push failed")
 
-        pr_body = build_wave_pr_body(proposal, wave, branch_to_publish)
+        final_wave = (
+            is_final_execution_wave(proposal, wave)
+            if is_final_wave is None
+            else is_final_wave
+        )
+        resolved_ref = resolve_wave_issue_reference(
+            proposal,
+            tracking_issue=tracking_issue,
+            tracking_issue_url=tracking_issue_url,
+            hub_repo=hub_repo,
+        )
+        pr_body = build_wave_pr_body(
+            proposal,
+            wave,
+            branch_to_publish,
+            is_final_wave=final_wave,
+            issue_ref_override=resolved_ref,
+        )
         return create_wave_pr(
             spoke_dir,
             branch_to_publish,
