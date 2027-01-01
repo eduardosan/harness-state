@@ -1,6 +1,7 @@
 """Automação determinística de branch Git e Pull Request por onda de execução."""
 
 import json
+import logging
 import re
 import subprocess
 from collections.abc import Callable
@@ -71,6 +72,53 @@ def format_command_error(proc: subprocess.CompletedProcess[str], fallback: str) 
     )
 
 
+def resolve_new_branch_base_ref(spoke_dir: Path) -> str:
+    """Resolve a referência remota base para criar uma nova branch de onda.
+
+    Preserva a working tree quando houver alterações locais e realiza
+    ``git fetch origin`` antes de consultar referências remotas. Falhas no
+    fetch são não-fatais para permitir operação offline ou sem remote acessível.
+
+    Args:
+        spoke_dir: Caminho do repositório local do spoke.
+
+    Returns:
+        Referência remota verificada (ex.: ``origin/main``) ou string vazia
+        para fallback seguro em ``HEAD``.
+    """
+    status_proc = run_git_command(spoke_dir, ["status", "--porcelain"])
+    if status_proc.returncode != 0 or status_proc.stdout.strip():
+        return ""
+
+    remote_proc = run_git_command(spoke_dir, ["remote", "get-url", "origin"])
+    if remote_proc.returncode != 0:
+        return ""
+
+    # Business Rule: fetch failure or timeout is non-fatal (offline fallback).
+    try:
+        run_git_command(spoke_dir, ["fetch", "origin"])
+    except subprocess.TimeoutExpired as exc:
+        logging.getLogger(__name__).warning(
+            "git fetch origin timed out in %s (%s); using cached refs.",
+            spoke_dir,
+            exc.timeout,
+        )
+
+    candidates = [
+        ref
+        for ref in resolve_base_ref_candidates(spoke_dir)
+        if ref not in PROTECTED_BRANCHES
+    ]
+    for ref in candidates:
+        verify_proc = run_git_command(
+            spoke_dir,
+            ["rev-parse", "--verify", "--quiet", ref],
+        )
+        if verify_proc.returncode == 0:
+            return ref
+    return ""
+
+
 def ensure_wave_branch(spoke_dir: Path, branch: str) -> tuple[bool, str]:
     """Garante que o repositório spoke esteja na branch dedicada da onda.
 
@@ -95,11 +143,15 @@ def ensure_wave_branch(spoke_dir: Path, branch: str) -> tuple[bool, str]:
             spoke_dir,
             ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
         )
-        checkout_args = (
-            ["checkout", branch]
-            if ref_proc.returncode == 0
-            else ["checkout", "-b", branch]
-        )
+        if ref_proc.returncode == 0:
+            checkout_args = ["checkout", branch]
+        else:
+            base_ref = resolve_new_branch_base_ref(spoke_dir)
+            checkout_args = (
+                ["checkout", "-b", branch, "--no-track", base_ref]
+                if base_ref
+                else ["checkout", "-b", branch]
+            )
         checkout_proc = run_git_command(spoke_dir, checkout_args)
         if checkout_proc.returncode != 0:
             return False, format_command_error(checkout_proc, "git checkout failed")
