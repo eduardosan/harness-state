@@ -22,7 +22,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
 from pydantic_ai import Agent
 
 from harness_state import judge_local
@@ -40,6 +39,7 @@ from harness_state.judge_local import (
     validate_normative_rules,
 )
 from harness_state.models import RequirementSpec
+from harness_state.obsidian_markdown import extract_obsidian_frontmatter
 from harness_state.runtimes.llm_tiers import (
     LLMTierKind,
     build_tier_pydantic_model,
@@ -104,28 +104,7 @@ def extract_yaml_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     Returns:
         Tupla contendo `(dicionario_frontmatter, corpo_markdown)`.
     """
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return {}, text
-
-    end_idx = -1
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-
-    if end_idx == -1:
-        return {}, text
-
-    yaml_block = "\n".join(lines[1:end_idx])
-    body = "\n".join(lines[end_idx + 1 :])
-    try:
-        parsed = yaml.safe_load(yaml_block)
-        if isinstance(parsed, dict):
-            return parsed, body
-    except yaml.YAMLError:
-        return {}, text
-    return {}, body
+    return extract_obsidian_frontmatter(text)
 
 def resolve_primary_judge_model(model_name: str = "") -> str:
     """Resolve o modelo primario do juiz na ordem explicito > env > config > padrao.

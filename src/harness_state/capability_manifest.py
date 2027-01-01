@@ -8,6 +8,11 @@ from typing import Any
 
 import yaml
 
+from harness_state.obsidian_markdown import (
+    extract_obsidian_frontmatter,
+    strip_obsidian_wikilink,
+)
+
 LOGGER = logging.getLogger(__name__)
 
 __all__ = [
@@ -39,29 +44,7 @@ def extract_markdown_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     Returns:
         Tupla `(frontmatter_dict, corpo_markdown)`.
     """
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return {}, text
-
-    end_idx = -1
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-
-    if end_idx == -1:
-        return {}, text
-
-    yaml_block = "\n".join(lines[1:end_idx])
-    body = "\n".join(lines[end_idx + 1 :])
-    try:
-        parsed = yaml.safe_load(yaml_block)
-    except yaml.YAMLError as exc:
-        LOGGER.warning("Invalid YAML frontmatter ignored: %s", exc)
-        return {}, text
-    if isinstance(parsed, dict):
-        return parsed, body
-    return {}, body
+    return extract_obsidian_frontmatter(text)
 
 def strip_wikilink(value: str) -> str:
     """Remove colchetes, aliases e âncoras de um wikilink Obsidian.
@@ -72,10 +55,7 @@ def strip_wikilink(value: str) -> str:
     Returns:
         Identificador limpo do alvo.
     """
-    match = WIKILINK_REGEX.match(value.strip())
-    if match:
-        return match.group(1).strip()
-    return value.strip()
+    return strip_obsidian_wikilink(value)
 
 @dataclass
 class RepoMetadata:
