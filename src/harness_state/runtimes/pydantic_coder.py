@@ -43,6 +43,8 @@ from harness_state.runtimes.roles import (
     evaluate_modularity_review_trigger,
 )
 from harness_state.sensors.fail_first import (
+    is_python_repository,
+    validate_python_test_environment,
     verify_fail_first_green,
     verify_fail_first_red,
 )
@@ -821,6 +823,20 @@ class PydanticCoderRunner:
                 )
             )
 
+    def _preflight_python_test_env(self, spoke_dir: Path) -> None:
+        """Valida o ambiente Python/pytest do spoke antes de invocar papéis."""
+        if self.pytest_runner is not None:
+            return
+        if not (self.enforce_fail_first or self.include_test_engineer):
+            return
+        if not spoke_dir.is_dir() or not is_python_repository(spoke_dir):
+            return
+        verified_cmd = validate_python_test_environment(spoke_dir)
+        emit_live_progress(
+            f"✓ Ambiente Python/pytest validado: {' '.join(verified_cmd)}",
+            enabled=self.live_execution,
+        )
+
     def execute_role_pipeline(
         self,
         task: SubTask,
@@ -841,6 +857,7 @@ class PydanticCoderRunner:
         Returns:
             Lista ordenada de `RoleStepResult` produzidos na rodada.
         """
+        self._preflight_python_test_env(spoke_dir)
         change = build_change_from_task(task, spec_path)
         target_files = [spec_path] if spec_path.is_file() else []
         results: list[RoleStepResult] = []

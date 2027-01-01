@@ -161,7 +161,8 @@ def test_resolve_pytest_command_prefers_spoke_venv_then_uv_run(
 
     venv_pytest = tmp_path / ".venv" / "bin" / "pytest"
     venv_pytest.parent.mkdir(parents=True)
-    venv_pytest.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_pytest.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    venv_pytest.chmod(0o755)
     assert resolve_pytest_command(tmp_path, extra) == [str(venv_pytest), *extra]
 
     venv_pytest.unlink()
@@ -170,11 +171,16 @@ def test_resolve_pytest_command_prefers_spoke_venv_then_uv_run(
         "harness_state.sensors.fail_first.shutil.which",
         side_effect=lambda name: "/usr/bin/uv" if name == "uv" else None,
     ):
-        assert resolve_pytest_command(tmp_path, extra) == ["uv", "run", "pytest", *extra]
+        assert resolve_pytest_command(tmp_path, extra, validate=False) == [
+            "uv",
+            "run",
+            "pytest",
+            *extra,
+        ]
 
     (tmp_path / "pyproject.toml").unlink()
     with patch("harness_state.sensors.fail_first.shutil.which", return_value=None):
-        assert resolve_pytest_command(tmp_path, extra) == [
+        assert resolve_pytest_command(tmp_path, extra, validate=False) == [
             sys.executable,
             "-m",
             "pytest",
