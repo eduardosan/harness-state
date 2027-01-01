@@ -29,6 +29,7 @@ from harness_state.runtimes.coder_prompts import (
     RCA_SUBAGENT_INSTRUCTION,
 )
 from harness_state.runtimes.llm_tiers import (
+    LLMTierSpec,
     build_tier_pydantic_model,
     resolve_llm_tier_chain,
     run_agent_sync_safe,
@@ -197,6 +198,21 @@ def resolve_coder_max_requests(env_map: Mapping[str, str]) -> int:
     return DEFAULT_CODER_MAX_REQUESTS
 
 
+def format_tier_label(tier: LLMTierSpec) -> str:
+    """Formata o rótulo `provedor/modelo` sem duplicar prefixos já presentes.
+
+    Args:
+        tier: Especificação do tier LLM ativo.
+
+    Returns:
+        Rótulo normalizado no formato ``<kind>/<modelo>``.
+    """
+    prefix = f"{tier.kind.value}/"
+    if tier.model_name.startswith(prefix):
+        return tier.model_name
+    return f"{prefix}{tier.model_name}"
+
+
 def resolve_pydantic_coder_settings(
     environ: Mapping[str, str] | None = None,
 ) -> PydanticCoderConfig:
@@ -221,9 +237,10 @@ def resolve_pydantic_coder_settings(
     )
     api_key = env_map.get("OPENAI_API_KEY") or env_map.get("OLLAMA_API_KEY") or ""
     model = (
-        env_map.get("LLM_DEFAULT_MODEL")
-        or env_map.get("LLM_MODEL")
-        or "agentic-qwen:7b"
+        env_map.get("LLM_DEFAULT_MODEL", "").strip()
+        or env_map.get("LLM_MODEL", "").strip()
+        or env_map.get("OPENCODE_MODEL", "").strip()
+        or None
     )
 
     return PydanticCoderConfig(
@@ -306,11 +323,19 @@ class WorkspaceToolAdapter:
 
     def call_harness_mcp(self, tool_name: str, arguments_json: str = "{}") -> str:
         """Invoca uma tool do Control Plane `harness-mcp` in-process."""
-
         if self.mcp_server is None:
             return "ERRO: harness-mcp não anexado."
-        args = json.loads(arguments_json) if arguments_json.strip() else {}
-        result = self.mcp_server.call_tool(tool_name, args)
+        try:
+            args = json.loads(arguments_json) if arguments_json.strip() else {}
+            result = self.mcp_server.call_tool(tool_name, args)
+        except KeyError as exc:
+            tools_attr = getattr(self.mcp_server, "tools", ())
+            available = ", ".join(sorted(str(name) for name in tools_attr))
+            if available:
+                return f"ERRO: {exc}. Tools disponíveis: {available}"
+            return f"ERRO: {exc}"
+        except (ValueError, json.JSONDecodeError) as exc:
+            return f"ERRO: argumentos JSON inválidos para '{tool_name}': {exc}"
         return json.dumps(result, ensure_ascii=False)
 
 
@@ -459,9 +484,9 @@ class PydanticCoderRunner:
                     extra_feedback=extra_feedback,
                     active_provider="ollama",
                 )
+            tier_label = format_tier_label(tier)
             emit_live_progress(
-                f"🤖 Tier {tier.kind.value}/{tier.model_name} "
-                f"executando {role.value}...",
+                f"🤖 Tier {tier_label} executando {role.value}...",
                 enabled=self.live_execution,
             )
             try:
@@ -477,9 +502,10 @@ class PydanticCoderRunner:
                 return output
             except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
                 last_error = exc
+                detail = " ".join(str(exc).split())[:200]
                 emit_live_progress(
-                    f"⚠️ Tier {tier.kind.value}/{tier.model_name} falhou "
-                    f"({type(exc).__name__}); tentando próximo tier...",
+                    f"⚠️ Tier {tier_label} falhou ({type(exc).__name__}: {detail}); "
+                    "tentando próximo tier...",
                     enabled=self.live_execution,
                 )
         raise RuntimeError(
