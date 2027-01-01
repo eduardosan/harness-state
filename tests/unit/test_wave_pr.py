@@ -35,7 +35,9 @@ from harness_state.spec.wave_pr import (
     is_git_repository,
     normalize_issue_ref,
     publish_wave_pr,
+    resolve_new_branch_base_ref,
     resolve_wave_issue_reference,
+    run_git_command,
 )
 
 
@@ -90,6 +92,42 @@ def init_git_repo_with_bare_origin(
     run_git(repo_dir, "remote", "add", "origin", str(origin_dir))
     run_git(repo_dir, "push", "-u", "origin", default_branch)
     return repo_dir, origin_dir
+
+
+def advance_bare_origin(
+    tmp_path: Path,
+    origin_dir: Path,
+    default_branch: str = "main",
+    filename: str = "merged_wave0.py",
+    content: str = "MERGED = True\n",
+) -> str:
+    """Adiciona novo commit no `origin` bare via clone paralelo e retorna o SHA."""
+    other_dir = tmp_path / "other-clone"
+    subprocess.run(
+        ["git", "clone", "-b", default_branch, str(origin_dir), str(other_dir)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    run_git(other_dir, "config", "user.name", "Remote Merger")
+    run_git(other_dir, "config", "user.email", "merger@example.com")
+    (other_dir / filename).write_text(content, encoding="utf-8")
+    run_git(other_dir, "add", filename)
+    run_git(other_dir, "commit", "-m", "feat: merged wave 0")
+    run_git(other_dir, "push", "origin", default_branch)
+    return run_git(other_dir, "rev-parse", "HEAD").stdout.strip()
+
+
+def make_dirty_working_tree(repo_dir: Path, dirty_kind: str) -> tuple[Path, str]:
+    """Suja a working tree modificando arquivo rastreado ou criando untracked."""
+    if dirty_kind == "modified":
+        dirty_path = repo_dir / "README.md"
+        dirty_content = "# Spoke\nlocal modification\n"
+    else:
+        dirty_path = repo_dir / "local_wip.txt"
+        dirty_content = "untracked work in progress\n"
+    dirty_path.write_text(dirty_content, encoding="utf-8")
+    return dirty_path, dirty_content
 
 
 def make_sample_proposal(
@@ -1526,3 +1564,233 @@ def test_publish_wave_pr_if_enabled_forwards_tracking_issue_and_hub_repo(
     assert kwargs["tracking_issue"] == 120
     assert kwargs["tracking_issue_url"] == tracking_url
     assert kwargs["hub_repo"] == "eduardosan/harness-spec-hub"
+
+
+class TimeoutOnFetchGitRunner:
+    """Wrapper de `run_git_command` que dispara timeout apenas em `git fetch`."""
+
+    def __init__(
+        self,
+        real_runner: Any,
+    ) -> None:
+        """Configura o executor real usado para comandos diferentes de `fetch`.
+
+        Args:
+            real_runner: Implementação real de `run_git_command`.
+        """
+        self.real_runner = real_runner
+        self.fetch_called = False
+
+    def __call__(
+        self,
+        spoke_dir: Path,
+        args: list[str],
+        timeout: int = 60,
+    ) -> subprocess.CompletedProcess[str]:
+        """Simula `TimeoutExpired` em `['fetch', 'origin']` e delega o restante."""
+        if args == ["fetch", "origin"]:
+            self.fetch_called = True
+            raise subprocess.TimeoutExpired(cmd=["git", *args], timeout=timeout)
+        return self.real_runner(spoke_dir, args, timeout=timeout)
+
+
+@pytest.mark.spec("REQ-LC-02")
+@pytest.mark.parametrize("default_branch", ["main", "master"])
+def test_resolve_new_branch_base_ref_fetches_and_returns_origin_default(
+    tmp_path: Path,
+    default_branch: str,
+) -> None:
+    """Business Rule: Com `origin` e tree limpa, faz fetch e retorna ref remota."""
+    repo_dir, origin_dir = init_git_repo_with_bare_origin(
+        tmp_path,
+        default_branch=default_branch,
+    )
+    stale_sha = run_git(
+        repo_dir,
+        "rev-parse",
+        f"refs/remotes/origin/{default_branch}",
+    ).stdout.strip()
+    new_origin_sha = advance_bare_origin(
+        tmp_path,
+        origin_dir,
+        default_branch=default_branch,
+    )
+    assert new_origin_sha != stale_sha
+
+    base_ref = resolve_new_branch_base_ref(repo_dir)
+
+    assert base_ref == f"origin/{default_branch}"
+    fetched_sha = run_git(
+        repo_dir,
+        "rev-parse",
+        f"refs/remotes/origin/{default_branch}",
+    ).stdout.strip()
+    assert fetched_sha == new_origin_sha
+    assert run_git(repo_dir, "rev-parse", base_ref).stdout.strip() == new_origin_sha
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_resolve_new_branch_base_ref_prefers_origin_head_over_origin_main(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: `origin/HEAD` tem precedência sobre `origin/main`."""
+    repo_dir, _origin_dir = init_git_repo_with_bare_origin(
+        tmp_path,
+        default_branch="main",
+    )
+    run_git(repo_dir, "push", "origin", "HEAD:refs/heads/master")
+    run_git(repo_dir, "fetch", "origin")
+    run_git(repo_dir, "remote", "set-head", "origin", "master")
+
+    base_ref = resolve_new_branch_base_ref(repo_dir)
+
+    assert base_ref == "origin/master"
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_resolve_new_branch_base_ref_uses_cached_origin_main_when_fetch_fails(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Fetch offline reutiliza `origin/main` já existente em cache."""
+    repo_dir, _origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    run_git(
+        repo_dir,
+        "remote",
+        "set-url",
+        "origin",
+        str(tmp_path / "missing-origin.git"),
+    )
+
+    base_ref = resolve_new_branch_base_ref(repo_dir)
+
+    assert base_ref == "origin/main"
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_resolve_new_branch_base_ref_tolerates_fetch_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Business Rule: `TimeoutExpired` no `git fetch` não propaga erro."""
+    repo_dir, _origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    timeout_runner = TimeoutOnFetchGitRunner(run_git_command)
+    monkeypatch.setattr("harness_state.spec.wave_pr.run_git_command", timeout_runner)
+
+    base_ref = resolve_new_branch_base_ref(repo_dir)
+
+    assert timeout_runner.fetch_called is True
+    assert base_ref == "origin/main"
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_resolve_new_branch_base_ref_returns_empty_without_origin_remote(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Sem remote `origin`, retorna string vazia sem erro."""
+    repo_dir = tmp_path / "spoke"
+    init_git_repo_with_main(repo_dir)
+
+    assert resolve_new_branch_base_ref(repo_dir) == ""
+
+
+@pytest.mark.spec("REQ-LC-02")
+@pytest.mark.parametrize("dirty_kind", ["modified", "untracked"])
+def test_resolve_new_branch_base_ref_returns_empty_when_working_tree_is_dirty(
+    tmp_path: Path,
+    dirty_kind: str,
+) -> None:
+    """Business Rule: Working tree suja retorna string vazia para fallback em HEAD."""
+    repo_dir, origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    advance_bare_origin(tmp_path, origin_dir)
+    make_dirty_working_tree(repo_dir, dirty_kind)
+
+    assert resolve_new_branch_base_ref(repo_dir) == ""
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_ensure_wave_branch_creates_new_wave_from_latest_origin_main(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: Nova branch de onda nasce do `origin/main` após `git fetch`."""
+    repo_dir, origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    run_git(repo_dir, "checkout", "-b", "change/chg-018-w0")
+    (repo_dir / "wave0.py").write_text("WAVE = 0\n", encoding="utf-8")
+    run_git(repo_dir, "add", "wave0.py")
+    run_git(repo_dir, "commit", "-m", "feat: wave 0 work")
+    w0_sha = run_git(repo_dir, "rev-parse", "HEAD").stdout.strip()
+    new_origin_sha = advance_bare_origin(tmp_path, origin_dir)
+
+    ok, error = ensure_wave_branch(repo_dir, "change/chg-018-w1")
+
+    assert ok is True
+    assert error == ""
+    assert get_current_branch(repo_dir) == "change/chg-018-w1"
+    head_sha = run_git(repo_dir, "rev-parse", "HEAD").stdout.strip()
+    fetched_sha = run_git(
+        repo_dir,
+        "rev-parse",
+        "refs/remotes/origin/main",
+    ).stdout.strip()
+    assert fetched_sha == new_origin_sha
+    assert head_sha == new_origin_sha
+    assert head_sha != w0_sha
+    assert (repo_dir / "merged_wave0.py").exists() is True
+    tracking_proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_dir),
+            "config",
+            "--get",
+            "branch.change/chg-018-w1.merge",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert tracking_proc.returncode != 0
+    assert tracking_proc.stdout.strip() == ""
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_ensure_wave_branch_uses_head_without_origin_remote(tmp_path: Path) -> None:
+    """Business Rule: Sem remote `origin`, cria a nova branch a partir de `HEAD`."""
+    repo_dir = tmp_path / "spoke"
+    init_git_repo_with_main(repo_dir)
+    run_git(repo_dir, "checkout", "-b", "change/chg-018-w0")
+    (repo_dir / "wave0.py").write_text("WAVE = 0\n", encoding="utf-8")
+    run_git(repo_dir, "add", "wave0.py")
+    run_git(repo_dir, "commit", "-m", "feat: wave 0 work")
+    w0_sha = run_git(repo_dir, "rev-parse", "HEAD").stdout.strip()
+
+    ok, error = ensure_wave_branch(repo_dir, "change/chg-018-w1")
+
+    assert ok is True
+    assert error == ""
+    assert get_current_branch(repo_dir) == "change/chg-018-w1"
+    assert run_git(repo_dir, "rev-parse", "HEAD").stdout.strip() == w0_sha
+
+
+@pytest.mark.spec("REQ-LC-02")
+@pytest.mark.parametrize("dirty_kind", ["modified", "untracked"])
+def test_ensure_wave_branch_preserves_dirty_tree_and_uses_head(
+    tmp_path: Path,
+    dirty_kind: str,
+) -> None:
+    """Business Rule: Com tree suja, cria branch de `HEAD` sem descartar mudanças."""
+    repo_dir, origin_dir = init_git_repo_with_bare_origin(tmp_path)
+    run_git(repo_dir, "checkout", "-b", "change/chg-018-w0")
+    (repo_dir / "wave0.py").write_text("WAVE = 0\n", encoding="utf-8")
+    run_git(repo_dir, "add", "wave0.py")
+    run_git(repo_dir, "commit", "-m", "feat: wave 0 work")
+    w0_sha = run_git(repo_dir, "rev-parse", "HEAD").stdout.strip()
+    advance_bare_origin(tmp_path, origin_dir)
+    dirty_path, dirty_content = make_dirty_working_tree(repo_dir, dirty_kind)
+
+    ok, error = ensure_wave_branch(repo_dir, "change/chg-018-w1")
+
+    assert ok is True
+    assert error == ""
+    assert get_current_branch(repo_dir) == "change/chg-018-w1"
+    assert run_git(repo_dir, "rev-parse", "HEAD").stdout.strip() == w0_sha
+    assert dirty_path.read_text(encoding="utf-8") == dirty_content
