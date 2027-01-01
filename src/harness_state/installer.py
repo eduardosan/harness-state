@@ -46,7 +46,12 @@ __all__ = [
     "install_pre_commit_hook",
     "install_sensors",
     "is_spec_hub_root",
+    "parse_git_dir_pointer",
+    "read_core_hooks_path",
     "resolve_contract_root_packages",
+    "resolve_git_common_dir",
+    "resolve_git_dir",
+    "resolve_git_hooks_dir",
     "upsert_guidelines_file",
 ]
 
@@ -249,8 +254,137 @@ def ensure_gitignore_isolation(resolved_root: Path) -> None:
             f.write(f"{entry}\n")
 
 
+def parse_git_dir_pointer(dot_git: Path) -> Path | None:
+    """Resolve o destino de um `.git` em arquivo (`gitdir: <caminho>`).
+
+    Worktrees e submódulos Git substituem o diretório `.git` por um arquivo que
+    aponta para o diretório administrativo real do repositório.
+
+    Args:
+        dot_git: Caminho do arquivo `.git` presente na raiz do spoke.
+
+    Returns:
+        Diretório administrativo apontado pelo ponteiro ou `None` quando o
+        arquivo não declara um `gitdir:` existente.
+    """
+    pointer = dot_git.read_text(encoding="utf-8").strip()
+    prefix = "gitdir:"
+    if not pointer.lower().startswith(prefix):
+        return None
+    target_text = pointer[len(prefix) :].strip()
+    if not target_text:
+        return None
+    target = Path(target_text)
+    if not target.is_absolute():
+        target = dot_git.parent / target
+    return target if target.is_dir() else None
+
+
+def resolve_git_dir(project_root: Path) -> Path | None:
+    """Retorna o diretório Git efetivo do spoke.
+
+    Args:
+        project_root: Raiz do spoke.
+
+    Returns:
+        Diretório `.git` (ou o destino de um `.git` em arquivo) ou `None`
+        quando `project_root` não é um repositório Git.
+    """
+    dot_git = project_root / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        return parse_git_dir_pointer(dot_git)
+    return None
+
+
+def resolve_git_common_dir(git_dir: Path) -> Path:
+    """Resolve o diretório Git comum compartilhado entre worktrees.
+
+    Args:
+        git_dir: Diretório Git efetivo do worktree (ex: `.../worktrees/<nome>`).
+
+    Returns:
+        Diretório Git comum (onde vivem `hooks/` e `config`), ou o próprio
+        `git_dir` quando não há ponteiro `commondir`.
+    """
+    commondir_file = git_dir / "commondir"
+    if not commondir_file.is_file():
+        return git_dir
+    pointer = commondir_file.read_text(encoding="utf-8").strip()
+    if not pointer:
+        return git_dir
+    candidate = Path(pointer)
+    if not candidate.is_absolute():
+        candidate = git_dir / candidate
+    resolved = candidate.resolve()
+    return resolved if resolved.is_dir() else git_dir
+
+
+def read_core_hooks_path(config_text: str) -> str:
+    """Extrai o valor de `core.hooksPath` de um arquivo `config` do Git.
+
+    Args:
+        config_text: Conteúdo textual do arquivo `config` do repositório.
+
+    Returns:
+        Valor configurado de `core.hooksPath` ou string vazia quando ausente.
+    """
+    in_core_section = False
+    hooks_path = ""
+    for raw_line in config_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_core_section = line[1:-1].strip().lower() == "core"
+            continue
+        if not in_core_section or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if key.strip().lower() == "hookspath":
+            hooks_path = value.strip().strip('"')
+    return hooks_path
+
+
+def resolve_git_hooks_dir(project_root: Path) -> Path | None:
+    """Resolve o diretório de hooks que o Git efetivamente consulta no spoke.
+
+    Cobre os layouts em que `.git/hooks` não é o caminho executado pelo Git:
+    worktrees e submódulos (`.git` em arquivo + `commondir`), repositórios com
+    `core.hooksPath` configurado e repositórios cujo diretório `hooks` ainda
+    não existe.
+
+    Args:
+        project_root: Raiz do spoke.
+
+    Returns:
+        Diretório de hooks efetivo ou `None` quando não há repositório Git.
+    """
+    git_dir = resolve_git_dir(project_root)
+    if git_dir is None:
+        return None
+    common_dir = resolve_git_common_dir(git_dir)
+    for config_file in (git_dir / "config", common_dir / "config"):
+        if not config_file.is_file():
+            continue
+        configured = read_core_hooks_path(config_file.read_text(encoding="utf-8"))
+        if not configured:
+            continue
+        hooks_dir = Path(configured).expanduser()
+        if hooks_dir.is_absolute():
+            return hooks_dir
+        return project_root / hooks_dir
+    return common_dir / "hooks"
+
+
 def install_pre_commit_hook(resolved_root: Path, catalog_root: Path) -> None:
-    """Instala o hook de pre-commit em `.harness/hooks/` e `.git/hooks/`.
+    """Instala o hook de pre-commit em `.harness/hooks/` e no hooks dir efetivo.
+
+    O hook só torna os gates determinísticos (lint, complexidade e fronteiras)
+    exigíveis quando é gravado no diretório que o Git realmente consulta ao
+    criar um commit — resolvido por `resolve_git_hooks_dir`, que cobre
+    worktrees, `core.hooksPath` e repositórios sem `.git/hooks` pré-existente.
 
     Args:
         resolved_root: Diretório raiz do módulo local.
@@ -264,10 +398,13 @@ def install_pre_commit_hook(resolved_root: Path, catalog_root: Path) -> None:
     hook_dest = hooks_dest / "pre-commit"
     shutil.copy2(hook_src, hook_dest)
     hook_dest.chmod(0o755)
-    git_hooks_dir = resolved_root / ".git" / "hooks"
-    if git_hooks_dir.is_dir():
-        shutil.copy2(hook_src, git_hooks_dir / "pre-commit")
-        (git_hooks_dir / "pre-commit").chmod(0o755)
+    git_hooks_dir = resolve_git_hooks_dir(resolved_root)
+    if git_hooks_dir is None:
+        return
+    git_hooks_dir.mkdir(parents=True, exist_ok=True)
+    effective_hook = git_hooks_dir / "pre-commit"
+    shutil.copy2(hook_src, effective_hook)
+    effective_hook.chmod(0o755)
 
 
 def copy_if_needed(src: Path, dest: Path, force: bool) -> bool:
