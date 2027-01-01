@@ -29,9 +29,9 @@ from harness_state.runtimes.coder_prompts import (
     RCA_SUBAGENT_INSTRUCTION,
 )
 from harness_state.runtimes.llm_tiers import (
+    LLM_FAILOVER_EXCEPTIONS,
     LLMTierSpec,
     build_tier_pydantic_model,
-    is_failover_eligible_llm_error,
     resolve_llm_tier_chain,
     run_agent_sync_safe,
 )
@@ -574,9 +574,7 @@ class PydanticCoderRunner:
                     enabled=self.live_execution,
                 )
                 return output
-            except Exception as exc:
-                if not is_failover_eligible_llm_error(exc):
-                    raise
+            except LLM_FAILOVER_EXCEPTIONS as exc:
                 last_error = exc
                 detail = " ".join(str(exc).split())[:200]
                 emit_live_progress(

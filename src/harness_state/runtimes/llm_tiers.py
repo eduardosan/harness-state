@@ -30,7 +30,6 @@ from pydantic_ai.exceptions import (
     OutputTokenLimitExceeded,
     UnexpectedModelBehavior,
     UsageLimitExceeded,
-    UserError,
 )
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
@@ -50,7 +49,7 @@ DEFAULT_OLLAMA_MODEL = "agentic-qwen"
 DEFAULT_OLLAMA_SECONDARY_MODEL = "qwen2.5-coder:14b"
 DEFAULT_LLM_HTTP_TIMEOUT_SECONDS = 300.0
 
-LLM_FAILOVER_EXCEPTIONS: tuple[type[BaseException], ...] = (
+LLM_FAILOVER_EXCEPTIONS: tuple[type[Exception], ...] = (
     ModelAPIError,
     UnexpectedModelBehavior,
     UsageLimitExceeded,
@@ -624,9 +623,7 @@ def run_typed_agent_with_failover[OutputModelT: BaseModel](
                 model=model,
             )
             return verdict, tier
-        except UserError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
+        except LLM_FAILOVER_EXCEPTIONS as exc:
             detail = f"{tier.kind.value}/{tier.model_name}: {exc}"
             errors.append(detail)
             sys.stderr.write(f"Aviso: failover LLM após falha em {detail}\n")

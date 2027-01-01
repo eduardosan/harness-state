@@ -71,7 +71,7 @@ class RunTypedAgentStub:
         self.attempted_models.append(tier_kind)
         self.received_prompts[tier_kind] = user_prompt
         if tier_kind in self.fail_kinds or self.verdict is None:
-            raise RuntimeError(self.error_message)
+            raise ConnectionError(self.error_message)
         return self.verdict
 
 

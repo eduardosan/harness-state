@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
@@ -15,7 +16,12 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from harness_state.models import ChangeProposal
-from harness_state.runtimes.llm_tiers import run_agent_sync_safe
+from harness_state.runtimes.llm_tiers import (
+    LLMTierKind,
+    LLMTierSpec,
+    run_agent_sync_safe,
+    run_typed_agent_with_failover,
+)
 from harness_state.runtimes.pydantic_validator import (
     PydanticValidatorConfig,
     PydanticValidatorRunner,
@@ -144,3 +150,77 @@ def test_validator_run_with_fallback_reraises_user_error_without_failover(
 
     assert len(recorder.calls) == 1
     assert recorder.calls == ["primary-m"]
+
+
+class SimpleVerdict(BaseModel):
+    """Schema mínimo usado no teste de propagação de erro em failover tipado."""
+
+    ok: bool
+
+
+class FailingTypedAgentStub:
+    """Stub que registra invocações de `run_typed_agent` e levanta erro configurado."""
+
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+        self.calls: list[str] = []
+
+    def __call__(self, **_kwargs: object) -> SimpleVerdict:
+        self.calls.append("called")
+        raise self.exc
+
+
+def return_dummy_model(tier: LLMTierSpec) -> object:
+    """Retorna placeholder de modelo para testes de failover com stub."""
+    return tier.model_name
+
+
+@pytest.mark.spec("REQ-AR-02")
+@pytest.mark.parametrize(
+    "error",
+    [
+        UserError("invalid usage"),
+        ValueError("local contract bug"),
+    ],
+    ids=["user-error", "value-error"],
+)
+def test_run_typed_agent_with_failover_reraises_non_llm_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """Business Rule: Erros não-LLM em run_typed_agent_with_failover propagam sem failover."""
+    stub = FailingTypedAgentStub(error)
+    monkeypatch.setattr(
+        "harness_state.runtimes.llm_tiers.build_tier_pydantic_model",
+        return_dummy_model,
+    )
+    monkeypatch.setattr(
+        "harness_state.runtimes.llm_tiers.run_typed_agent",
+        stub,
+    )
+    tiers = [
+        LLMTierSpec(
+            kind=LLMTierKind.OPENCODE,
+            provider_name="opencode-go",
+            model_name="m1",
+            base_url="http://mock/v1",
+            api_key="k1",
+        ),
+        LLMTierSpec(
+            kind=LLMTierKind.OPENROUTER,
+            provider_name="openrouter",
+            model_name="m2",
+            base_url="http://mock/v1",
+            api_key="k2",
+        ),
+    ]
+
+    with pytest.raises(type(error)):
+        run_typed_agent_with_failover(
+            result_type=SimpleVerdict,
+            system_prompt="sys",
+            user_prompt="usr",
+            tiers=tiers,
+        )
+
+    assert len(stub.calls) == 1
