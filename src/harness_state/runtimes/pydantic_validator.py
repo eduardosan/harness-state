@@ -20,6 +20,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from harness_state.runtimes.llm_tiers import (
+    LLM_FAILOVER_EXCEPTIONS,
     LLMTierKind,
     LLMTierSpec,
     build_tier_pydantic_model,
@@ -457,7 +458,7 @@ class PydanticValidatorRunner:
                     return custom_executor(tier.model_name, user_prompt)
                 model = self.model_override or build_tier_pydantic_model(tier)
                 return run_typed_agent(model, output_type, system_prompt, user_prompt)
-            except Exception as exc:  # noqa: BLE001 — fallback entre tiers de modelo
+            except LLM_FAILOVER_EXCEPTIONS as exc:
                 last_error = exc
         raise RuntimeError(
             f"Todos os tiers do validador falharam ({models}): {last_error}"

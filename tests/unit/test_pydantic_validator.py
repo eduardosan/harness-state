@@ -81,7 +81,7 @@ class FallbackChoiceRecorder:
     def __call__(self, model_name: str, prompt: str) -> SingleChoiceOutput:
         self.calls.append(model_name)
         if model_name == "primary-m":
-            raise RuntimeError("tier 1 indisponível")
+            raise ConnectionError("tier 1 indisponível")
         return SingleChoiceOutput(choice="B", reason="Segment B cumpre a diretriz.")
 
 
