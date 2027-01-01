@@ -20,9 +20,16 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel
 from pydantic_ai import Agent, PromptedOutput, UsageLimits
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    ModelAPIError,
+    OutputTokenLimitExceeded,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+)
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -39,7 +46,40 @@ DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_OLLAMA_API_KEY = "ollama"
 DEFAULT_OLLAMA_MODEL = "agentic-qwen"
 DEFAULT_OLLAMA_SECONDARY_MODEL = "qwen2.5-coder:14b"
-DEFAULT_LLM_HTTP_TIMEOUT_SECONDS = 120.0
+DEFAULT_LLM_HTTP_TIMEOUT_SECONDS = 300.0
+
+LLM_FAILOVER_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    ModelAPIError,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+    OutputTokenLimitExceeded,
+    ContentFilterError,
+    OpenAIError,
+    TimeoutError,
+    ConnectionError,
+)
+
+
+def is_failover_eligible_llm_error(exc: BaseException) -> bool:
+    """Verifica se uma exceção (ou sua cadeia ``__cause__``) justifica failover LLM.
+
+    Erros de provedor, rede, timeout ou limites do modelo habilitam failover entre
+    tiers; erros locais ou de programação devem propagar sem mascaramento.
+
+    Args:
+        exc: Exceção capturada durante a execução do tier LLM.
+
+    Returns:
+        ``True`` se ``exc`` ou alguma causa em ``__cause__`` for elegível a failover.
+    """
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if isinstance(current, LLM_FAILOVER_EXCEPTIONS):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
 
 
 def resolve_llm_http_timeout_seconds(
