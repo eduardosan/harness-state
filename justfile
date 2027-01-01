@@ -11,6 +11,7 @@ lint:
     uv run ruff check src tests
     uv run isort --check-only src tests
     uv run python src/harness_state/sensors/ast_sensor.py src
+    uv run harness verify --path .
 
 # Suite de testes unitarios
 test:

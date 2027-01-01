@@ -22,7 +22,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel
-from pydantic_ai import Agent, PromptedOutput
+from pydantic_ai import Agent, PromptedOutput, UsageLimits
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -442,24 +442,40 @@ def has_running_event_loop() -> bool:
     return True
 
 
-def run_agent_sync_safe(agent: Agent[Any, Any], user_prompt: str) -> Any:
-    """Executa `agent.run_sync(user_prompt)` com segurança dentro ou fora de loop asyncio.
+def run_agent_sync_safe(
+    agent: Agent[Any, Any],
+    user_prompt: str,
+    *,
+    usage_limits: UsageLimits | None = None,
+) -> Any:
+    """Executa `agent.run_sync` com segurança dentro ou fora de loop asyncio.
 
     Quando chamado dentro de um event loop já em execução (ex: `run_task`),
     despacha `agent.run_sync` em uma thread dedicada via `ThreadPoolExecutor`
     para evitar `RuntimeError: This event loop is already running`.
+    Quando `usage_limits` é `None`, chama apenas `agent.run_sync(user_prompt)`
+    para preservar compatibilidade com stubs legados.
 
     Args:
         agent: Instância configurada de `pydantic_ai.Agent`.
         user_prompt: Prompt textual enviado ao agente.
+        usage_limits: Limites opcionais de uso (`UsageLimits`) repassados ao agente.
 
     Returns:
-        Resultado retornado por `agent.run_sync(user_prompt)`.
+        Resultado retornado por `agent.run_sync`.
     """
     if not has_running_event_loop():
-        return agent.run_sync(user_prompt)
+        if usage_limits is None:
+            return agent.run_sync(user_prompt)
+        return agent.run_sync(user_prompt, usage_limits=usage_limits)
     with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(agent.run_sync, user_prompt).result()
+        if usage_limits is None:
+            return executor.submit(agent.run_sync, user_prompt).result()
+        return executor.submit(
+            agent.run_sync,
+            user_prompt,
+            usage_limits=usage_limits,
+        ).result()
 
 
 def run_typed_agent[OutputModelT: BaseModel](
