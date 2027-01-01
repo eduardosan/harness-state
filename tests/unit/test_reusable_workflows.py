@@ -982,6 +982,33 @@ def test_reusable_workflows_chg_006_multi_repo_routing_and_fail_first() -> None:
 
 
 @pytest.mark.spec("REQ-QG-04")
+def test_reusable_capabilities_sync_fails_on_spokes_drift_by_default() -> None:
+    """Business Rule: reusable-capabilities-sync.yml deve falhar em drift cross-repo por padrão em vez de silenciar com continue-on-error."""
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "reusable-capabilities-sync.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+
+    inputs = parsed[True]["workflow_call"]["inputs"]
+    assert "fail_on_spokes_drift" in inputs
+    assert inputs["fail_on_spokes_drift"]["default"] is True
+
+    steps = parsed["jobs"]["sync"]["steps"]
+    drift_step = next(
+        step
+        for step in steps
+        if "Verificar Contratos e Drift Cross-Repo nos Spokes" in step.get("name", "")
+    )
+    assert drift_step.get("continue-on-error") is not True
+    assert "exit 1" in drift_step["run"]
+
+    validator = CICDValidator(repo_root)
+    validator.validate_file(wf_path)
+    assert validator.violations == [], validator.violations
+
+
+
+@pytest.mark.spec("REQ-QG-04")
 def test_reusable_flywheel_release_supports_non_packaged_execution_only_flywheel() -> (
     None
 ):

@@ -19,7 +19,9 @@ __all__ = [
     "apply_consolidation_to_affected_capabilities",
     "extract_ast_amendments_from_markdown",
     "group_ast_amendments_by_capability",
+    "replace_moved_capability_contract",
     "update_capability_file_on_consolidation",
+    "update_requirement_contracts_for_moved_symbols",
     "update_requirement_file_on_consolidation",
     "upsert_capability_code_owner",
     "upsert_capability_contract",
@@ -134,11 +136,113 @@ def upsert_capability_code_owner(
     )
     return True
 
+def replace_moved_capability_contract(
+    contracts: list[dict[str, Any]],
+    old_symbol: str,
+    new_symbol: str,
+    new_signature: str,
+) -> bool:
+    """Substitui in-place um contrato renomeado/movido evitando entradas duplicadas."""
+    old_index = next(
+        (
+            idx
+            for idx, entry in enumerate(contracts)
+            if isinstance(entry, dict)
+            and str(entry.get("symbol", "")).strip() == old_symbol
+        ),
+        None,
+    )
+    new_index = next(
+        (
+            idx
+            for idx, entry in enumerate(contracts)
+            if isinstance(entry, dict)
+            and str(entry.get("symbol", "")).strip() == new_symbol
+        ),
+        None,
+    )
+    if old_index is None:
+        return upsert_capability_contract(contracts, new_symbol, new_signature)
+    if new_index is not None and new_index != old_index:
+        contracts.pop(old_index)
+        target_idx = new_index - 1 if old_index < new_index else new_index
+        contracts[target_idx]["signature"] = new_signature
+        return True
+    contracts[old_index]["symbol"] = new_symbol
+    contracts[old_index]["signature"] = new_signature
+    return True
+
+def rewrite_contract_symbol_list(
+    raw_contracts: list[Any],
+    moved_map: dict[str, str],
+) -> tuple[list[str], bool]:
+    """Substitui símbolos movidos em uma lista `contracts:` preservando ordem e unicidade."""
+    rewritten: list[str] = []
+    changed = False
+    for item in raw_contracts:
+        symbol_str = str(item).strip()
+        replacement = moved_map.get(symbol_str, symbol_str)
+        if replacement != symbol_str:
+            changed = True
+        if replacement and replacement not in rewritten:
+            rewritten.append(replacement)
+    return rewritten, changed
+
+def update_requirement_contracts_for_moved_symbols(
+    cap_dir: Path,
+    moved_map: dict[str, str],
+) -> list[Path]:
+    """Propaga renomeação de símbolos de contratos movidos para os `REQ-*.md`."""
+    if not moved_map or not cap_dir.is_dir():
+        return []
+    updated_files: list[Path] = []
+    for req_file in sorted(cap_dir.glob("REQ-*.md")):
+        frontmatter, body = extract_yaml_frontmatter(
+            req_file.read_text(encoding="utf-8")
+        )
+        raw_contracts = frontmatter.get("contracts")
+        if not isinstance(raw_contracts, list):
+            continue
+        rewritten, changed = rewrite_contract_symbol_list(raw_contracts, moved_map)
+        if not changed:
+            continue
+        frontmatter["contracts"] = rewritten
+        req_file.write_text(
+            render_markdown_with_frontmatter(frontmatter, body),
+            encoding="utf-8",
+        )
+        updated_files.append(req_file)
+    return updated_files
+
+def apply_single_amendment_item(
+    contracts: list[dict[str, Any]],
+    code_owners: list[dict[str, Any]],
+    item: dict[str, str],
+    moved_map: dict[str, str],
+) -> bool:
+    """Aplica uma única emenda AST nas coleções `contracts` e `code_owners`."""
+    symbol = item.get("symbol", "").strip()
+    old_symbol = item.get("old_symbol", "").strip()
+    new_sig = item.get("new_signature", "").strip()
+    modified = False
+    if old_symbol and symbol and old_symbol != symbol and new_sig:
+        modified = replace_moved_capability_contract(
+            contracts, old_symbol, symbol, new_sig
+        )
+        moved_map[old_symbol] = symbol
+    elif symbol and new_sig:
+        modified = upsert_capability_contract(contracts, symbol, new_sig)
+    if item.get("kind") == "UNOWNED_CODE":
+        file_path = item.get("file_path", "").strip()
+        if upsert_capability_code_owner(code_owners, symbol, file_path):
+            modified = True
+    return modified
+
 def apply_ast_amendments_to_capability(
     cap_file: Path,
     amendments: list[dict[str, str]],
 ) -> bool:
-    """Aplica emendas AST (`CONTRACT_DRIFT` e `UNOWNED_CODE`) em `capabilities/<id>/<id>.md`."""
+    """Aplica emendas AST (`CONTRACT_DRIFT`, `CONTRACT_MOVED` e `UNOWNED_CODE`) na capability."""
     if not amendments or not cap_file.is_file():
         return False
     frontmatter, body = extract_yaml_frontmatter(cap_file.read_text(encoding="utf-8"))
@@ -151,22 +255,20 @@ def apply_ast_amendments_to_capability(
         return False
 
     modified = False
+    moved_map: dict[str, str] = {}
     for item in amendments:
-        symbol = item.get("symbol", "").strip()
-        new_sig = item.get("new_signature", "").strip()
-        if symbol and new_sig and upsert_capability_contract(contracts, symbol, new_sig):
+        if apply_single_amendment_item(contracts, code_owners, item, moved_map):
             modified = True
-        if item.get("kind") == "UNOWNED_CODE":
-            file_path = item.get("file_path", "").strip()
-            if upsert_capability_code_owner(code_owners, symbol, file_path):
-                modified = True
 
     if modified:
         cap_file.write_text(
             render_markdown_with_frontmatter(frontmatter, body),
             encoding="utf-8",
         )
-    return modified
+    req_updates = update_requirement_contracts_for_moved_symbols(
+        cap_file.parent, moved_map
+    )
+    return modified or bool(req_updates)
 
 def group_ast_amendments_by_capability(
     body: str,

@@ -668,6 +668,18 @@ def build_capabilities_cli_parser() -> argparse.ArgumentParser:
     )
     return parser
 
+def count_living_capability_markdowns(spec_hub_dir: Path) -> int:
+    """Conta quantas Living Capabilities Markdown (`<id>/<id>.md`) existem no hub."""
+    caps_root = spec_hub_dir / "capabilities"
+    if not caps_root.is_dir():
+        return 0
+    return sum(
+        1
+        for cap_dir in caps_root.iterdir()
+        if cap_dir.is_dir() and (cap_dir / f"{cap_dir.name}.md").is_file()
+    )
+
+
 def main() -> None:
     """Ponto de entrada de linha de comando para o Ingestor de Capacidades."""
     parser = build_capabilities_cli_parser()
@@ -677,6 +689,14 @@ def main() -> None:
     if args.command == "sync":
         updated = inspector.sync_all(args.spec_hub_dir, args.workspace_root)
         print(f"Sincronizadas {len(updated)} capabilities com sucesso.")
+        living_md_count = count_living_capability_markdowns(args.spec_hub_dir)
+        if living_md_count:
+            print(
+                f"Nota: {living_md_count} Living Capability(ies) Markdown detectada(s). "
+                "`capabilities sync` atualiza apenas `capability.yaml` legado; "
+                "use `harness cap verify-contracts` / `harness sync code-to-spec` "
+                "para auditar e emendar Living Capabilities `.md`."
+            )
         return
 
     if args.command == "audit":

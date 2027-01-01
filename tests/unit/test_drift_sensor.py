@@ -489,3 +489,135 @@ def test_cli_sync_check_drift_diff_only(tmp_path: Path) -> None:
     )
     assert res.exit_code == 0, res.output
 
+
+@pytest.mark.spec("REQ-QG-02")
+def test_verify_contracts_follows_explicit_facade_reexports(tmp_path: Path) -> None:
+    """Business Rule: verify_contracts_against_ast deve seguir re-exports explícitos de fachada e detectar divergência real e ciclos."""
+    pkg_dir = tmp_path / "src" / "pkg"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "impl.py").write_text(
+        "def compute_total(amount: int) -> int:\n"
+        "    return amount\n",
+        encoding="utf-8",
+    )
+    (pkg_dir / "facade.py").write_text(
+        "from pkg.impl import compute_total\n\n"
+        '__all__ = ["compute_total"]\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "cycle_a.py").write_text(
+        "from pkg.cycle_b import looped_fn\n",
+        encoding="utf-8",
+    )
+    (pkg_dir / "cycle_b.py").write_text(
+        "from pkg.cycle_a import looped_fn\n",
+        encoding="utf-8",
+    )
+
+    ok_res = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/facade.py::compute_total",
+                signature="(amount: int) -> int",
+            )
+        ],
+        tmp_path,
+    )
+    assert ok_res.valid is True, ok_res.errors
+
+    bad_sig_res = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/facade.py::compute_total",
+                signature="(amount: str) -> str",
+            )
+        ],
+        tmp_path,
+    )
+    assert bad_sig_res.valid is False
+    assert "Assinatura divergente" in bad_sig_res.errors[0]
+
+    missing_res = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/facade.py::does_not_exist",
+                signature="() -> None",
+            )
+        ],
+        tmp_path,
+    )
+    assert missing_res.valid is False
+    assert "Símbolo ausente na AST" in missing_res.errors[0]
+
+    cycle_res = verify_contracts_against_ast(
+        [
+            ContractSpec(
+                symbol=f"{tmp_path.name}:src/pkg/cycle_a.py::looped_fn",
+                signature="() -> None",
+            )
+        ],
+        tmp_path,
+    )
+    assert cycle_res.valid is False
+    assert "Símbolo ausente na AST" in cycle_res.errors[0]
+
+
+@pytest.mark.spec("REQ-QG-02")
+def test_cli_check_drift_and_verify_contracts_fail_on_unmatched_repo_dir(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: check-drift e verify-contracts devem falhar em vez de emitir falso verde quando repo-dir não casa com nenhum contrato/spoke."""
+    hub_dir = tmp_path / "spec-hub"
+    empty_dir = tmp_path / "wrong-root"
+    empty_dir.mkdir(parents=True)
+    cap_dir = hub_dir / "capabilities" / "greeting"
+    cap_dir.mkdir(parents=True)
+    (cap_dir / "greeting.md").write_text(
+        "---\n"
+        "type: capability\n"
+        "capability_id: greeting\n"
+        "status: active\n"
+        "phase: 1\n"
+        "code_owners:\n"
+        "  - repo: sample-repo\n"
+        "    path: src/pkg/service.py\n"
+        "    symbols:\n"
+        "      - greet\n"
+        "contracts:\n"
+        '  - symbol: "sample-repo:src/pkg/service.py::greet"\n'
+        '    signature: "(name: str) -> str"\n'
+        "---\n# Greeting\n",
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    verify_res = runner.invoke(
+        main,
+        [
+            "cap",
+            "verify-contracts",
+            "--repo-dir",
+            str(empty_dir),
+            "--spec-hub-dir",
+            str(hub_dir),
+        ],
+    )
+    assert verify_res.exit_code != 0
+    assert "nenhum contrato" in verify_res.output.lower()
+
+    drift_res = runner.invoke(
+        main,
+        [
+            "sync",
+            "check-drift",
+            "--repo-dir",
+            str(empty_dir),
+            "--spec-hub-dir",
+            str(hub_dir),
+        ],
+    )
+    assert drift_res.exit_code != 0
+    assert "nenhum contrato" in drift_res.output.lower()
+
+

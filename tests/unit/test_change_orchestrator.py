@@ -324,3 +324,60 @@ def test_cli_change_group_status_approve_verify_and_finish(tmp_path: Path) -> No
     )
     assert finish_res.exit_code == 0, finish_res.output
     assert json.loads(finish_res.output)["wave_status"] == "FROZEN"
+
+
+@pytest.mark.spec("REQ-LC-02")
+def test_finish_change_wave_blocks_final_consolidation_on_contract_drift_when_workspace_present(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: finish_change_wave deve bloquear consolidação final quando spoke local apresenta CONTRACT_DRIFT e permitir quando corrigido por emenda AST."""
+    hub_dir, spoke_dir, change_path = setup_sample_hub_and_spoke(tmp_path)
+    app_file = spoke_dir / "src" / "pkg" / "app.py"
+    app_file.write_text(
+        "def greet(name: str, excited: bool = False) -> str:\n"
+        "    return f'hi {name}'\n",
+        encoding="utf-8",
+    )
+
+    w1_outcome = finish_change_wave(
+        change_path=change_path,
+        spec_hub_dir=hub_dir,
+        wave_number=1,
+        workspace_root=tmp_path,
+    )
+    assert w1_outcome["consolidated"] is False
+
+    with pytest.raises(ValueError, match="verify-contracts|CONTRACT_DRIFT"):
+        finish_change_wave(
+            change_path=change_path,
+            spec_hub_dir=hub_dir,
+            wave_number=2,
+            workspace_root=tmp_path,
+        )
+    assert change_path.is_file()
+
+    # Quando o Change Proposal inclui emenda AST corrigindo a assinatura, consolida.
+    existing = change_path.read_text(encoding="utf-8").rstrip()
+    change_path.write_text(
+        f"{existing}\n\n"
+        "## Emenda AST (Code → Spec)\n\n"
+        "```yaml\n"
+        "contracts:\n"
+        "- kind: CONTRACT_DRIFT\n"
+        "  capability_id: core\n"
+        "  symbol: demo-spoke:src/pkg/app.py::greet\n"
+        "  old_signature: '(name: str) -> str'\n"
+        "  new_signature: '(name: str, excited: bool = False) -> str'\n"
+        "  file_path: src/pkg/app.py\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    outcome = finish_change_wave(
+        change_path=change_path,
+        spec_hub_dir=hub_dir,
+        wave_number=2,
+        workspace_root=tmp_path,
+    )
+    assert outcome["consolidated"] is True
+    assert not change_path.exists()
+

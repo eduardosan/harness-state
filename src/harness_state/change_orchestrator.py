@@ -41,6 +41,7 @@ from harness_state.sensors.drift_sensor import (
 from harness_state.spec.lifecycle import (
     COMPLETED_WAVE_STATES,
     enrich_spec_lockfile,
+    extract_ast_amendments_from_markdown,
     extract_yaml_frontmatter,
     generate_spec_lockfile,
     load_change_proposal,
@@ -787,6 +788,64 @@ def maybe_close_change_tracking_issue(
     return tracking_issue_num if closer(tracking_issue_num, target_repo, comment) else None
 
 
+def apply_pending_amendments_to_contracts(
+    contracts: list[ContractSpec],
+    amendments: list[dict[str, str]],
+) -> list[ContractSpec]:
+    """Mescla emendas AST em memória para validar contratos pós-consolidação."""
+    if not amendments:
+        return list(contracts)
+    by_symbol: dict[str, ContractSpec] = {c.symbol: c for c in contracts}
+    ordered_symbols = [c.symbol for c in contracts]
+    for item in amendments:
+        symbol = item.get("symbol", "").strip()
+        old_symbol = item.get("old_symbol", "").strip()
+        new_sig = item.get("new_signature", "").strip()
+        if not symbol or not new_sig:
+            continue
+        if old_symbol and old_symbol != symbol and old_symbol in by_symbol:
+            by_symbol.pop(old_symbol)
+            ordered_symbols = [s for s in ordered_symbols if s != old_symbol]
+        by_symbol[symbol] = ContractSpec(symbol=symbol, signature=new_sig)
+        if symbol not in ordered_symbols:
+            ordered_symbols.append(symbol)
+    return [by_symbol[sym] for sym in ordered_symbols if sym in by_symbol]
+
+
+def validate_contracts_before_consolidation(
+    proposal: ChangeProposal,
+    change_path: Path,
+    spec_hub_dir: Path,
+    workspace_root: Path,
+) -> None:
+    """Bloqueia consolidação final quando spokes locais apresentam `CONTRACT_DRIFT`."""
+    raw_text = change_path.read_text(encoding="utf-8")
+    _, body = extract_yaml_frontmatter(raw_text)
+    amendments = extract_ast_amendments_from_markdown(body)
+    capabilities = [cap for cap, _ in load_all_capability_nodes(spec_hub_dir)]
+    checked_spokes: set[Path] = set()
+    for wave in proposal.execution_waves:
+        spoke_dir = resolve_spoke_dir_for_wave(wave, workspace_root)
+        if not spoke_dir.is_dir() or spoke_dir.resolve() in checked_spokes:
+            continue
+        checked_spokes.add(spoke_dir.resolve())
+        relevant_contracts = collect_relevant_contracts(capabilities, spoke_dir)
+        effective_contracts = apply_pending_amendments_to_contracts(
+            relevant_contracts, amendments
+        )
+        if not effective_contracts:
+            continue
+        result = verify_contracts_against_ast(effective_contracts, spoke_dir)
+        if not result.valid:
+            details = "; ".join(result.errors)
+            raise ValueError(
+                f"verify-contracts falhou para {spoke_dir.name} antes de consolidar "
+                f"{proposal.change_id} (CONTRACT_DRIFT): {details}. "
+                f"Execute 'harness sync code-to-spec --repo-dir {spoke_dir} "
+                f"--change {change_path}'."
+            )
+
+
 def finish_change_wave(
     change_path: Path,
     spec_hub_dir: Path,
@@ -795,6 +854,7 @@ def finish_change_wave(
     prompt_promoter: Callable[[list[str]], tuple[bool, list[str]]] | None = None,
     hub_repo: str | None = None,
     issue_closer: Callable[[int, str, str], bool] | None = None,
+    workspace_root: Path | None = None,
 ) -> dict[str, Any]:
     """Registra conclusão da onda (`FROZEN`) e consolida no Gate 5 quando final."""
     proposal = load_change_proposal(change_path)
@@ -808,6 +868,13 @@ def finish_change_wave(
         for w in proposal.execution_waves
         if w.wave != wave.wave and w.status.upper() not in COMPLETED_WAVE_STATES
     ]
+    if not remaining_after and workspace_root is not None:
+        validate_contracts_before_consolidation(
+            proposal=proposal,
+            change_path=change_path,
+            spec_hub_dir=spec_hub_dir,
+            workspace_root=workspace_root,
+        )
     promoted_prompts: list[str] = []
     pending_prompts: list[str] = []
     if not remaining_after and proposal.prompts:

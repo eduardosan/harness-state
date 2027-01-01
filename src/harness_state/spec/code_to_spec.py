@@ -14,12 +14,15 @@ from harness_state.capabilities import (
 from harness_state.contracts import (
     find_ast_symbol,
     load_ast_module_cached,
+    match_import_from_alias,
     parse_contract_symbol,
     resolve_callable_for_class,
+    resolve_import_from_module_path,
 )
 from harness_state.models import CapabilityNode
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift_for_files,
+    collect_public_symbols_in_src,
     contract_relevant_for_repo,
     has_matching_repo_owner,
 )
@@ -133,12 +136,142 @@ def extract_ast_symbol_signature(file_path: Path, qualname: str) -> str | None:
     return format_ast_signature(node, drop_self="." in qualname)
 
 
+def format_moved_contract_symbol(
+    repo_part: str | None,
+    new_rel_path: str,
+    qualname: str,
+) -> str:
+    """Monta identificador canônico `<repo>:<rel>::<qualname>` para símbolo movido."""
+    if repo_part:
+        return f"{repo_part}:{new_rel_path}::{qualname}"
+    return f"{new_rel_path}::{qualname}"
+
+
+def step_reexport_hop(
+    repo_root: Path,
+    current_file: Path,
+    current_qualname: str,
+    ast_cache: dict[Path, ast.Module | None],
+) -> tuple[Path, str] | None:
+    """Avança um salto de re-export `ast.ImportFrom` retornando `(target_file, mapped_qualname)`."""
+    tree = load_ast_module_cached(current_file, ast_cache)
+    if tree is None:
+        return None
+    top_name, sep, suffix = current_qualname.partition(".")
+    matches = match_import_from_alias(tree, top_name)
+    if not matches:
+        return None
+    import_node, orig_name = matches[0]
+    target_file = resolve_import_from_module_path(repo_root, current_file, import_node)
+    if target_file is None:
+        return None
+    mapped_qualname = f"{orig_name}.{suffix}" if sep else orig_name
+    return target_file.resolve(), mapped_qualname
+
+
+def follow_reexport_to_defining_path(
+    repo_dir: Path,
+    rel_path: str,
+    qualname: str,
+    ast_cache: dict[Path, ast.Module | None],
+    max_depth: int = 5,
+) -> tuple[str, str] | None:
+    """Segue re-exports explícitos `ast.ImportFrom` até o módulo definidor real."""
+    if not qualname.strip("."):
+        return None
+    repo_root = repo_dir.resolve()
+    current_file = (repo_root / rel_path).resolve()
+    current_qualname = qualname
+    visited: set[tuple[Path, str]] = set()
+    for _ in range(max_depth):
+        state = (current_file, current_qualname)
+        if state in visited:
+            return None
+        visited.add(state)
+        hop = step_reexport_hop(repo_root, current_file, current_qualname, ast_cache)
+        if hop is None:
+            return None
+        current_file, current_qualname = hop
+        sig = extract_ast_symbol_signature(current_file, current_qualname)
+        if sig is not None:
+            return current_file.relative_to(repo_root).as_posix(), sig
+    return None
+
+
+def find_moved_symbol_in_repo(
+    repo_dir: Path,
+    old_rel_path: str,
+    qualname: str,
+) -> tuple[str, str] | None:
+    """Localiza novo `(rel_path, signature)` quando um símbolo contratado mudou de módulo."""
+    ast_cache: dict[Path, ast.Module | None] = {}
+    reexported = follow_reexport_to_defining_path(
+        repo_dir, old_rel_path, qualname, ast_cache
+    )
+    if reexported is not None:
+        return reexported
+
+    top_name = qualname.split(".", 1)[0]
+    candidates: list[tuple[str, str]] = []
+    for candidate_rel, symbol_name in collect_public_symbols_in_src(repo_dir):
+        if symbol_name != top_name or candidate_rel == old_rel_path:
+            continue
+        sig = extract_ast_symbol_signature(repo_dir / candidate_rel, qualname)
+        if sig is not None:
+            candidates.append((candidate_rel, sig))
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def build_single_contract_amendment(
+    repo_dir: Path,
+    cap_id: str,
+    contract_symbol: str,
+    contract_signature: str,
+    normalized_filter: set[str] | None,
+    contract_is_relevant: bool,
+) -> dict[str, str] | None:
+    """Constrói uma emenda `CONTRACT_DRIFT` ou `CONTRACT_MOVED` para um contrato."""
+    repo_part, rel_path, qualname = parse_contract_symbol(contract_symbol)
+    norm_rel = rel_path.replace("\\", "/").lstrip("./")
+    if normalized_filter is not None and norm_rel not in normalized_filter:
+        return None
+    if not contract_is_relevant:
+        return None
+    actual_sig = extract_ast_symbol_signature(repo_dir / rel_path, qualname)
+    if actual_sig is None:
+        moved = find_moved_symbol_in_repo(repo_dir, norm_rel, qualname)
+        if moved is None:
+            return None
+        new_rel_path, moved_sig = moved
+        return {
+            "kind": "CONTRACT_MOVED",
+            "capability_id": cap_id,
+            "symbol": format_moved_contract_symbol(repo_part, new_rel_path, qualname),
+            "old_symbol": contract_symbol,
+            "old_signature": contract_signature,
+            "new_signature": moved_sig,
+            "file_path": new_rel_path,
+        }
+    if actual_sig == contract_signature.strip():
+        return None
+    return {
+        "kind": "CONTRACT_DRIFT",
+        "capability_id": cap_id,
+        "symbol": contract_symbol,
+        "old_signature": contract_signature,
+        "new_signature": actual_sig,
+        "file_path": norm_rel,
+    }
+
+
 def collect_contract_drift_amendments(
     repo_dir: Path,
     capabilities: list[CapabilityNode],
     changed_files: list[str] | None,
 ) -> list[dict[str, str]]:
-    """Extrai emendas reais para contratos existentes que divergiram da AST."""
+    """Extrai emendas reais para contratos existentes que divergiram ou mudaram de módulo."""
     normalized_filter = (
         {item.replace("\\", "/").lstrip("./") for item in changed_files}
         if changed_files is not None
@@ -148,25 +281,18 @@ def collect_contract_drift_amendments(
     amendments: list[dict[str, str]] = []
     for cap in capabilities:
         for contract in cap.contracts:
-            _, rel_path, qualname = parse_contract_symbol(contract.symbol)
-            norm_rel = rel_path.replace("\\", "/").lstrip("./")
-            if normalized_filter is not None and norm_rel not in normalized_filter:
-                continue
-            if not contract_relevant_for_repo(contract, repo_dir, strict_match):
-                continue
-            actual_sig = extract_ast_symbol_signature(repo_dir / rel_path, qualname)
-            if actual_sig is None or actual_sig == contract.signature.strip():
-                continue
-            amendments.append(
-                {
-                    "kind": "CONTRACT_DRIFT",
-                    "capability_id": cap.capability_id,
-                    "symbol": contract.symbol,
-                    "old_signature": contract.signature,
-                    "new_signature": actual_sig,
-                    "file_path": norm_rel,
-                }
+            amendment = build_single_contract_amendment(
+                repo_dir=repo_dir,
+                cap_id=cap.capability_id,
+                contract_symbol=contract.symbol,
+                contract_signature=contract.signature,
+                normalized_filter=normalized_filter,
+                contract_is_relevant=contract_relevant_for_repo(
+                    contract, repo_dir, strict_match
+                ),
             )
+            if amendment is not None:
+                amendments.append(amendment)
     return amendments
 
 
