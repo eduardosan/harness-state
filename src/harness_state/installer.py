@@ -1,5 +1,6 @@
 """Instalador do catálogo unificado de Harnesses (`harness init`) por linguagem."""
 
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,13 +20,17 @@ from harness_state.installer_assets import (
     is_spec_hub_root,
     upsert_guidelines_file,
 )
+from harness_state.pyproject_packages import read_project_name
 
 __all__ = [
+    "BOUNDARY_CONTRACT_REL_PATH",
+    "ROOT_PACKAGES_PLACEHOLDER",
     "SPEC_HUB_RULES_END_TAG",
     "SPEC_HUB_RULES_START_TAG",
     "SUPERPOWERS_GUIDELINES_BLOCK",
     "HarnessInitResult",
     "build_spec_hub_rules_block",
+    "collect_root_package_names",
     "copy_if_needed",
     "copy_skill_group",
     "detect_project_language",
@@ -35,13 +40,18 @@ __all__ = [
     "get_default_user_config_path",
     "get_templates_root",
     "install_agent_guidelines",
+    "install_boundary_contract",
     "install_claude_agents",
     "install_module_harness",
     "install_pre_commit_hook",
     "install_sensors",
     "is_spec_hub_root",
+    "resolve_contract_root_packages",
     "upsert_guidelines_file",
 ]
+
+BOUNDARY_CONTRACT_REL_PATH = Path(".harness") / "sensors" / "rules" / "importlinter.ini"
+ROOT_PACKAGES_PLACEHOLDER = "{{ROOT_PACKAGES}}"
 
 
 @dataclass(slots=True)
@@ -135,6 +145,80 @@ def install_sensors(project_root: Path) -> list[str]:
             installed.append(str(dest_file.relative_to(project_root)))
 
     return installed
+
+
+def collect_root_package_names(project_root: Path) -> list[str]:
+    """Enumera os nomes dos pacotes-raiz importáveis presentes no spoke.
+
+    Considera o layout `src` quando presente e, na ausência dele, a própria
+    raiz do projeto. Somente diretórios com `__init__.py` contam como pacote.
+
+    Args:
+        project_root: Raiz do módulo local.
+
+    Returns:
+        Lista ordenada de nomes de pacotes-raiz encontrados no disco.
+    """
+    src_dir = project_root / "src"
+    base_dir = src_dir if src_dir.is_dir() else project_root
+    if not base_dir.is_dir():
+        return []
+    return [
+        child.name
+        for child in sorted(base_dir.iterdir())
+        if child.is_dir()
+        and not child.name.startswith(".")
+        and (child / "__init__.py").is_file()
+    ]
+
+
+def resolve_contract_root_packages(project_root: Path) -> list[str]:
+    """Resolve os pacotes-raiz declarados no contrato de fronteiras do spoke.
+
+    Args:
+        project_root: Raiz do módulo local.
+
+    Returns:
+        Pacotes encontrados no disco ou, na ausência destes, o nome do projeto
+        normalizado (`-` e `.` viram `_`); lista vazia quando indetectável.
+    """
+    discovered = collect_root_package_names(project_root)
+    if discovered:
+        return discovered
+    normalized = re.sub(r"[-.]+", "_", read_project_name(project_root).strip())
+    return [normalized] if normalized else []
+
+
+def install_boundary_contract(project_root: Path, force: bool = False) -> str:
+    """Provisiona o contrato consumido pelo gate de fronteiras arquiteturais.
+
+    O hook de pre-commit só executa o `lint-imports` quando o contrato existe em
+    `.harness/sensors/rules/importlinter.ini`; provisioná-lo junto ao hook é o
+    que torna o gate de fronteiras (REQ-BL-018-04) exigível em todo spoke.
+
+    Args:
+        project_root: Raiz do módulo local.
+        force: Se True, sobrescreve um contrato já existente no spoke.
+
+    Returns:
+        Caminho relativo do contrato no spoke, ou string vazia quando não há
+        contrato a provisionar (template ausente ou nenhum pacote-raiz Python).
+    """
+    template_path = (
+        get_catalog_root() / "pipeline" / "sensors" / "rules" / "importlinter.ini"
+    )
+    root_packages = resolve_contract_root_packages(project_root)
+    if not template_path.is_file() or not root_packages:
+        return ""
+    contract_path = project_root / BOUNDARY_CONTRACT_REL_PATH
+    if contract_path.exists() and not force:
+        return str(contract_path.relative_to(project_root))
+    rendered = template_path.read_text(encoding="utf-8").replace(
+        ROOT_PACKAGES_PLACEHOLDER, "\n    ".join(root_packages)
+    )
+    contract_path.parent.mkdir(parents=True, exist_ok=True)
+    contract_path.write_text(rendered, encoding="utf-8")
+    return str(contract_path.relative_to(project_root))
 
 
 def ensure_gitignore_isolation(resolved_root: Path) -> None:
@@ -275,6 +359,9 @@ def install_module_harness(
         installed_pipeline.append("justfile")
 
     install_pre_commit_hook(resolved_root, catalog_root)
+    boundary_contract = install_boundary_contract(resolved_root, force=force)
+    if boundary_contract:
+        installed_pipeline.append(boundary_contract)
 
     specs_dir = resolved_root / "specs"
     specs_dir.mkdir(parents=True, exist_ok=True)
