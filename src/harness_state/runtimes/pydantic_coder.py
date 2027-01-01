@@ -11,9 +11,11 @@ import asyncio
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ from harness_state.runtimes.llm_tiers import (
     LLMTierSpec,
     build_tier_pydantic_model,
     resolve_llm_tier_chain,
+    resolve_role_timeout_seconds,
     run_agent_sync_safe,
 )
 from harness_state.runtimes.pydantic_validator import PydanticValidatorRunner
@@ -296,6 +299,157 @@ ALLOWED_WRITE_PREFIXES: dict[RolePermission, tuple[str, ...]] = {
 }
 
 
+DEFAULT_ROLE_HEARTBEAT_SECONDS = 45.0
+MAX_TOOL_TARGET_PREVIEW_CHARS = 60
+
+
+def resolve_role_heartbeat_seconds(
+    environ: Mapping[str, str] | None = None,
+) -> float:
+    """Resolve o intervalo de heartbeat (em segundos) de um papel em execução.
+
+    Args:
+        environ: Mapa opcional de variáveis de ambiente (default: `os.environ`).
+
+    Returns:
+        `0.0` para desabilitar (`HARNESS_ROLE_HEARTBEAT_SECONDS=0`), valor
+        positivo configurado ou `DEFAULT_ROLE_HEARTBEAT_SECONDS` (`45.0`).
+    """
+    env_map = environ if environ is not None else os.environ
+    raw = env_map.get("HARNESS_ROLE_HEARTBEAT_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_ROLE_HEARTBEAT_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return DEFAULT_ROLE_HEARTBEAT_SECONDS
+    if not math.isfinite(parsed) or parsed < 0:
+        return DEFAULT_ROLE_HEARTBEAT_SECONDS
+    return parsed
+
+
+def format_tool_target_preview(target: str) -> str:
+    """Compacta e trunca o alvo de uma tool call para exibição em progresso."""
+    compact = " ".join(str(target).split())
+    if len(compact) <= MAX_TOOL_TARGET_PREVIEW_CHARS:
+        return compact
+    return f"{compact[:MAX_TOOL_TARGET_PREVIEW_CHARS]}..."
+
+
+class RoleActivityTracker:
+    """Rastreia de forma thread-safe a atividade de tool calls de um papel."""
+
+    def __init__(self) -> None:
+        """Inicializa contadores de atividade do papel."""
+        self._lock = threading.Lock()
+        self._tool_calls = 0
+        self._last_action = ""
+        self._last_activity_at = time.monotonic()
+
+    def __repr__(self) -> str:
+        """Retorna representação informativa da atividade acumulada."""
+        return (
+            f"RoleActivityTracker(tool_calls={self._tool_calls}, "
+            f"last_action={self._last_action!r})"
+        )
+
+    def record(self, action: str, target: str = "") -> int:
+        """Registra uma nova chamada de ferramenta e retorna o total acumulado."""
+        preview = format_tool_target_preview(target)
+        formatted = f"{action}({preview})" if preview else f"{action}()"
+        with self._lock:
+            self._tool_calls += 1
+            self._last_action = formatted
+            self._last_activity_at = time.monotonic()
+            return self._tool_calls
+
+    def snapshot(self) -> tuple[int, str, float]:
+        """Retorna `(tool_calls, last_action, idle_seconds)` sob lock."""
+        with self._lock:
+            idle_seconds = max(0.0, time.monotonic() - self._last_activity_at)
+            return self._tool_calls, self._last_action, idle_seconds
+
+
+class RoleHeartbeatEmitter:
+    """Emite batimentos periódicos em `stderr` enquanto um papel está em execução."""
+
+    def __init__(
+        self,
+        role_label: str,
+        enabled: bool,
+        interval_seconds: float | None = None,
+        tracker: RoleActivityTracker | None = None,
+    ) -> None:
+        """Configura o emissor de heartbeat para o papel informado.
+
+        Args:
+            role_label: Nome do papel (ex.: `test_engineer`).
+            enabled: Quando False, não inicia thread de heartbeat.
+            interval_seconds: Intervalo opcional; se None, lê do ambiente.
+            tracker: Rastreador opcional de atividade de tool calls.
+        """
+        self._role_label = role_label
+        self._enabled = enabled
+        self._interval_seconds = (
+            interval_seconds
+            if interval_seconds is not None
+            else resolve_role_heartbeat_seconds()
+        )
+        self._tracker = tracker
+        self._stop_event = threading.Event()
+        self._started_at = 0.0
+        self._thread: threading.Thread | None = None
+
+    def __repr__(self) -> str:
+        """Retorna representação informativa do emissor."""
+        return (
+            f"RoleHeartbeatEmitter(role={self._role_label!r}, "
+            f"interval={self._interval_seconds}, enabled={self._enabled})"
+        )
+
+    def _format_message(self) -> str:
+        """Formata mensagem de heartbeat com tempo decorrido e última atividade."""
+        elapsed = max(0.0, time.monotonic() - self._started_at)
+        if self._tracker is None:
+            return f"⏳ {self._role_label} em execução ({elapsed:.0f}s)..."
+        tool_calls, last_action, _idle = self._tracker.snapshot()
+        if tool_calls <= 0:
+            return (
+                f"⏳ {self._role_label} em execução "
+                f"({elapsed:.0f}s, aguardando resposta LLM)..."
+            )
+        return (
+            f"⏳ {self._role_label} em execução "
+            f"({elapsed:.0f}s, {tool_calls} tool(s), última: {last_action})..."
+        )
+
+    def _run(self) -> None:
+        """Executa o loop de emissão até que `stop()` sinalize o evento."""
+        while not self._stop_event.wait(timeout=self._interval_seconds):
+            emit_live_progress(self._format_message(), enabled=True)
+
+    def start(self) -> None:
+        """Inicia a daemon thread de heartbeat quando habilitado."""
+        if not self._enabled or self._interval_seconds <= 0 or self._thread is not None:
+            return
+        self._started_at = time.monotonic()
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"role-heartbeat-{self._role_label}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Encerra a thread de heartbeat de forma limpa."""
+        if self._thread is None:
+            return
+        self._stop_event.set()
+        self._thread.join(timeout=1.0)
+        self._thread = None
+
+
 class WorkspaceToolAdapter:
     """Adaptador sem funções aninhadas para expor tools de arquivo e MCP ao `Agent`."""
 
@@ -304,11 +458,18 @@ class WorkspaceToolAdapter:
         spoke_dir: Path,
         permission: RolePermission,
         mcp_server: Any | None = None,
+        *,
+        role_label: str = "",
+        live_execution: bool = False,
+        activity_tracker: RoleActivityTracker | None = None,
     ) -> None:
         """Inicializa o adaptador restrito a `spoke_dir` e `permission`."""
         self.resolved_root = spoke_dir.resolve()
         self.permission = permission
         self.mcp_server = mcp_server
+        self.role_label = role_label
+        self.live_execution = live_execution
+        self.activity_tracker = activity_tracker or RoleActivityTracker()
         if permission == RolePermission.WRITE_CODE:
             roots = resolve_python_package_roots(self.resolved_root)
             self.write_prefixes: tuple[str, ...] = (
@@ -317,8 +478,19 @@ class WorkspaceToolAdapter:
         else:
             self.write_prefixes = ALLOWED_WRITE_PREFIXES.get(permission, ())
 
+    def _emit_tool_progress(self, action: str, target: str = "") -> None:
+        """Registra a chamada no tracker e emite linha numerada em `stderr`."""
+        count = self.activity_tracker.record(action, target)
+        prefix = f"{self.role_label} " if self.role_label else ""
+        preview = format_tool_target_preview(target)
+        emit_live_progress(
+            f"   ↳ {prefix}[tool #{count}]: {action}({preview})",
+            enabled=self.live_execution,
+        )
+
     def read_workspace_file(self, rel_path: str) -> str:
         """Lê arquivo relativo ao workspace do spoke."""
+        self._emit_tool_progress("read_workspace_file", rel_path)
         target = (self.resolved_root / rel_path).resolve()
         if not target.is_relative_to(self.resolved_root) or not target.is_file():
             return f"ERRO: arquivo inválido ou inexistente: {rel_path}"
@@ -326,6 +498,7 @@ class WorkspaceToolAdapter:
 
     def list_workspace_files(self, rel_dir: str = ".") -> list[str]:
         """Lista arquivos relativos sob `rel_dir` no workspace."""
+        self._emit_tool_progress("list_workspace_files", rel_dir)
         base = (self.resolved_root / rel_dir).resolve()
         if not base.is_relative_to(self.resolved_root) or not base.is_dir():
             return []
@@ -337,6 +510,7 @@ class WorkspaceToolAdapter:
 
     def write_workspace_file(self, rel_path: str, content: str) -> str:
         """Grava arquivo dentro do escopo permitido para o papel ativo."""
+        self._emit_tool_progress("write_workspace_file", rel_path)
         prefixes = self.write_prefixes
         norm = rel_path.replace("\\", "/").lstrip("./")
         if not any(norm.startswith(pfx) for pfx in prefixes):
@@ -366,6 +540,7 @@ class WorkspaceToolAdapter:
 
     def call_harness_mcp(self, tool_name: str, arguments_json: str = "{}") -> str:
         """Invoca uma tool do Control Plane `harness-mcp` in-process."""
+        self._emit_tool_progress("call_harness_mcp", tool_name)
         if self.mcp_server is None:
             return "ERRO: harness-mcp não anexado."
         try:
@@ -443,9 +618,19 @@ class PydanticCoderRunner:
         agent: Any,
         permission: RolePermission,
         spoke_dir: Path,
+        *,
+        role_label: str = "",
+        activity_tracker: RoleActivityTracker | None = None,
     ) -> None:
         """Registra tools reais de leitura/escrita (por permissão) e MCP no `Agent`."""
-        adapter = WorkspaceToolAdapter(spoke_dir, permission, self.mcp_server)
+        adapter = WorkspaceToolAdapter(
+            spoke_dir,
+            permission,
+            self.mcp_server,
+            role_label=role_label,
+            live_execution=self.live_execution,
+            activity_tracker=activity_tracker,
+        )
         agent.tool_plain(adapter.read_workspace_file)
         agent.tool_plain(adapter.list_workspace_files)
         if permission in ALLOWED_WRITE_PREFIXES:
@@ -473,15 +658,37 @@ class PydanticCoderRunner:
             output_type=str,
             system_prompt=system_prompt,
         )
+        tracker = RoleActivityTracker()
         if spoke_dir.is_dir():
-            self._register_role_tools(agent, ROLE_PERMISSIONS[role], spoke_dir)
+            self._register_role_tools(
+                agent,
+                ROLE_PERMISSIONS[role],
+                spoke_dir,
+                role_label=role.value,
+                activity_tracker=tracker,
+            )
         user_prompt = (
             f"Execute role '{role.value}' for workspace '{spoke_dir.name}'. "
             "Follow all rules in the system prompt strictly and return a concise structured result."
         )
-        return str(
-            run_agent_sync_safe(agent, user_prompt, usage_limits=usage_limits).output
+        role_timeout = resolve_role_timeout_seconds()
+        heartbeat = RoleHeartbeatEmitter(
+            role_label=role.value,
+            enabled=self.live_execution,
+            tracker=tracker,
         )
+        heartbeat.start()
+        try:
+            return str(
+                run_agent_sync_safe(
+                    agent,
+                    user_prompt,
+                    usage_limits=usage_limits,
+                    timeout_seconds=role_timeout,
+                ).output
+            )
+        finally:
+            heartbeat.stop()
 
     def _resolve_tier_brief(
         self,
