@@ -11,8 +11,10 @@ LLM-as-a-Judge (`PydanticValidatorRunner` / `judge.py`), garantindo que:
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import inspect
+import math
 import os
 import sys
 import uuid
@@ -50,6 +52,7 @@ DEFAULT_OLLAMA_API_KEY = "ollama"
 DEFAULT_OLLAMA_MODEL = "agentic-qwen"
 DEFAULT_OLLAMA_SECONDARY_MODEL = "qwen2.5-coder:14b"
 DEFAULT_LLM_HTTP_TIMEOUT_SECONDS = 300.0
+DEFAULT_LLM_MAX_RETRIES = 0
 
 LLM_FAILOVER_EXCEPTIONS: tuple[type[Exception], ...] = (
     ModelAPIError,
@@ -58,6 +61,7 @@ LLM_FAILOVER_EXCEPTIONS: tuple[type[Exception], ...] = (
     OutputTokenLimitExceeded,
     ContentFilterError,
     OpenAIError,
+    httpx2.HTTPError,
     TimeoutError,
     ConnectionError,
 )
@@ -97,7 +101,53 @@ def resolve_llm_http_timeout_seconds(
         parsed = float(raw)
     except ValueError:
         return DEFAULT_LLM_HTTP_TIMEOUT_SECONDS
-    return parsed if parsed > 0 else DEFAULT_LLM_HTTP_TIMEOUT_SECONDS
+    if not math.isfinite(parsed) or parsed <= 0:
+        return DEFAULT_LLM_HTTP_TIMEOUT_SECONDS
+    return parsed
+
+
+def resolve_llm_max_retries(
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """Resolve o limite de retries do SDK OpenAI por requisição HTTP.
+
+    Args:
+        environ: Mapa opcional de variáveis de ambiente (default: `os.environ`).
+
+    Returns:
+        Inteiro não negativo lido de `HARNESS_LLM_MAX_RETRIES` ou `0` por padrão
+        para evitar dobrar o timeout antes do failover entre tiers.
+    """
+    env_map = environ if environ is not None else os.environ
+    raw = env_map.get("HARNESS_LLM_MAX_RETRIES", "").strip()
+    if raw.isascii() and raw.isdigit():
+        return int(raw)
+    return DEFAULT_LLM_MAX_RETRIES
+
+
+def resolve_role_timeout_seconds(
+    environ: Mapping[str, str] | None = None,
+) -> float | None:
+    """Resolve timeout opt-in (em segundos) para execução completa de um papel.
+
+    Args:
+        environ: Mapa opcional de variáveis de ambiente (default: `os.environ`).
+
+    Returns:
+        Float positivo lido de `HARNESS_ROLE_TIMEOUT_SECONDS` ou `None` quando
+        ausente/inválido/zero (sem limite wall-clock por padrão).
+    """
+    env_map = environ if environ is not None else os.environ
+    raw = env_map.get("HARNESS_ROLE_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed <= 0:
+        return None
+    return parsed
 
 
 class LLMTierKind(StrEnum):
@@ -442,6 +492,65 @@ class ManagedAsyncHttpxClientFactory:
         return httpx2.AsyncClient(timeout=self._timeout)
 
 
+def build_managed_openai_client(
+    base_url: str,
+    api_key: str,
+    *,
+    default_headers: Mapping[str, str] | None = None,
+    timeout: float | None = None,
+    max_retries: int | None = None,
+) -> tuple[AsyncOpenAI, httpx2.AsyncClient, ManagedAsyncHttpxClientFactory]:
+    """Constrói `AsyncOpenAI` com `httpx2.AsyncClient` gerenciado e retries explícitos.
+
+    Args:
+        base_url: URL base OpenAI-compatible do provedor.
+        api_key: Chave de autenticação do provedor.
+        default_headers: Cabeçalhos HTTP adicionais opcionais.
+        timeout: Timeout HTTP em segundos (default: `resolve_llm_http_timeout_seconds()`).
+        max_retries: Limite de retries do SDK (default: `resolve_llm_max_retries()`).
+
+    Returns:
+        Tupla `(client, http_client, factory)` pronta para injeção no provider.
+    """
+    effective_timeout = (
+        timeout if timeout is not None else resolve_llm_http_timeout_seconds()
+    )
+    effective_retries = (
+        max_retries if max_retries is not None else resolve_llm_max_retries()
+    )
+    factory = ManagedAsyncHttpxClientFactory(timeout=effective_timeout)
+    http_client = factory()
+    client = AsyncOpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        default_headers=dict(default_headers) if default_headers else None,
+        timeout=effective_timeout,
+        max_retries=effective_retries,
+        http_client=http_client,
+    )
+    return client, http_client, factory
+
+
+def attach_managed_http_client(
+    provider: Any,
+    http_client: httpx2.AsyncClient,
+    factory: ManagedAsyncHttpxClientFactory,
+) -> Any:
+    """Anexa referências de ciclo de vida do `httpx2.AsyncClient` ao provider.
+
+    Args:
+        provider: Provider Pydantic AI baseado em `_OpenAISDKProvider`.
+        http_client: Cliente `httpx2.AsyncClient` criado pela fábrica gerenciada.
+        factory: Fábrica usada para recriar clientes limpos em novos loops.
+
+    Returns:
+        A própria instância de `provider` com atributos de gerenciamento anexados.
+    """
+    provider._own_http_client = http_client
+    provider._http_client_factory = factory
+    return provider
+
+
 class ManagedOpenAICompatibleProvider(OpenAICompatibleProvider):
     """Provedor OpenAI-compatible com cliente `httpx2.AsyncClient` gerenciado.
 
@@ -458,7 +567,7 @@ class ManagedOpenAICompatibleProvider(OpenAICompatibleProvider):
         api_key: str,
         default_headers: Mapping[str, str] | None = None,
         timeout: float = DEFAULT_LLM_HTTP_TIMEOUT_SECONDS,
-        max_retries: int = 1,
+        max_retries: int = DEFAULT_LLM_MAX_RETRIES,
     ) -> None:
         """Inicializa o provedor com fábrica gerenciada de `httpx2.AsyncClient`.
 
@@ -470,23 +579,22 @@ class ManagedOpenAICompatibleProvider(OpenAICompatibleProvider):
             timeout: Timeout HTTP em segundos.
             max_retries: Limite de retries do SDK OpenAI.
         """
-        factory = ManagedAsyncHttpxClientFactory(timeout=timeout)
-        http_client = factory()
-        client = AsyncOpenAI(
+        client, http_client, factory = build_managed_openai_client(
             base_url=base_url,
             api_key=api_key,
-            default_headers=dict(default_headers) if default_headers else None,
+            default_headers=default_headers,
             timeout=timeout,
             max_retries=max_retries,
-            http_client=http_client,
         )
         super().__init__(name, openai_client=client)
-        self._own_http_client = http_client
-        self._http_client_factory = factory
+        attach_managed_http_client(self, http_client, factory)
 
 
 def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
     """Instancia `OpenAIChatModel` do Pydantic AI correspondente ao `tier`.
+
+    Aplica cliente `httpx2.AsyncClient` gerenciado, `timeout` e `max_retries`
+    consistentes nos três tiers (`opencode`, `openrouter`, `ollama`).
 
     Args:
         tier: Especificação do tier LLM resolvido.
@@ -494,6 +602,8 @@ def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
     Returns:
         Instância de `OpenAIChatModel` pronta para uso no `Agent`.
     """
+    timeout = resolve_llm_http_timeout_seconds()
+    max_retries = resolve_llm_max_retries()
     if tier.kind == LLMTierKind.OPENCODE:
         return OpenAIChatModel(
             tier.model_name,
@@ -502,31 +612,39 @@ def build_tier_pydantic_model(tier: LLMTierSpec) -> OpenAIChatModel:
                 base_url=tier.base_url,
                 api_key=tier.api_key or "unconfigured",
                 default_headers=dict(tier.headers) if tier.headers else None,
-                timeout=resolve_llm_http_timeout_seconds(),
-                max_retries=1,
+                timeout=timeout,
+                max_retries=max_retries,
             ),
         )
     if tier.kind == LLMTierKind.OPENROUTER:
-        custom_base = tier.base_url.rstrip("/")
+        openrouter_base = tier.base_url or DEFAULT_OPENROUTER_BASE_URL
+        client, http_client, factory = build_managed_openai_client(
+            base_url=openrouter_base,
+            api_key=tier.api_key or "unconfigured",
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        custom_base = openrouter_base.rstrip("/")
         if custom_base and custom_base != DEFAULT_OPENROUTER_BASE_URL.rstrip("/"):
-            return OpenAIChatModel(
-                tier.model_name,
-                provider=OpenAIProvider(
-                    base_url=tier.base_url,
-                    api_key=tier.api_key or "unconfigured",
-                ),
-            )
+            provider: Any = OpenAIProvider(openai_client=client)
+        else:
+            provider = OpenRouterProvider(openai_client=client)
         return OpenAIChatModel(
             tier.model_name,
-            provider=OpenRouterProvider(api_key=tier.api_key or "unconfigured"),
+            provider=attach_managed_http_client(provider, http_client, factory),
         )
-    return OpenAIChatModel(
-        tier.model_name,
-        provider=OllamaProvider(
-            base_url=tier.base_url,
-            api_key=tier.api_key or DEFAULT_OLLAMA_API_KEY,
-        ),
+    ollama_client, ollama_http, ollama_factory = build_managed_openai_client(
+        base_url=tier.base_url,
+        api_key=tier.api_key or DEFAULT_OLLAMA_API_KEY,
+        timeout=timeout,
+        max_retries=max_retries,
     )
+    ollama_provider = attach_managed_http_client(
+        OllamaProvider(openai_client=ollama_client),
+        ollama_http,
+        ollama_factory,
+    )
+    return OpenAIChatModel(tier.model_name, provider=ollama_provider)
 
 
 class LLMTiersExhaustedError(RuntimeError):
@@ -588,6 +706,7 @@ async def execute_agent_async_isolated(
     agent: Any,
     user_prompt: str,
     usage_limits: UsageLimits | None,
+    timeout_seconds: float | None = None,
 ) -> Any:
     """Executa `agent.run` dentro de `async with agent:` fechando clientes HTTP.
 
@@ -595,20 +714,27 @@ async def execute_agent_async_isolated(
         agent: Instância configurada de `pydantic_ai.Agent`.
         user_prompt: Prompt textual enviado ao agente.
         usage_limits: Limites opcionais de uso (`UsageLimits`).
+        timeout_seconds: Timeout opt-in em segundos para a execução completa.
 
     Returns:
         Resultado retornado por `agent.run`.
     """
     async with agent:
-        if usage_limits is None:
-            return await agent.run(user_prompt)
-        return await agent.run(user_prompt, usage_limits=usage_limits)
+        coro = (
+            agent.run(user_prompt)
+            if usage_limits is None
+            else agent.run(user_prompt, usage_limits=usage_limits)
+        )
+        if timeout_seconds is not None and timeout_seconds > 0:
+            return await asyncio.wait_for(coro, timeout=timeout_seconds)
+        return await coro
 
 
 def run_agent_in_clean_loop(
     agent: Any,
     user_prompt: str,
     usage_limits: UsageLimits | None,
+    timeout_seconds: float | None = None,
 ) -> Any:
     """Executa um agente em um event loop limpo ou cai para stub síncrono legado.
 
@@ -616,13 +742,16 @@ def run_agent_in_clean_loop(
         agent: Instância de `pydantic_ai.Agent` ou stub síncrono.
         user_prompt: Prompt textual enviado ao agente.
         usage_limits: Limites opcionais de uso (`UsageLimits`).
+        timeout_seconds: Timeout opt-in em segundos aplicado ao agente async.
 
     Returns:
         Resultado retornado pela execução do agente.
     """
     if supports_async_agent_context(agent):
         return asyncio.run(
-            execute_agent_async_isolated(agent, user_prompt, usage_limits)
+            execute_agent_async_isolated(
+                agent, user_prompt, usage_limits, timeout_seconds
+            )
         )
     if usage_limits is None:
         return agent.run_sync(user_prompt)
@@ -634,6 +763,7 @@ def run_agent_sync_safe(
     user_prompt: str,
     *,
     usage_limits: UsageLimits | None = None,
+    timeout_seconds: float | None = None,
 ) -> Any:
     """Executa um agente com segurança em thread, contexto e event loop isolados.
 
@@ -645,25 +775,48 @@ def run_agent_sync_safe(
     Para agentes reais, entra em `async with agent:` dentro de `asyncio.run`
     para fechar todos os clientes `httpx2.AsyncClient` antes do loop encerrar.
     Quando `usage_limits` é `None`, não repassa o kwarg para preservar
-    compatibilidade com stubs legados.
+    compatibilidade com stubs legados. `timeout_seconds` é opt-in.
 
     Args:
         agent: Instância configurada de `pydantic_ai.Agent`.
         user_prompt: Prompt textual enviado ao agente.
         usage_limits: Limites opcionais de uso (`UsageLimits`) repassados ao agente.
+        timeout_seconds: Timeout opt-in em segundos para execução do agente.
 
     Returns:
         Resultado retornado pela execução do agente.
+
+    Raises:
+        TimeoutError: Se `timeout_seconds` positivo expirar antes da conclusão.
     """
     ctx = contextvars.Context()
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(
+    is_async_agent = supports_async_agent_context(agent)
+    effective_timeout = (
+        timeout_seconds if timeout_seconds is not None and timeout_seconds > 0 else None
+    )
+    executor = ThreadPoolExecutor(max_workers=1)
+    timed_out = False
+    try:
+        future = executor.submit(
             ctx.run,
             run_agent_in_clean_loop,
             agent,
             user_prompt,
             usage_limits,
-        ).result()
+            effective_timeout,
+        )
+        if is_async_agent or effective_timeout is None:
+            return future.result()
+        return future.result(timeout=effective_timeout)
+    except concurrent.futures.TimeoutError as exc:
+        timed_out = True
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise TimeoutError(
+            f"Execução do agente excedeu timeout de {effective_timeout:.0f}s."
+        ) from exc
+    finally:
+        if not timed_out:
+            executor.shutdown(wait=True)
 
 
 def run_typed_agent[OutputModelT: BaseModel](

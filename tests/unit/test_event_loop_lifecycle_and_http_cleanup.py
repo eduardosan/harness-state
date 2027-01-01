@@ -190,7 +190,8 @@ def test_opencode_tier_uses_managed_provider_with_own_httpx2_client_and_factory(
     assert isinstance(provider._own_http_client, httpx2.AsyncClient)
     assert not isinstance(provider._own_http_client, AsyncHttpxClientWrapper)
     assert callable(provider._http_client_factory)
-    assert provider.client.max_retries == 1
+    # Business Rule: max_retries=0 evita dobrar timeout HTTP antes do failover entre tiers.
+    assert provider.client.max_retries == 0
     assert provider.client.default_headers.get("x-opencode-session") == "s1"
     assert provider.client.default_headers.get("User-Agent") == "opencode/2.2.5"
 
