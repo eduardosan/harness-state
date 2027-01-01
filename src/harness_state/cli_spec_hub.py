@@ -57,6 +57,7 @@ from harness_state.runtimes.llm_tiers import LLMTiersExhaustedError
 from harness_state.sensors.drift_sensor import (
     check_spec_code_drift_for_files,
     check_traceability,
+    collect_public_symbols_in_src,
     contract_relevant_for_repo,
     get_git_changed_python_files,
     has_matching_repo_owner,
@@ -488,6 +489,11 @@ def cap_verify_contracts_cmd(
         for contract in cap.contracts
         if contract_relevant_for_repo(contract, repo_dir, strict_match)
     ]
+    if not contracts and any(cap.contracts for cap in capabilities):
+        raise click.ClickException(
+            f"Nenhum contrato do spec-hub correspondeu a {repo_dir.resolve()}. "
+            "Passe --repo-dir apontando para um repositório spoke válido."
+        )
     result = verify_contracts_against_ast(contracts, repo_dir)
     if not result.valid:
         for error in result.errors:
@@ -520,6 +526,27 @@ def run_drift_check_cli(
         changed_files = get_git_changed_python_files(
             repo_dir, base_ref=base_ref, staged_only=staged
         )
+    else:
+        has_declared_metadata = any(
+            cap.contracts or cap.code_owners for cap in capabilities
+        )
+        strict_match = has_matching_repo_owner(capabilities, repo_dir)
+        has_relevant_contract = any(
+            contract_relevant_for_repo(contract, repo_dir, strict_match)
+            for cap in capabilities
+            for contract in cap.contracts
+        )
+        if (
+            has_declared_metadata
+            and not strict_match
+            and not has_relevant_contract
+            and not collect_public_symbols_in_src(repo_dir)
+        ):
+            raise click.ClickException(
+                f"Nenhum contrato ou módulo Python auditável encontrado em "
+                f"{repo_dir.resolve()}. Passe --repo-dir apontando para um "
+                "repositório spoke válido."
+            )
     report = check_spec_code_drift_for_files(
         repo_dir,
         capabilities,
@@ -1427,19 +1454,35 @@ def change_continue_cmd(
     help="Diretório do spec-hub (auto-descoberto se omitido)",
 )
 @click.option("--wave", type=int, default=None, help="Número explícito da onda")
+@click.option(
+    "--workspace-root",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Raiz local contendo os repositórios spokes (padrão: pai do spec-hub)",
+)
+@click.option(
+    "--skip-contract-check",
+    is_flag=True,
+    default=False,
+    help="Ignora validação AST de contratos antes da consolidação final",
+)
 def change_finish_cmd(
     change_ref: str,
     spec_hub_dir: Path | None,
     wave: int | None,
+    workspace_root: Path | None,
+    skip_contract_check: bool,
 ) -> None:
     """Congela uma onda concluída (`FROZEN`) ou consolida o `ChangeProposal` no Gate 5."""
 
     target_hub = resolve_spec_hub_directory(spec_hub_dir)
     change_path = resolve_change_proposal_path(change_ref, target_hub)
+    resolved_ws = None if skip_contract_check else (workspace_root or target_hub.resolve().parent)
     result = finish_change_wave(
         change_path=change_path,
         spec_hub_dir=target_hub,
         wave_number=wave,
+        workspace_root=resolved_ws,
     )
     click.echo(json.dumps(result, indent=2, ensure_ascii=False))
 

@@ -17,13 +17,17 @@ __all__ = [
     "extract_ast_arg_specs",
     "extract_class_annotated_fields",
     "find_ast_symbol",
+    "find_reexported_ast_symbol",
     "format_arg_type",
     "load_ast_module_cached",
+    "match_import_from_alias",
     "normalize_type_annotation",
     "parse_contract_symbol",
     "parse_expected_signature",
     "parse_expected_signature_specs",
+    "resolve_ast_symbol",
     "resolve_callable_for_class",
+    "resolve_import_from_module_path",
     "validate_single_ast_contract",
 ]
 
@@ -95,6 +99,142 @@ def find_ast_symbol(
                 return None
             current_body = match.body
     return found
+
+def match_import_from_alias(
+    tree: ast.Module,
+    symbol_name: str,
+) -> list[tuple[ast.ImportFrom, str]]:
+    """Encontra declarações `from ... import ...` que expõem `symbol_name` no módulo."""
+    matches: list[tuple[ast.ImportFrom, str]] = []
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            exported_name = alias.asname or alias.name
+            if exported_name == symbol_name:
+                matches.append((node, alias.name))
+    return matches
+
+def is_path_within_repo(candidate: Path, repo_root: Path) -> bool:
+    """Garante que um caminho resolvido permanece dentro do diretório raiz do repo."""
+    try:
+        candidate.resolve().relative_to(repo_root)
+    except ValueError:
+        return False
+    return True
+
+def resolve_module_candidate_file(
+    base_dir: Path,
+    module_parts: list[str],
+    repo_root: Path,
+) -> Path | None:
+    """Resolve `<base>/<parts>.py` ou `<base>/<parts>/__init__.py` dentro de `repo_root`."""
+    target_base = base_dir.joinpath(*module_parts) if module_parts else base_dir
+    for candidate in (target_base.with_suffix(".py"), target_base / "__init__.py"):
+        if candidate.is_file() and is_path_within_repo(candidate, repo_root):
+            return candidate
+    return None
+
+def resolve_import_from_module_path(
+    repo_dir: Path,
+    current_file: Path,
+    import_node: ast.ImportFrom,
+) -> Path | None:
+    """Resolve o arquivo Python alvo de um `ast.ImportFrom` dentro de `repo_dir`."""
+    repo_root = repo_dir.resolve()
+    module_parts = import_node.module.split(".") if import_node.module else []
+    if import_node.level > 0:
+        anchor = current_file.resolve().parent
+        for _ in range(import_node.level - 1):
+            anchor = anchor.parent
+        return resolve_module_candidate_file(anchor, module_parts, repo_root)
+    if not module_parts:
+        return None
+    for base_dir in (repo_root / "src", repo_root):
+        found = resolve_module_candidate_file(base_dir, module_parts, repo_root)
+        if found is not None:
+            return found
+    return None
+
+def resolve_single_reexport_target(
+    import_node: ast.ImportFrom,
+    orig_name: str,
+    suffix: str,
+    current_file: Path,
+    repo_dir: Path,
+    ast_cache: dict[Path, ast.Module | None],
+    seen: set[tuple[Path, str]],
+    max_depth: int,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    """Inspeciona um único alvo `ImportFrom` em busca do símbolo (direto ou aninhado)."""
+    target_file = resolve_import_from_module_path(repo_dir, current_file, import_node)
+    if target_file is None:
+        return None
+    target_tree = load_ast_module_cached(target_file, ast_cache)
+    if target_tree is None:
+        return None
+    mapped_qualname = f"{orig_name}.{suffix}" if suffix else orig_name
+    direct = find_ast_symbol(target_tree, mapped_qualname)
+    if direct is not None:
+        return direct
+    return find_reexported_ast_symbol(
+        target_tree,
+        mapped_qualname,
+        target_file,
+        repo_dir,
+        ast_cache,
+        visited=seen,
+        max_depth=max_depth - 1,
+    )
+
+def find_reexported_ast_symbol(
+    tree: ast.Module,
+    qualname: str,
+    current_file: Path,
+    repo_dir: Path,
+    ast_cache: dict[Path, ast.Module | None],
+    visited: set[tuple[Path, str]] | None = None,
+    max_depth: int = 5,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    """Segue re-exports explícitos `ast.ImportFrom` protegendo contra ciclos."""
+    parts = [part for part in qualname.split(".") if part]
+    state_key = (current_file.resolve(), qualname)
+    seen = visited if visited is not None else set()
+    if max_depth <= 0 or not parts or state_key in seen:
+        return None
+    seen.add(state_key)
+
+    top_name = parts[0]
+    suffix = ".".join(parts[1:])
+    for import_node, orig_name in match_import_from_alias(tree, top_name):
+        found = resolve_single_reexport_target(
+            import_node,
+            orig_name,
+            suffix,
+            current_file,
+            repo_dir,
+            ast_cache,
+            seen,
+            max_depth,
+        )
+        if found is not None:
+            return found
+    return None
+
+def resolve_ast_symbol(
+    tree: ast.Module,
+    qualname: str,
+    current_file: Path,
+    repo_dir: Path,
+    ast_cache: dict[Path, ast.Module | None],
+) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
+    """Resolve símbolo direto na AST ou via re-export explícito de fachada."""
+    direct = find_ast_symbol(tree, qualname)
+    if direct is not None:
+        return direct
+    return find_reexported_ast_symbol(tree, qualname, current_file, repo_dir, ast_cache)
 
 def normalize_type_annotation(ann_text: str | None) -> str | None:
     """Normaliza anotações de tipo para comparação AST determinística."""
@@ -291,7 +431,7 @@ def validate_single_ast_contract(
     if tree is None:
         return f"Arquivo ausente ou AST inválida para contrato: {contract.symbol}"
 
-    node = find_ast_symbol(tree, qualname)
+    node = resolve_ast_symbol(tree, qualname, target_file, repo_dir, ast_cache)
     if node is None:
         return f"Símbolo ausente na AST: {contract.symbol}"
 

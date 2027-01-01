@@ -20,6 +20,11 @@ on:
         required: false
         default: true
         type: boolean
+      fail_on_spokes_drift:
+        description: "Falhar o job quando houver drift de contratos em spokes acessíveis"
+        required: false
+        default: true
+        type: boolean
     secrets:
       BOT_APP_ID:
         description: "App ID da GitHub App do ecossistema (opcional; fallback para GITHUB_TOKEN)"
@@ -102,11 +107,10 @@ jobs:
 
       - name: Verificar Contratos e Drift Cross-Repo nos Spokes
         if: inputs.check_spokes_drift == true
-        # Business Rule: Verificação cross-repo de drift é diagnóstica no Step Summary quando um spoke não está acessível ao token.
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           HARNESS_STATE_REF: ${{ inputs.harness_state_ref }}
+          FAIL_ON_SPOKES_DRIFT: ${{ inputs.fail_on_spokes_drift }}
         run: |
           set -eo pipefail
           if [ ! -f "manifest.yaml" ]; then
@@ -125,6 +129,7 @@ jobs:
           SPOKE_ROOT="${RUNNER_TEMP}/cap_drift_spokes"
           rm -rf "$SPOKE_ROOT"
           mkdir -p "$SPOKE_ROOT"
+          DRIFT_ERRORS=0
           echo "## Cross-Repo Drift & Contracts" >> "$GITHUB_STEP_SUMMARY"
           while IFS= read -r repo_slug; do
             [ -z "$repo_slug" ] && continue
@@ -132,11 +137,16 @@ jobs:
             spoke_dir="${SPOKE_ROOT}/${repo_name}"
             # Business Rule: Ignora spokes inacessíveis ao token atual para registrar status dos demais.
             git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${repo_slug}.git" "$spoke_dir" || continue
-            # Business Rule: Registra falha de contrato/drift no resumo sem interromper os demais spokes.
+            # Business Rule: Registra falha de contrato/drift no resumo sem interromper os demais spokes; falha ao final se fail_on_spokes_drift=true.
             if uv run --no-project --with "$PKG_SPEC" harness cap verify-contracts --repo-dir "$spoke_dir" --spec-hub-dir . && \
                uv run --no-project --with "$PKG_SPEC" harness cap check-drift --repo-dir "$spoke_dir" --spec-hub-dir .; then
               echo "- ${repo_slug}: OK" >> "$GITHUB_STEP_SUMMARY"
             else
               echo "- ${repo_slug}: DRIFT_OR_CONTRACT_ERROR" >> "$GITHUB_STEP_SUMMARY"
+              DRIFT_ERRORS=$((DRIFT_ERRORS + 1))
             fi
           done <<< "$SPOKES"
+          if [ "$DRIFT_ERRORS" -gt 0 ] && [ "$FAIL_ON_SPOKES_DRIFT" = "true" ]; then
+            echo "Falha: ${DRIFT_ERRORS} spoke(s) apresentaram drift ou erro de contrato AST." >&2
+            exit 1
+          fi
