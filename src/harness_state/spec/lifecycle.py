@@ -42,6 +42,7 @@ from harness_state.spec.consolidation import (
     apply_consolidation_to_affected_capabilities,
     extract_ast_amendments_from_markdown,
     group_ast_amendments_by_capability,
+    materialize_added_requirement_file,
     replace_moved_capability_contract,
     update_capability_file_on_consolidation,
     update_requirement_contracts_for_moved_symbols,
@@ -126,13 +127,17 @@ __all__ = [
     "locate_repo_dir",
     "match_canonical_prompt",
     "match_repo_prompt_file",
+    "materialize_added_requirement_file",
     "merge_refined_spec",
+    "mirror_targets_wave",
     "normalize_proposal_prompt_names",
     "parse_affected_capabilities",
     "parse_execution_waves",
     "parse_optional_enum_field",
     "record_wave_completion",
+    "refresh_wave_lockfile_for_sibling_spoke",
     "refresh_wave_lockfile_status",
+    "refresh_wave_lockfiles_for_status",
     "render_markdown_with_frontmatter",
     "replace_moved_capability_contract",
     "resolve_canonical_prompt_for_item",
@@ -213,6 +218,33 @@ def write_wave_spec_lockfile(spoke_dir: Path, lockfile_data: dict[str, Any]) -> 
     return written
 
 
+def mirror_targets_wave(spoke_dir: Path, payload: dict[str, Any]) -> bool:
+    """Indica se o espelho `.harness/spec-lock.json` aponta para a onda do payload.
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+        payload: Lockfile da onda recém-atualizada.
+
+    Returns:
+        True quando o espelho está ausente/ilegível ou representa a mesma onda
+        (`change_id` e `wave`), evitando regredir o espelho ao congelar ondas antigas.
+    """
+    mirror_path = spoke_dir / ".harness" / "spec-lock.json"
+    if not mirror_path.is_file():
+        return True
+    try:
+        mirror = json.loads(mirror_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return True
+    if not isinstance(mirror, dict):
+        return True
+    same_change = str(mirror.get("change_id") or "") == str(
+        payload.get("change_id") or ""
+    )
+    same_wave = int(mirror.get("wave") or 0) == int(payload.get("wave") or 0)
+    return same_change and same_wave
+
+
 def refresh_wave_lockfile_status(
     spoke_dir: Path,
     change_id: str,
@@ -220,6 +252,9 @@ def refresh_wave_lockfile_status(
     wave_status: str,
 ) -> Path | None:
     """Revalida `wave_status` e `sha256` do lockfile de uma onda já emitida.
+
+    O espelho `.harness/spec-lock.json` só é atualizado quando já aponta para a
+    mesma onda, preservando-o apontando para a última onda emitida.
 
     Args:
         spoke_dir: Raiz local do repositório spoke.
@@ -239,8 +274,64 @@ def refresh_wave_lockfile_status(
     payload["wave_status"] = wave_status
     payload["sha256"] = compute_lockfile_sha256(payload)
     write_spec_lockfile(spoke_dir, payload, target_path=wave_path)
-    write_spec_lockfile(spoke_dir, payload)
+    if mirror_targets_wave(spoke_dir, payload):
+        write_spec_lockfile(spoke_dir, payload)
     return wave_path
+
+
+def refresh_wave_lockfiles_for_status(
+    spoke_dir: Path,
+    change_id: str,
+    waves: list[int],
+    wave_status: str,
+) -> list[Path]:
+    """Revalida `wave_status` e `sha256` dos lockfiles de múltiplas ondas emitidas.
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+        change_id: Identificador do Change Proposal.
+        waves: Números das ondas congeladas.
+        wave_status: Novo estado aplicado (ex.: `FROZEN`).
+
+    Returns:
+        Lista de lockfiles atualizados que já existiam no spoke.
+    """
+    updated: list[Path] = []
+    for wave in waves:
+        lock_path = refresh_wave_lockfile_status(
+            spoke_dir, change_id, wave, wave_status
+        )
+        if lock_path is not None:
+            updated.append(lock_path)
+    return updated
+
+
+def refresh_wave_lockfile_for_sibling_spoke(
+    spec_hub_dir: Path,
+    change_id: str,
+    wave: int,
+    repo: str,
+    wave_status: str,
+) -> Path | None:
+    """Revalida o lockfile da onda no spoke irmão do spec-hub, quando existir.
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub` (irmão dos spokes no workspace).
+        change_id: Identificador do Change Proposal.
+        wave: Número da onda congelada.
+        repo: Slug `owner/repo` do spoke que executou a onda.
+        wave_status: Novo estado aplicado à onda.
+
+    Returns:
+        Caminho do lockfile atualizado ou None quando o spoke/lockfile não existe.
+    """
+    repo_name = str(repo).split("/")[-1].strip()
+    if not repo_name:
+        return None
+    spoke_dir = spec_hub_dir.parent / repo_name
+    if not spoke_dir.is_dir():
+        return None
+    return refresh_wave_lockfile_status(spoke_dir, change_id, wave, wave_status)
 
 
 def build_requirement_owners(spec_hub_dir: Path) -> dict[str, str]:
@@ -581,6 +672,13 @@ def record_wave_completion(
     change_path.write_text(render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8")
 
     change_id = str(frontmatter.get("change_id") or change_path.stem)
+    refresh_wave_lockfile_for_sibling_spoke(
+        spec_hub_dir=spec_hub_dir,
+        change_id=change_id,
+        wave=wave_number,
+        repo=str(target_wave.get("repo") or ""),
+        wave_status="FROZEN",
+    )
     all_done = all(
         str(item.get("status", "")).upper() in COMPLETED_WAVE_STATES
         for item in waves_raw
