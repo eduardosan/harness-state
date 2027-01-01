@@ -16,6 +16,9 @@ remanesceram após o BUG-001:
 4. `consolidate_change_proposal` precisa materializar o arquivo `REQ-*.md` de
    requisitos adicionados (`ADD_REQ`) em vez de deixar wikilink órfão na
    capability consolidada.
+5. O fechamento de um BUG de onda única (`finish_bug_proposal` no caminho de
+   consolidação final) precisa congelar o lockfile autoritativo da onda no
+   spoke — hoje o artefato permanece `wave_status: PENDING` após consolidar.
 
 Todos os testes são herméticos (tmp_path, sem rede e sem GitHub CLI).
 """
@@ -330,6 +333,37 @@ def approve_gate2(change_path: Path, hub_dir: Path, workspace_root: Path) -> dic
     )
 
 
+def finish_bug_at_wave(
+    bug_path: Path,
+    hub_dir: Path,
+    spoke_dir: Path,
+    wave_number: int,
+) -> dict:
+    """Finaliza o BUG informado na onda indicada com RCA preenchida.
+
+    Args:
+        bug_path: Caminho do `BUG-*.md` em `changes/active/`.
+        hub_dir: Raiz do spec-hub.
+        spoke_dir: Raiz local do spoke onde o fix foi implementado.
+        wave_number: Onda concluída pelo fechamento do bug.
+
+    Returns:
+        Payload retornado por `finish_bug_proposal`.
+    """
+    return finish_bug_proposal(
+        bug_path=bug_path,
+        spec_hub_dir=hub_dir,
+        repo_dir=spoke_dir,
+        escape_stage=EscapeStage.TEST_GAP,
+        ishikawa_axis="Medição/Testes",
+        root_cause_category="wave_state_not_propagated",
+        proposed_prevention="Propagar wave_status FROZEN ao lockfile no ciclo de bug.",
+        wave_number=wave_number,
+        promote_prompts=False,
+        emit_es_telemetry=False,
+    )
+
+
 @pytest.mark.spec("REQ-LC-02")
 @pytest.mark.bug("BUG-002")
 def test_run_change_wave_preserves_gate2_lockfile_provenance(tmp_path: Path) -> None:
@@ -418,18 +452,7 @@ def test_finish_bug_proposal_refreshes_frozen_wave_lockfile(tmp_path: Path) -> N
     before = read_lock(lock_path)
     assert before["wave_status"] == "PENDING"
 
-    outcome = finish_bug_proposal(
-        bug_path=bug_path,
-        spec_hub_dir=hub_dir,
-        repo_dir=spoke_dir,
-        escape_stage=EscapeStage.TEST_GAP,
-        ishikawa_axis="Medição/Testes",
-        root_cause_category="wave_state_not_propagated",
-        proposed_prevention="Propagar wave_status FROZEN ao lockfile no ciclo de bug.",
-        wave_number=1,
-        promote_prompts=False,
-        emit_es_telemetry=False,
-    )
+    outcome = finish_bug_at_wave(bug_path, hub_dir, spoke_dir, 1)
 
     assert outcome["wave_status"] == "FROZEN"
     assert outcome["consolidated"] is False
@@ -505,4 +528,39 @@ def test_freezing_earlier_wave_does_not_regress_spec_lock_mirror(
     mirror = read_lock(mirror_path)
     assert mirror["wave"] == 2
     assert mirror["wave_status"] == "PENDING"
+    assert mirror["sha256"] == compute_lockfile_sha256(mirror)
+
+
+@pytest.mark.spec("REQ-BL-01")
+@pytest.mark.bug("BUG-002")
+def test_finish_single_wave_bug_proposal_freezes_lockfile_on_consolidation(
+    tmp_path: Path,
+) -> None:
+    """Business Rule: o fechamento de um BUG de onda única (`finish_bug_proposal` no caminho de consolidação final) deve congelar o lockfile autoritativo da onda no spoke com `wave_status: FROZEN` e `sha256` revalidado, em paridade com `finish_change_wave` — o artefato não pode permanecer `PENDING` após a consolidação."""
+    hub_dir, spoke_dir = build_bug_spoke(tmp_path)
+    bug_path = create_bug_proposal(
+        title="Lockfile da onda única permanece PENDING após consolidar o bug",
+        primary_capability="spec-lifecycle",
+        classification=BugClassification.TYPE_A_VIOLATION,
+        spec_hub_dir=hub_dir,
+        req_ids=["REQ-LC-02"],
+        execution_waves=[build_wave(1)],
+    )
+    approve_gate2(bug_path, hub_dir, tmp_path)
+    change_id = load_change_proposal(bug_path).change_id
+    lock_path = wave_lock_path(spoke_dir, change_id, 1)
+    before = read_lock(lock_path)
+    assert before["wave_status"] == "PENDING"
+
+    outcome = finish_bug_at_wave(bug_path, hub_dir, spoke_dir, 1)
+
+    assert outcome["consolidated"] is True
+    after = read_lock(lock_path)
+    assert after["wave_status"] == "FROZEN"
+    assert after["sha256"] == compute_lockfile_sha256(after)
+    assert after["sha256"] != before["sha256"]
+
+    mirror = read_lock(mirror_lock_path(spoke_dir))
+    assert mirror["wave"] == 1
+    assert mirror["wave_status"] == "FROZEN"
     assert mirror["sha256"] == compute_lockfile_sha256(mirror)
