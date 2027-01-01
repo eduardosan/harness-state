@@ -40,15 +40,18 @@ from harness_state.sensors.drift_sensor import (
 )
 from harness_state.spec.lifecycle import (
     COMPLETED_WAVE_STATES,
+    collect_orphan_requirements,
     enrich_spec_lockfile,
     extract_ast_amendments_from_markdown,
     extract_yaml_frontmatter,
     generate_spec_lockfile,
     load_change_proposal,
+    parse_execution_waves,
     record_wave_completion,
+    refresh_wave_lockfile_status,
     render_markdown_with_frontmatter,
     unblock_ready_waves,
-    write_spec_lockfile,
+    write_wave_spec_lockfile,
 )
 from harness_state.spec.wave_pr import ensure_wave_branch, publish_wave_pr
 from harness_state.workspace_sync import sync_workspace_context
@@ -130,7 +133,23 @@ def write_wave_lockfile(
     spec_hub_repo: str = "",
     spec_hub_sha: str = "",
 ) -> Path | None:
-    """Gera, enriquece e persiste `.harness/spec-lock.json` quando o spoke existir."""
+    """Gera, enriquece e persiste o lockfile da onda no spoke existente.
+
+    O lockfile autoritativo é gravado em
+    `.harness/spec-locks/<change-id>-w<N>.json`; `.harness/spec-lock.json`
+    permanece como espelho read-only da última onda emitida.
+
+    Args:
+        proposal: Change Proposal em execução.
+        wave: Onda composta atribuída ao spoke.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        workspace_root: Raiz do workspace com os spokes locais.
+        spec_hub_repo: Slug `owner/repo` do spec-hub.
+        spec_hub_sha: Commit SHA imutável (auto-resolvido quando vazio).
+
+    Returns:
+        Caminho do lockfile por onda ou None quando o spoke não existe localmente.
+    """
     spoke_dir = resolve_spoke_dir_for_wave(wave, workspace_root)
     if not spoke_dir.is_dir():
         return None
@@ -141,7 +160,34 @@ def write_wave_lockfile(
         spec_hub_dir=spec_hub_dir,
         spec_hub_repo=spec_hub_repo,
     )
-    return write_spec_lockfile(spoke_dir, enriched)
+    return write_wave_spec_lockfile(spoke_dir, enriched)
+
+
+def refresh_frozen_wave_lockfile(
+    proposal: ChangeProposal,
+    wave: ExecutionWave,
+    wave_status: str,
+    workspace_root: Path | None,
+) -> Path | None:
+    """Atualiza o lockfile já emitido da onda congelada quando há workspace local.
+
+    Args:
+        proposal: Change Proposal em fechamento.
+        wave: Onda recém-congelada.
+        wave_status: Novo estado da onda (`FROZEN`).
+        workspace_root: Raiz do workspace com os spokes locais.
+
+    Returns:
+        Caminho do lockfile atualizado ou None quando não aplicável.
+    """
+    if workspace_root is None:
+        return None
+    return refresh_wave_lockfile_status(
+        spoke_dir=resolve_spoke_dir_for_wave(wave, workspace_root),
+        change_id=proposal.change_id,
+        wave=wave.wave,
+        wave_status=wave_status,
+    )
 
 
 async def save_change_with_store_lifecycle(
@@ -263,6 +309,36 @@ def check_wave_release_gate(
     )
 
 
+def validate_gate2_requirements(
+    waves_raw: Any,
+    change_path: Path,
+    spec_hub_dir: Path,
+) -> dict[str, list[int]]:
+    """Valida que nenhuma onda não concluída declara REQ-ID órfão.
+
+    Args:
+        waves_raw: Lista bruta de ondas do frontmatter (já desbloqueada em memória).
+        change_path: Caminho do Change Proposal avaliado.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+
+    Returns:
+        Mapa vazio quando todas as ondas estão sadias.
+
+    Raises:
+        ValueError: Quando há REQ-ID inexistente no catálogo ou de outra capability.
+    """
+    orphan_reqs = collect_orphan_requirements(
+        parse_execution_waves(waves_raw), spec_hub_dir
+    )
+    if orphan_reqs:
+        raise ValueError(
+            f"Gate 2 recusado para {change_path.name}: REQ-IDs órfãos detectados "
+            f"{sorted(orphan_reqs)} (inexistentes no catálogo do spec-hub ou "
+            "pertencentes a outra capability). Corrija as ondas antes de aprovar."
+        )
+    return orphan_reqs
+
+
 def approve_change_proposal(
     change_path: Path,
     spec_hub_dir: Path,
@@ -271,13 +347,31 @@ def approve_change_proposal(
     spec_hub_sha: str = "",
     state_store: Any | None = None,
 ) -> dict[str, Any]:
-    """Aprova um `ChangeProposal` (Gate 2), desbloqueia ondas e emite lockfiles."""
+    """Aprova um `ChangeProposal` (Gate 2), desbloqueia ondas e emite lockfiles por onda.
+
+    Args:
+        change_path: Caminho do Change Proposal em `changes/active/`.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        workspace_root: Raiz do workspace com os spokes locais.
+        spec_hub_repo: Slug `owner/repo` do spec-hub.
+        spec_hub_sha: Commit SHA imutável (auto-resolvido quando vazio).
+        state_store: `StateStoreProtocol` opcional para sincronizar o Change.
+
+    Returns:
+        Dicionário com `change_id`, `status`, `spec_hub_sha`, `active_waves`,
+        `lockfiles_written`, `orphan_reqs` e `redis_synced`.
+
+    Raises:
+        ValueError: Quando alguma onda não concluída referencia REQ-ID órfão; o
+            Change Proposal permanece em `DRAFT` e nenhum lockfile é emitido.
+    """
     frontmatter, body = extract_yaml_frontmatter(change_path.read_text(encoding="utf-8"))
-    frontmatter["status"] = "APPROVED"
     waves_raw = frontmatter.get("execution_waves", [])
     if isinstance(waves_raw, list):
         unblock_ready_waves(waves_raw)
         frontmatter["execution_waves"] = waves_raw
+    orphan_reqs = validate_gate2_requirements(waves_raw, change_path, spec_hub_dir)
+    frontmatter["status"] = "APPROVED"
     change_path.write_text(
         render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8"
     )
@@ -312,6 +406,7 @@ def approve_change_proposal(
         "spec_hub_sha": resolved_sha,
         "active_waves": [wave.wave for wave in active_waves],
         "lockfiles_written": lockfiles_written,
+        "orphan_reqs": orphan_reqs,
         "redis_synced": redis_synced,
     }
 
@@ -889,6 +984,12 @@ def finish_change_wave(
             )
 
     outcome = record_wave_completion(change_path, wave.wave, spec_hub_dir)
+    refresh_frozen_wave_lockfile(
+        proposal=proposal,
+        wave=wave,
+        wave_status=outcome.wave_status,
+        workspace_root=workspace_root,
+    )
     if state_store is not None and hasattr(state_store, "update_change_wave"):
         ecosystem = resolve_hub_ecosystem(spec_hub_dir)
         run_coroutine_sync_safe(
