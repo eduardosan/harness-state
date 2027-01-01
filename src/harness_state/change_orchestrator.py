@@ -49,6 +49,7 @@ from harness_state.spec.lifecycle import (
     unblock_ready_waves,
     write_spec_lockfile,
 )
+from harness_state.spec.wave_pr import ensure_wave_branch, publish_wave_pr
 from harness_state.workspace_sync import sync_workspace_context
 
 
@@ -417,6 +418,65 @@ def describe_restricted_repos(
     )
 
 
+def prepare_wave_branch_if_enabled(
+    spoke_dir: Path,
+    branch: str,
+    live_execution: bool,
+    branch_preparer: Callable[[Path, str], tuple[bool, str]] | None = None,
+) -> tuple[bool, str]:
+    """Prepara a branch da onda quando execução live ou callback estiver ativo.
+
+    Args:
+        spoke_dir: Diretório local do repositório spoke.
+        branch: Nome da branch dedicada à onda.
+        live_execution: Indica se a execução real está habilitada.
+        branch_preparer: Callback opcional para preparação da branch.
+
+    Returns:
+        Tupla ``(ok, error)`` com o resultado da preparação.
+    """
+    if not (live_execution or branch_preparer is not None) or not spoke_dir.is_dir():
+        return True, ""
+    preparer = branch_preparer or ensure_wave_branch
+    return preparer(spoke_dir, branch)
+
+
+def publish_wave_pr_if_enabled(
+    spoke_dir: Path,
+    proposal: ChangeProposal,
+    wave: ExecutionWave,
+    branch: str,
+    exit_code: int,
+    live_execution: bool,
+    pr_publisher: (
+        Callable[[Path, ChangeProposal, ExecutionWave, str], tuple[str, str]] | None
+    ) = None,
+) -> tuple[str, str]:
+    """Publica o PR da onda quando o runner concluir com sucesso e estiver habilitado.
+
+    Args:
+        spoke_dir: Diretório local do repositório spoke.
+        proposal: Proposta de mudança em execução.
+        wave: Onda executada.
+        branch: Branch publicada da onda.
+        exit_code: Código de retorno do runner da onda.
+        live_execution: Indica se a execução real está habilitada.
+        pr_publisher: Callback opcional para publicação do Pull Request.
+
+    Returns:
+        Tupla ``(pr_url, pr_error)``.
+    """
+    should_publish = (
+        exit_code == 0
+        and (live_execution or pr_publisher is not None)
+        and spoke_dir.is_dir()
+    )
+    if not should_publish:
+        return "", ""
+    publisher = pr_publisher or publish_wave_pr
+    return publisher(spoke_dir, proposal, wave, branch)
+
+
 def run_change_wave(
     change_path: Path,
     spec_hub_dir: Path,
@@ -430,6 +490,10 @@ def run_change_wave(
     prompt_fetcher: Callable[[str], tuple[str, int]] | None = None,
     allow_upstream_fork: bool = False,
     sync_workspace: bool = True,
+    branch_preparer: Callable[[Path, str], tuple[bool, str]] | None = None,
+    pr_publisher: (
+        Callable[[Path, ChangeProposal, ExecutionWave, str], tuple[str, str]] | None
+    ) = None,
 ) -> dict[str, Any]:
     """Executa uma onda aprovada de `ChangeProposal` com lockfile, release_gate e runner MCP."""
     proposal = load_change_proposal(change_path)
@@ -531,6 +595,22 @@ def run_change_wave(
         active_runner.attach_mcp_server(create_mcp_server(spec_hub_dir, workspace_root))
 
     branch = f"change/{proposal.change_id.lower()}-w{wave.wave}"
+    branch_ok, branch_err = prepare_wave_branch_if_enabled(
+        spoke_dir=spoke_dir,
+        branch=branch,
+        live_execution=live_execution,
+        branch_preparer=branch_preparer,
+    )
+    if not branch_ok:
+        return {
+            "change_id": proposal.change_id,
+            "wave": wave.wave,
+            "repo": wave.repo,
+            "branch": branch,
+            "blocked": True,
+            "gate_waiting": f"Falha ao preparar branch '{branch}': {branch_err}",
+        }
+
     subtask = SubTask(
         id=f"{proposal.change_id}-W{wave.wave}",
         repo=wave.repo,
@@ -544,13 +624,25 @@ def run_change_wave(
             spoke_dir=spoke_dir,
         )
     )
+    pr_url, pr_error = publish_wave_pr_if_enabled(
+        spoke_dir=spoke_dir,
+        proposal=proposal,
+        wave=wave,
+        branch=branch,
+        exit_code=exit_code,
+        live_execution=live_execution,
+        pr_publisher=pr_publisher,
+    )
 
     return {
         "change_id": proposal.change_id,
         "wave": wave.wave,
         "repo": wave.repo,
+        "branch": branch,
         "exit_code": exit_code,
         "output": output,
+        "pr_url": pr_url,
+        "pr_error": pr_error,
         "lockfile_path": str(lockfile_path) if lockfile_path is not None else "",
         "langfuse_synced_prompts": prompt_sync["synced"],
         "pending_baseline_repos": find_pending_baseline_repo_names(
