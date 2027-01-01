@@ -8,9 +8,11 @@ ferramentas de auditoria e conformidade.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -73,6 +75,64 @@ class RoleStepResult:
     brief: str
     output: str
     skipped: bool = False
+
+
+def git_capture(repo: Path, args: list[str]) -> str | None:
+    """Executa um comando git read-only no `repo` e retorna `stdout`, ou `None`.
+
+    Args:
+        repo: Diretório do repositório git.
+        args: Argumentos passados ao binário `git`.
+
+    Returns:
+        Texto de `stdout` quando o comando retorna 0, senão `None`.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return completed.stdout
+
+
+def snapshot_spoke_state(spoke_dir: Path) -> str | None:
+    """Fotografa o estado git do spoke para detectar artefato produzido.
+
+    Combina `HEAD`, `status --porcelain=v1 -uall`, `diff HEAD --binary` e o
+    conteúdo dos arquivos não rastreados em um único digest SHA-256.
+
+    Args:
+        spoke_dir: Diretório raiz do spoke.
+
+    Returns:
+        Digest SHA-256 do estado, ou `None` quando o spoke não é auditável.
+    """
+    head = git_capture(spoke_dir, ["rev-parse", "HEAD"])
+    status = git_capture(
+        spoke_dir, ["status", "--porcelain=v1", "--untracked-files=all"]
+    )
+    diff = git_capture(spoke_dir, ["diff", "HEAD", "--binary", "--no-color"])
+    if head is None or status is None or diff is None:
+        return None
+    digest = hashlib.sha256()
+    digest.update(head.encode("utf-8"))
+    digest.update(status.encode("utf-8"))
+    digest.update(diff.encode("utf-8"))
+    for line in status.splitlines():
+        if not line.startswith("?? "):
+            continue
+        pointer = spoke_dir / line[3:].strip()
+        if pointer.is_file():
+            digest.update(str(line[3:].strip()).encode("utf-8"))
+            digest.update(pointer.read_bytes())
+    return digest.hexdigest()
 
 
 def build_change_from_task(task: SubTask, spec_path: Path) -> ChangeProposal:
@@ -298,6 +358,7 @@ class PydanticCoderRunner:
         self.enforce_fail_first = enforce_fail_first
         self.pytest_runner = pytest_runner
         self._last_pipeline_passed: bool = True
+        self._last_gate_failures: list[str] = []
 
     def attach_mcp_server(self, mcp_server: Any) -> None:
         """Conecta uma instância de `HarnessMCPServer` in-process ao runner."""
@@ -533,6 +594,58 @@ class PydanticCoderRunner:
                     req_ids.append(cleaned)
         return req_ids
 
+    def _check_deliverable_gate(
+        self,
+        req_ids: list[str],
+        baseline_snapshot: str | None,
+        spoke_dir: Path,
+    ) -> bool:
+        """Exige artefato rastreável (delta no spoke git) quando a onda tem requisitos.
+
+        Args:
+            req_ids: Requisitos extraídos do `ChangeProposal` (vazio = gate inerte).
+            baseline_snapshot: Snapshot capturado antes da execução dos papéis.
+            spoke_dir: Diretório raiz do spoke.
+
+        Returns:
+            True quando não há requisitos ou houve delta; False caso contrário.
+        """
+        if not req_ids:
+            return True
+        if baseline_snapshot is None:
+            self._last_gate_failures.append(
+                "deliverable: spoke git não auditável; artefato não comprovável"
+            )
+            return False
+        final_snapshot = snapshot_spoke_state(spoke_dir)
+        if final_snapshot is None:
+            self._last_gate_failures.append(
+                "deliverable: snapshot final do spoke git indisponível"
+            )
+            return False
+        if final_snapshot == baseline_snapshot:
+            self._last_gate_failures.append(
+                "deliverable: nenhum arquivo/diff produzido pela onda"
+            )
+            return False
+        return True
+
+    def _needs_test_engineer(self, req_ids: list[str]) -> bool:
+        """Indica se o `TEST_ENGINEER` deve anteceder o `CODER` na rodada."""
+        return self.include_test_engineer or (self.enforce_fail_first and bool(req_ids))
+
+    def _record_gate_failures(
+        self, red_ok: bool, sensors_ok: bool, green_ok: bool
+    ) -> None:
+        """Registra no ledger os gates Fail-First/Sensores reprovados."""
+        for name, ok in (
+            ("fail_first_red", red_ok),
+            ("sensors", sensors_ok),
+            ("fail_first_green", green_ok),
+        ):
+            if not ok:
+                self._last_gate_failures.append(name)
+
     def _run_fail_first_red_gate(
         self,
         change: ChangeProposal,
@@ -731,6 +844,9 @@ class PydanticCoderRunner:
         change = build_change_from_task(task, spec_path)
         target_files = [spec_path] if spec_path.is_file() else []
         results: list[RoleStepResult] = []
+        self._last_gate_failures = []
+        req_ids = self._extract_change_req_ids(change)
+        baseline_snapshot = snapshot_spoke_state(spoke_dir) if req_ids else None
 
         if change.change_type == "bug" or feedback.strip():
             results.append(
@@ -744,8 +860,7 @@ class PydanticCoderRunner:
                 )
             )
 
-        req_ids = self._extract_change_req_ids(change)
-        if self.include_test_engineer or (self.enforce_fail_first and req_ids):
+        if self._needs_test_engineer(req_ids):
             results.append(
                 self._invoke_role(
                     AgentRole.TEST_ENGINEER, change, spoke_dir, diff, target_files
@@ -764,7 +879,13 @@ class PydanticCoderRunner:
         green_ok = self._run_fail_first_green_gate(
             change, spoke_dir, diff, target_files, req_ids, results
         )
-        self._last_pipeline_passed = red_ok and sensors_ok and green_ok
+        deliverable_ok = self._check_deliverable_gate(
+            req_ids, baseline_snapshot, spoke_dir
+        )
+        self._record_gate_failures(red_ok, sensors_ok, green_ok)
+        self._last_pipeline_passed = (
+            red_ok and sensors_ok and green_ok and deliverable_ok
+        )
 
         mod_decision = evaluate_modularity_review_trigger(
             diff=diff,
@@ -781,6 +902,8 @@ class PydanticCoderRunner:
                 mod_decision.report,
                 results,
             )
+            if not mod_ok:
+                self._last_gate_failures.append("modularity_review")
             self._last_pipeline_passed = self._last_pipeline_passed and mod_ok
 
         decision = evaluate_idiom_review_trigger(
@@ -851,6 +974,9 @@ class PydanticCoderRunner:
             f"[PydanticCoderRunner] Tarefa {task.id} em {task.repo} "
             f"executada via papéis [{executed_roles}]."
         )
+        if self._last_gate_failures:
+            failed = "; ".join(self._last_gate_failures)
+            summary = f"{summary} [gates reprovados: {failed}]"
         exit_code = 0 if self._last_pipeline_passed else 1
         return exit_code, summary
 
