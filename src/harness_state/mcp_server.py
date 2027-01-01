@@ -51,6 +51,7 @@ from harness_state.sensors.drift_sensor import (
     has_matching_repo_owner,
 )
 from harness_state.sensors.modularity_sensor import analyze_diff_modularity
+from harness_state.sensors.obsidian_sensor import resolve_obsidian_link_target
 from harness_state.spec.code_to_spec import sync_code_to_spec
 from harness_state.spec.discovery import SpecDiscoveryEngine
 from harness_state.spec.lifecycle import (
@@ -452,10 +453,36 @@ class HarnessMCPServer:
             "target_req_ids": req_matches,
         }
 
+    def _resolve_spec_hub_path(self, raw_path: str) -> Path:
+        """Resolve caminho relativo ou ID curto contra ``self.spec_hub_dir``.
+
+        Args:
+            raw_path: Caminho absoluto, caminho relativo ao spec-hub ou ID curto
+                (ex.: ``CHG-018``).
+
+        Returns:
+            Caminho resolvido para o arquivo de proposta no spec-hub.
+        """
+        candidate = Path(raw_path.strip())
+        if candidate.is_absolute():
+            return candidate
+        hub_resolved = self.spec_hub_dir.resolve()
+        hub_candidate = (self.spec_hub_dir / candidate).resolve()
+        if hub_candidate.is_relative_to(hub_resolved) and hub_candidate.is_file():
+            return hub_candidate
+        resolved_link = resolve_obsidian_link_target(raw_path, self.spec_hub_dir)
+        if resolved_link is not None:
+            return resolved_link
+        if not hub_candidate.is_relative_to(hub_resolved):
+            raise ValueError(f"Caminho fora do spec-hub: {raw_path}")
+        return hub_candidate
+
     def _tool_get_role_brief(self, args: dict[str, Any]) -> dict[str, Any]:
         """Constrói o brief isolado para um papel multi-agente."""
         role = AgentRole(str(args["role"]).lower())
-        change = load_change_proposal(Path(str(args["change_path"])))
+        change = load_change_proposal(
+            self._resolve_spec_hub_path(str(args["change_path"]))
+        )
         target_files = [Path(str(p)) for p in args.get("target_files", [])]
         diff = str(args.get("diff") or "")
         language = str(args.get("language") or "python")
@@ -543,7 +570,7 @@ class HarnessMCPServer:
         repo_dir = Path(str(args["repo_dir"]))
         change_path_raw = args.get("change_path")
         active_change = (
-            load_change_proposal(Path(str(change_path_raw)))
+            load_change_proposal(self._resolve_spec_hub_path(str(change_path_raw)))
             if change_path_raw
             else None
         )
@@ -577,7 +604,11 @@ class HarnessMCPServer:
         if repo_dir_raw:
             repo_dir = Path(str(repo_dir_raw))
             change_path_raw = args.get("change_path")
-            existing_change = Path(str(change_path_raw)) if change_path_raw else None
+            existing_change = (
+                self._resolve_spec_hub_path(str(change_path_raw))
+                if change_path_raw
+                else None
+            )
             changed_files = (
                 get_git_changed_python_files(repo_dir)
                 if bool(args.get("diff_only", False))
@@ -613,7 +644,7 @@ class HarnessMCPServer:
 
     def _tool_advance_gate(self, args: dict[str, Any]) -> dict[str, Any]:
         """Avança o estado de uma onda no Change Proposal."""
-        change_path = Path(str(args["change_path"]))
+        change_path = self._resolve_spec_hub_path(str(args["change_path"]))
         wave_number = int(args["wave_number"])
         outcome = record_wave_completion(change_path, wave_number, self.spec_hub_dir)
         return {

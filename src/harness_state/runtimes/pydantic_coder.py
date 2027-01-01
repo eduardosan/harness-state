@@ -31,6 +31,7 @@ from harness_state.runtimes.coder_prompts import (
 from harness_state.runtimes.llm_tiers import (
     LLMTierSpec,
     build_tier_pydantic_model,
+    is_failover_eligible_llm_error,
     resolve_llm_tier_chain,
     run_agent_sync_safe,
 )
@@ -380,6 +381,8 @@ class WorkspaceToolAdapter:
             return f"ERRO: {exc}"
         except json.JSONDecodeError as exc:
             return f"ERRO: argumentos JSON inválidos para '{tool_name}': {exc}"
+        except FileNotFoundError as exc:
+            return f"ERRO: {exc}"
         except ValueError as exc:
             return f"ERRO: {exc}"
         return json.dumps(result, ensure_ascii=False)
@@ -480,6 +483,31 @@ class PydanticCoderRunner:
             run_agent_sync_safe(agent, user_prompt, usage_limits=usage_limits).output
         )
 
+    def _resolve_tier_brief(
+        self,
+        tier: LLMTierSpec,
+        base_brief: str,
+        role: AgentRole,
+        spoke_dir: Path,
+        change: ChangeProposal | None,
+        diff: str,
+        target_files: list[Path] | None,
+        extra_feedback: str,
+    ) -> str:
+        """Retorna o brief adequado ao tier, compactando apenas no fallback Ollama."""
+        if not tier.is_ollama_fallback or change is None:
+            return base_brief
+        repo_dir = spoke_dir if spoke_dir.is_dir() else None
+        return self._build_role_brief(
+            role,
+            change,
+            diff,
+            target_files or [],
+            extra_feedback=extra_feedback,
+            active_provider="ollama",
+            repo_dir=repo_dir,
+        )
+
     def _run_pydantic_ai_role(
         self,
         role: AgentRole,
@@ -520,17 +548,16 @@ class PydanticCoderRunner:
         )
         last_error: Exception | None = None
         for tier in tiers:
-            tier_brief = brief
-            if tier.is_ollama_fallback and change is not None:
-                tier_brief = self._build_role_brief(
-                    role,
-                    change,
-                    diff,
-                    target_files or [],
-                    extra_feedback=extra_feedback,
-                    active_provider="ollama",
-                    repo_dir=spoke_dir if spoke_dir.is_dir() else None,
-                )
+            tier_brief = self._resolve_tier_brief(
+                tier,
+                brief,
+                role,
+                spoke_dir,
+                change,
+                diff,
+                target_files,
+                extra_feedback,
+            )
             tier_label = format_tier_label(tier)
             emit_live_progress(
                 f"🤖 Tier {tier_label} executando {role.value}...",
@@ -547,7 +574,9 @@ class PydanticCoderRunner:
                     enabled=self.live_execution,
                 )
                 return output
-            except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
+            except Exception as exc:
+                if not is_failover_eligible_llm_error(exc):
+                    raise
                 last_error = exc
                 detail = " ".join(str(exc).split())[:200]
                 emit_live_progress(

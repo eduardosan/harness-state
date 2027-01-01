@@ -169,13 +169,13 @@ def test_run_pydantic_ai_role_failure_progress_reports_exception_detail_without_
         ),
         patch(
             "harness_state.runtimes.pydantic_coder.build_tier_pydantic_model",
-            side_effect=KeyError("missing_field"),
+            side_effect=TimeoutError("provider timed out"),
         ),
         pytest.raises(RuntimeError),
     ):
         runner._run_pydantic_ai_role(AgentRole.CODER, "brief", tmp_path)
 
     stderr_output = capsys.readouterr().err
-    assert "KeyError" in stderr_output
-    assert "missing_field" in stderr_output
+    assert "TimeoutError" in stderr_output
+    assert "provider timed out" in stderr_output
     assert "openrouter/openrouter/free" not in stderr_output
