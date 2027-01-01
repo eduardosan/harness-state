@@ -1,5 +1,6 @@
 """Fachada pública do ciclo de vida SDD, contratos de mudança e consolidação de specs."""
 
+import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,6 +10,7 @@ from harness_state.capabilities import (
     build_catalog,
     generate_obsidian_base,
     load_all_capability_nodes,
+    load_all_requirements,
     strip_wikilink,
 )
 from harness_state.models import AffectedCapability, ChangeProposal, ExecutionWave
@@ -84,6 +86,7 @@ __all__ = [
     "BUG_ID_REGEX",
     "CHANGE_ID_REGEX",
     "COMPLETED_WAVE_STATES",
+    "LOCKFILES_DIR_NAME",
     "SPEC_ID_REGEX",
     "UBIQUITOUS_TERM_PATTERN",
     "SpecRefineOutcome",
@@ -93,7 +96,9 @@ __all__ = [
     "approve_spec",
     "auto_compute_change_waves",
     "build_change_frontmatter",
+    "build_requirement_owners",
     "build_spec_refine_prompt",
+    "collect_orphan_requirements",
     "collect_upstream_contracts_sha",
     "compute_lockfile_sha256",
     "consolidate_change_proposal",
@@ -109,6 +114,7 @@ __all__ = [
     "extract_yaml_frontmatter",
     "find_capability_file",
     "find_matching_suffix_prompt",
+    "find_orphan_requirements",
     "find_relative_prompt_file",
     "generate_spec_lockfile",
     "get_default_template_path",
@@ -126,6 +132,7 @@ __all__ = [
     "parse_execution_waves",
     "parse_optional_enum_field",
     "record_wave_completion",
+    "refresh_wave_lockfile_status",
     "render_markdown_with_frontmatter",
     "replace_moved_capability_contract",
     "resolve_canonical_prompt_for_item",
@@ -144,8 +151,12 @@ __all__ = [
     "upsert_capability_code_owner",
     "upsert_capability_contract",
     "validate_spec_feasibility",
+    "wave_lockfile_path",
     "write_spec_lockfile",
+    "write_wave_spec_lockfile",
 ]
+
+LOCKFILES_DIR_NAME = "spec-locks"
 
 
 @dataclass(slots=True)
@@ -161,6 +172,153 @@ class WaveCompletionOutcome:
     should_close_origin_issue: bool
     unblocked_waves: list[int] = field(default_factory=list)
     updated_paths: list[Path] = field(default_factory=list)
+
+
+def wave_lockfile_path(spoke_dir: Path, change_id: str, wave: int) -> Path:
+    """Resolve o caminho autoritativo do lockfile de uma onda no spoke.
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+        change_id: Identificador do Change Proposal (ex.: `BUG-001`).
+        wave: Número da onda.
+
+    Returns:
+        Caminho `.harness/spec-locks/<change-id>-w<N>.json`.
+    """
+    file_name = f"{change_id.strip().lower()}-w{wave}.json"
+    return spoke_dir / ".harness" / LOCKFILES_DIR_NAME / file_name
+
+
+def write_wave_spec_lockfile(spoke_dir: Path, lockfile_data: dict[str, Any]) -> Path:
+    """Persiste o lockfile da onda em `.harness/spec-locks/` e atualiza o espelho.
+
+    O arquivo por onda (<change-id>-w<N>.json) é a fonte autoritativa e nunca
+    sobrescreve ondas anteriores; `.harness/spec-lock.json` permanece como espelho
+    read-only da última onda emitida (compatibilidade retroativa).
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+        lockfile_data: Payload enriquecido contendo `change_id` e `wave`.
+
+    Returns:
+        Caminho do lockfile por onda gravado.
+    """
+    wave_path = wave_lockfile_path(
+        spoke_dir=spoke_dir,
+        change_id=str(lockfile_data.get("change_id") or "change"),
+        wave=int(lockfile_data.get("wave") or 0),
+    )
+    written = write_spec_lockfile(spoke_dir, lockfile_data, target_path=wave_path)
+    write_spec_lockfile(spoke_dir, lockfile_data)
+    return written
+
+
+def refresh_wave_lockfile_status(
+    spoke_dir: Path,
+    change_id: str,
+    wave: int,
+    wave_status: str,
+) -> Path | None:
+    """Revalida `wave_status` e `sha256` do lockfile de uma onda já emitida.
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+        change_id: Identificador do Change Proposal.
+        wave: Número da onda congelada.
+        wave_status: Novo estado da onda (ex.: `FROZEN`).
+
+    Returns:
+        Caminho do lockfile atualizado ou None quando o lockfile ainda não existe.
+    """
+    wave_path = wave_lockfile_path(spoke_dir, change_id, wave)
+    if not wave_path.is_file():
+        return None
+    payload = json.loads(wave_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        return None
+    payload["wave_status"] = wave_status
+    payload["sha256"] = compute_lockfile_sha256(payload)
+    write_spec_lockfile(spoke_dir, payload, target_path=wave_path)
+    write_spec_lockfile(spoke_dir, payload)
+    return wave_path
+
+
+def build_requirement_owners(spec_hub_dir: Path) -> dict[str, str]:
+    """Mapeia cada REQ-ID declarado no spec-hub para a capability proprietária.
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+
+    Returns:
+        Dicionário `REQ-ID -> capability_id`; vazio quando o hub não declara requisitos.
+    """
+    owners: dict[str, str] = {}
+    for cap, _ in load_all_capability_nodes(spec_hub_dir):
+        for req_id in cap.requirements:
+            owners[strip_wikilink(req_id)] = cap.capability_id
+    for req, _ in load_all_requirements(spec_hub_dir):
+        if req.req_id:
+            owners.setdefault(req.req_id, strip_wikilink(req.capability))
+    return owners
+
+
+def find_orphan_requirements(
+    requirements: list[str],
+    capability: str,
+    owners: dict[str, str],
+) -> list[str]:
+    """Identifica REQ-IDs órfãos frente ao catálogo de requisitos do spec-hub.
+
+    Um REQ-ID é órfão quando não existe no catálogo (`owners`) ou quando pertence
+    a outra capability que não a dona da onda avaliada. Quando o spec-hub não
+    declara catálogo algum, a validação é ignorada para preservar hubs legados.
+
+    Args:
+        requirements: REQ-IDs declarados pela onda.
+        capability: Capability dona da onda.
+        owners: Mapa `REQ-ID -> capability_id` extraído do spec-hub.
+
+    Returns:
+        Lista de REQ-IDs órfãos na ordem original, sem duplicatas.
+    """
+    if not owners:
+        return []
+    clean_cap = strip_wikilink(capability)
+    orphans: list[str] = []
+    for raw_req in requirements:
+        req_id = strip_wikilink(str(raw_req))
+        if not req_id or req_id in orphans:
+            continue
+        if owners.get(req_id) != clean_cap:
+            orphans.append(req_id)
+    return orphans
+
+
+def collect_orphan_requirements(
+    waves: list[ExecutionWave],
+    spec_hub_dir: Path,
+) -> dict[str, list[int]]:
+    """Agrupa os REQ-IDs órfãos das ondas não concluídas por REQ-ID.
+
+    Args:
+        waves: Ondas do Change Proposal.
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+
+    Returns:
+        Mapa `REQ-ID -> ondas que o declaram`; vazio quando todas as ondas estão sadias.
+    """
+    owners = build_requirement_owners(spec_hub_dir)
+    orphans: dict[str, list[int]] = {}
+    for wave in waves:
+        if wave.status.upper() in COMPLETED_WAVE_STATES:
+            continue
+        detected = find_orphan_requirements(
+            wave.requirements, wave.capability, owners
+        )
+        for req_id in detected:
+            orphans.setdefault(req_id, []).append(wave.wave)
+    return orphans
+
 
 def create_change_proposal(
     title: str,
@@ -231,7 +389,7 @@ def generate_spec_lockfile(
     wave: ExecutionWave,
     spec_hub_sha: str,
 ) -> dict[str, Any]:
-    """Emite o conteúdo read-only de `.harness/spec-lock.json` para um spoke.
+    """Emite o conteúdo read-only do lockfile da onda para um spoke.
 
     Args:
         change: Change Proposal em execução.
@@ -239,7 +397,8 @@ def generate_spec_lockfile(
         spec_hub_sha: Commit SHA imutável do `<project>-spec-hub`.
 
     Returns:
-        Dicionário serializável em JSON para gravação em `.harness/spec-lock.json`.
+        Dicionário serializável em JSON para gravação em
+        `.harness/spec-locks/<change-id>-w<N>.json` (e espelho `.harness/spec-lock.json`).
     """
     payload: dict[str, Any] = {
         "schema_version": "1.0",
@@ -250,6 +409,7 @@ def generate_spec_lockfile(
         "change_type": change.change_type,
         "primary_capability": change.primary_capability,
         "wave": wave.wave,
+        "wave_status": str(wave.status or "PENDING").upper(),
         "capability": wave.capability,
         "repo": wave.repo,
         "requirements": list(wave.requirements),
@@ -275,10 +435,22 @@ def enrich_spec_lockfile(
     spec_hub_dir: Path | None = None,
     spec_hub_repo: str = "",
 ) -> dict[str, Any]:
-    """Enriquece `.harness/spec-lock.json` com contratos, hash upstream e `sha256`."""
+    """Enriquece o lockfile com contratos, hash upstream, `orphan_reqs` e `sha256`.
+
+    Args:
+        lockfile: Payload base produzido por `generate_spec_lockfile`.
+        spec_hub_dir: Raiz do spec-hub usada para validar REQ-IDs e contratos.
+        spec_hub_repo: Slug `owner/repo` do spec-hub.
+
+    Returns:
+        Payload enriquecido com `orphan_reqs` (sempre presente; vazio quando todos os
+        REQ-IDs pertencem à capability da onda ou quando não há spec-hub) e `sha256`
+        recalculado sobre o payload corrente.
+    """
     enriched = dict(lockfile)
     if spec_hub_repo:
         enriched["spec_hub_repo"] = spec_hub_repo
+    enriched["orphan_reqs"] = []
 
     if spec_hub_dir is not None and spec_hub_dir.is_dir():
         cap_map = {
@@ -293,6 +465,11 @@ def enrich_spec_lockfile(
             enriched["upstream_contracts_sha"] = collect_upstream_contracts_sha(
                 wave_cap, cap_map
             )
+        enriched["orphan_reqs"] = find_orphan_requirements(
+            [str(item) for item in enriched.get("req_ids", [])],
+            str(enriched.get("capability", "")),
+            build_requirement_owners(spec_hub_dir),
+        )
 
     enriched["sha256"] = compute_lockfile_sha256(enriched)
     return enriched

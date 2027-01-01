@@ -632,7 +632,8 @@ def get_active_config(project_root: Path | None = None) -> HarnessLocalConfig:
     """Retorna a configuração ativa combinando `config.yaml` e variáveis de ambiente.
 
     Tenta carregar o arquivo existente. Se nenhum arquivo de configuração válido
-    existir no módulo ou ambiente, retorna os valores instanciados das variáveis.
+    existir no módulo ou ambiente — inclusive quando `HARNESS_CONFIG_FILE` aponta
+    para um caminho ausente — retorna os valores instanciados das variáveis.
 
     Args:
         project_root: Raiz opcional do módulo local.
@@ -640,16 +641,16 @@ def get_active_config(project_root: Path | None = None) -> HarnessLocalConfig:
     Returns:
         Instância de `HarnessLocalConfig` populada.
     """
-    cfg_path = resolve_config_path(project_root=project_root)
-    if cfg_path is not None and cfg_path.is_file():
-        try:
+    try:
+        cfg_path = resolve_config_path(project_root=project_root)
+        if cfg_path is not None and cfg_path.is_file():
             config, _ = load_harness_config(
-                project_root=project_root,
+                explicit_path=cfg_path,
                 ensure_exists=False,
             )
             return config
-        except ConfigurationError:
-            pass
+    except ConfigurationError:
+        pass
     return generate_config_from_env()
 
 

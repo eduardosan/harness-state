@@ -327,20 +327,25 @@ def collect_upstream_contracts_sha(
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
-def write_spec_lockfile(spoke_dir: Path, lockfile_data: dict[str, Any]) -> Path:
-    """Persiste `.harness/spec-lock.json` no diretório do repositório spoke.
+def write_spec_lockfile(
+    spoke_dir: Path,
+    lockfile_data: dict[str, Any],
+    target_path: Path | None = None,
+) -> Path:
+    """Persiste um payload de lockfile read-only em JSON no repositório spoke.
 
     Args:
         spoke_dir: Raiz local do repositório spoke.
         lockfile_data: Metadados gerados por `generate_spec_lockfile`.
+        target_path: Arquivo alternativo (default: `.harness/spec-lock.json`).
 
     Returns:
         Path completo do arquivo gravado.
     """
-    target_path = spoke_dir / ".harness" / "spec-lock.json"
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_text(
+    out_path = target_path or (spoke_dir / ".harness" / "spec-lock.json")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
         json.dumps(lockfile_data, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    return target_path
+    return out_path
