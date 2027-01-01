@@ -11,6 +11,7 @@ LLM-as-a-Judge (`PydanticValidatorRunner` / `judge.py`), garantindo que:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import os
 import sys
 import uuid
@@ -29,6 +30,7 @@ from pydantic_ai.exceptions import (
     OutputTokenLimitExceeded,
     UnexpectedModelBehavior,
     UsageLimitExceeded,
+    UserError,
 )
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
@@ -488,11 +490,13 @@ def run_agent_sync_safe(
     *,
     usage_limits: UsageLimits | None = None,
 ) -> Any:
-    """Executa `agent.run_sync` com segurança dentro ou fora de loop asyncio.
+    """Executa `agent.run_sync` com segurança em thread e contexto isolados.
 
-    Quando chamado dentro de um event loop já em execução (ex: `run_task`),
-    despacha `agent.run_sync` em uma thread dedicada via `ThreadPoolExecutor`
-    para evitar `RuntimeError: This event loop is already running`.
+    Executa sempre em uma thread dedicada via `ThreadPoolExecutor` com um
+    `contextvars.Context` vazio, evitando tanto
+    `RuntimeError: This event loop is already running` quando chamado dentro de
+    um event loop asyncio ativo quanto o bloqueio de callbacks síncronos do
+    Pydantic AI (`_in_sync_callback`) ao rodar dentro de uma tool síncrona.
     Quando `usage_limits` é `None`, chama apenas `agent.run_sync(user_prompt)`
     para preservar compatibilidade com stubs legados.
 
@@ -504,14 +508,12 @@ def run_agent_sync_safe(
     Returns:
         Resultado retornado por `agent.run_sync`.
     """
-    if not has_running_event_loop():
-        if usage_limits is None:
-            return agent.run_sync(user_prompt)
-        return agent.run_sync(user_prompt, usage_limits=usage_limits)
+    ctx = contextvars.Context()
     with ThreadPoolExecutor(max_workers=1) as executor:
         if usage_limits is None:
-            return executor.submit(agent.run_sync, user_prompt).result()
+            return executor.submit(ctx.run, agent.run_sync, user_prompt).result()
         return executor.submit(
+            ctx.run,
             agent.run_sync,
             user_prompt,
             usage_limits=usage_limits,
@@ -622,7 +624,9 @@ def run_typed_agent_with_failover[OutputModelT: BaseModel](
                 model=model,
             )
             return verdict, tier
-        except Exception as exc:  # noqa: BLE001
+        except UserError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
             detail = f"{tier.kind.value}/{tier.model_name}: {exc}"
             errors.append(detail)
             sys.stderr.write(f"Aviso: failover LLM após falha em {detail}\n")

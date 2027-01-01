@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -457,7 +458,9 @@ class PydanticValidatorRunner:
                     return custom_executor(tier.model_name, user_prompt)
                 model = self.model_override or build_tier_pydantic_model(tier)
                 return run_typed_agent(model, output_type, system_prompt, user_prompt)
-            except Exception as exc:  # noqa: BLE001 — fallback entre tiers de modelo
+            except UserError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — failover entre tiers LLM
                 last_error = exc
         raise RuntimeError(
             f"Todos os tiers do validador falharam ({models}): {last_error}"
