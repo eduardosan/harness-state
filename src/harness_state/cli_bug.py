@@ -212,6 +212,12 @@ def bug_group() -> None:
     default="",
     help="Repositório GitHub explícito (owner/repo) para a Issue de rastreamento",
 )
+@click.option(
+    "--auto-approve",
+    is_flag=True,
+    default=False,
+    help="Marca o bug como aprovado (Tipo A / IN_PROGRESS) mantendo bloqueio anti-drift.",
+)
 def bug_plan_cmd(
     symptom: str,
     spec_hub_dir: Path | None,
@@ -220,6 +226,7 @@ def bug_plan_cmd(
     cloud_log: Path | None,
     create_issue: bool = True,
     repo: str = "",
+    auto_approve: bool = False,
 ) -> None:
     """Classifica o defeito (Tipo A/B) e cria `changes/active/BUG-XXX-*.md`."""
 
@@ -240,11 +247,19 @@ def bug_plan_cmd(
         selected_cloud_log=log_text or None,
         intake_prompt=symptom,
     )
-    bug_path, classification, req_ids = plan_unified_bug_proposal(
-        plan=plan,
-        spec_hub_dir=target_hub,
-        stack_or_log=log_text,
-    )
+    if auto_approve:
+        bug_path, classification, req_ids = plan_unified_bug_proposal(
+            plan=plan,
+            spec_hub_dir=target_hub,
+            stack_or_log=log_text,
+            auto_approve=True,
+        )
+    else:
+        bug_path, classification, req_ids = plan_unified_bug_proposal(
+            plan=plan,
+            spec_hub_dir=target_hub,
+            stack_or_log=log_text,
+        )
     related_learnings, learner_check_status = run_bug_plan_learner_check(
         bug_path, target_hub
     )
@@ -271,6 +286,8 @@ def bug_plan_cmd(
                 "capability": plan.affected_capability,
                 "classification": classification.value,
                 "req_ids": req_ids,
+                "spoke": plan.affected_spoke,
+                "auto_approve": auto_approve,
                 "tracking_issue": tracking_issue_num,
                 "tracking_issue_url": tracking_issue_url,
                 "learner_check": learner_check_status,
