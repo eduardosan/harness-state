@@ -33,6 +33,7 @@ from harness_state.cli_bug import (
     record_learning_for_finished_bug,
     resolve_bug_logs_config,
 )
+from harness_state.cli_deps import deps_fix_alert_cmd, deps_group
 from harness_state.cli_ops import (
     audit_cmd,
     config_cmd,
@@ -153,6 +154,8 @@ __all__ = [
     "check_related_learnings_for_bug",
     "close_bug_github_issue",
     "config_cmd",
+    "deps_fix_alert_cmd",
+    "deps_group",
     "finish_legacy_bug_issue",
     "flywheel_group",
     "flywheel_init",
@@ -1654,6 +1657,7 @@ main.add_command(hub_group)
 main.add_command(workspace_group)
 main.add_command(baseline_group)
 main.add_command(bug_group)
+main.add_command(deps_group)
 main.add_command(issue_group)
 main.add_command(flywheel_group)
 main.add_command(install_cmd)

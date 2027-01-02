@@ -4,7 +4,11 @@ import re
 from pathlib import Path
 
 from harness_state.bug_parser import BugPlan
-from harness_state.capabilities import load_all_capability_nodes, strip_wikilink
+from harness_state.capabilities import (
+    load_all_capability_nodes,
+    load_manifest,
+    strip_wikilink,
+)
 from harness_state.models import BugClassification, CapabilityNode, ExecutionWave
 from harness_state.spec.lifecycle import (
     create_change_proposal,
@@ -17,13 +21,16 @@ from harness_state.spec.lifecycle import (
 __all__ = [
     "REQ_ID_PATTERN",
     "SPEC_GAP_KEYWORDS",
+    "build_spoke_execution_wave",
     "check_spec_gate_approval",
     "classify_bug_against_capability",
     "create_bug_proposal",
     "extract_explicit_req_ids",
     "find_active_bug_proposal",
+    "find_capabilities_for_spoke",
     "indicates_spec_gap",
     "plan_unified_bug_proposal",
+    "resolve_manifest_repo_slug",
     "score_capability_for_bug",
 ]
 
@@ -226,10 +233,139 @@ def find_active_bug_proposal(
             return candidate
     return None
 
+def resolve_manifest_repo_slug(spec_hub_dir: Path, spoke: str) -> str:
+    """Resolve o slug canônico (`owner/repo` ou `name`) de um spoke via `manifest.yaml`.
+
+    Args:
+        spec_hub_dir: Diretório raiz do spec-hub.
+        spoke: Nome curto ou slug `owner/repo` do spoke informado.
+
+    Returns:
+        Identificador canônico encontrado no manifesto ou `spoke.strip()`.
+    """
+    cleaned = spoke.strip()
+    if not cleaned:
+        return ""
+    manifest_path = spec_hub_dir / "manifest.yaml"
+    if not manifest_path.is_file():
+        return cleaned
+    manifest = load_manifest(manifest_path)
+    target_lower = cleaned.lower()
+    target_short = target_lower.split("/")[-1]
+    for repo in manifest.repositories:
+        repo_name = repo.name.strip()
+        repo_slug = repo.repo.strip()
+        slug_short = repo_slug.split("/")[-1].lower() if repo_slug else ""
+        candidates = {
+            item
+            for item in (repo_name.lower(), repo_slug.lower(), slug_short)
+            if item
+        }
+        if target_lower in candidates or (target_short and target_short in candidates):
+            return repo_slug or repo_name
+    return cleaned
+
+
+def find_capabilities_for_spoke(
+    capabilities: list[CapabilityNode],
+    spoke: str,
+    repo_slug: str,
+) -> list[CapabilityNode]:
+    """Filtra capabilities que possuem `code_owners` pertencentes ao spoke informado.
+
+    Args:
+        capabilities: Todas as capabilities carregadas do spec-hub.
+        spoke: Nome curto ou slug do spoke.
+        repo_slug: Slug canônico resolvido no manifesto.
+
+    Returns:
+        Lista de `CapabilityNode` donas de ao menos um arquivo no spoke.
+    """
+    targets = {
+        value.strip().lower()
+        for value in (
+            spoke,
+            repo_slug,
+            spoke.split("/")[-1],
+            repo_slug.split("/")[-1],
+        )
+        if value.strip()
+    }
+    matched: list[CapabilityNode] = []
+    for cap in capabilities:
+        owner_names = {
+            name
+            for owner in cap.code_owners
+            for name in (
+                owner.repo.strip().lower(),
+                owner.repo.strip().split("/")[-1].lower(),
+            )
+            if name
+        }
+        if owner_names & targets:
+            matched.append(cap)
+    return matched
+
+
+def build_spoke_execution_wave(
+    capability_id: str,
+    repo_slug: str,
+    req_ids: list[str],
+) -> ExecutionWave:
+    """Constrói uma onda única fixada explicitamente no repositório do spoke."""
+    return ExecutionWave(
+        wave=1,
+        capability=capability_id,
+        repo=repo_slug,
+        requirements=list(req_ids),
+        depends_on=[],
+        release_gate=False,
+        required_release=None,
+        status="PENDING",
+    )
+
+
+def resolve_bug_target_for_spoke(
+    symptom: str,
+    stack_or_log: str,
+    spoke: str,
+    spec_hub_dir: Path,
+    capabilities: list[CapabilityNode],
+) -> tuple[str, list[str], BugClassification, list[ExecutionWave]]:
+    """Resolve capability, REQs, classificação e onda fixa quando `--spoke` é informado."""
+    repo_slug = resolve_manifest_repo_slug(spec_hub_dir, spoke)
+    explicit_reqs = extract_explicit_req_ids(f"{symptom}\n{stack_or_log}")
+    spoke_caps = find_capabilities_for_spoke(capabilities, spoke, repo_slug)
+    if not spoke_caps:
+        return (
+            "unassigned",
+            explicit_reqs,
+            BugClassification.TYPE_B_SPEC_GAP,
+            [build_spoke_execution_wave("unassigned", repo_slug, explicit_reqs)],
+        )
+    primary_cap, req_ids, classification = classify_bug_against_capability(
+        symptom=symptom,
+        stack_or_log=stack_or_log,
+        capabilities=spoke_caps,
+    )
+    if not primary_cap:
+        primary_cap = min(spoke_caps, key=lambda item: item.capability_id).capability_id
+        req_ids = explicit_reqs
+        classification = BugClassification.TYPE_B_SPEC_GAP
+    return (
+        primary_cap,
+        req_ids,
+        classification,
+        [build_spoke_execution_wave(primary_cap, repo_slug, req_ids)],
+    )
+
+
 def plan_unified_bug_proposal(
     plan: BugPlan,
     spec_hub_dir: Path,
     stack_or_log: str = "",
+    *,
+    auto_approve: bool = False,
 ) -> tuple[Path, BugClassification, list[str]]:
     """Classifica um `BugPlan` e gera `changes/active/BUG-XXX-*.md` unificado.
 
@@ -240,6 +376,8 @@ def plan_unified_bug_proposal(
         plan: Instância do `BugPlan` elicitado no Gate 0.
         spec_hub_dir: Raiz do `<project>-spec-hub`.
         stack_or_log: Evidência curada de log/stack trace para roteamento por `code_owners`.
+        auto_approve: Quando True, grava `TYPE_A_VIOLATION` / `IN_PROGRESS`
+            (`gate2_required: false`) preservando o bloqueio anti-drift.
 
     Returns:
         Tupla `(bug_path, classification, req_ids)`.
@@ -250,16 +388,37 @@ def plan_unified_bug_proposal(
         for part in (plan.title, plan.summary, plan.observed_behavior, plan.intake_prompt)
         if part
     )
-    primary_cap, req_ids, classification = classify_bug_against_capability(
-        symptom=symptom,
-        stack_or_log=stack_or_log,
-        capabilities=capabilities,
-    )
+    execution_waves: list[ExecutionWave] | None = None
+    spoke = plan.affected_spoke.strip()
+    if spoke:
+        primary_cap, req_ids, classification, execution_waves = (
+            resolve_bug_target_for_spoke(
+                symptom=symptom,
+                stack_or_log=stack_or_log,
+                spoke=spoke,
+                spec_hub_dir=spec_hub_dir,
+                capabilities=capabilities,
+            )
+        )
+    else:
+        primary_cap, req_ids, classification = classify_bug_against_capability(
+            symptom=symptom,
+            stack_or_log=stack_or_log,
+            capabilities=capabilities,
+        )
+    if auto_approve:
+        # Business Rule: pré-aprovação humana na origem (ex.: card Dependabot no Slack)
+        # evita bloqueio espúrio de Gate 2 mantendo checagem anti-drift Tipo A.
+        classification = BugClassification.TYPE_A_VIOLATION
     resolved_cap = (
         plan.affected_capability.strip()
         or primary_cap
         or (capabilities[0].capability_id if capabilities else "unassigned")
     )
+    if execution_waves and resolved_cap != execution_waves[0].capability:
+        execution_waves = [
+            build_spoke_execution_wave(resolved_cap, execution_waves[0].repo, req_ids)
+        ]
     bug_path = create_bug_proposal(
         title=plan.title or "Bugfix SDD",
         primary_capability=resolved_cap,
@@ -267,6 +426,7 @@ def plan_unified_bug_proposal(
         spec_hub_dir=spec_hub_dir,
         req_ids=req_ids,
         symptom=plan.observed_behavior or plan.summary or plan.title,
+        execution_waves=execution_waves,
     )
     proposal = load_change_proposal(bug_path)
     if not plan.affected_capability.strip():

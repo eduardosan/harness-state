@@ -27,12 +27,15 @@ from harness_state.agents import AgentRunner
 from harness_state.bug_classification import (
     REQ_ID_PATTERN,
     SPEC_GAP_KEYWORDS,
+    build_spoke_execution_wave,
     check_spec_gate_approval,
     create_bug_proposal,
     extract_explicit_req_ids,
     find_active_bug_proposal,
+    find_capabilities_for_spoke,
     indicates_spec_gap,
     plan_unified_bug_proposal,
+    resolve_manifest_repo_slug,
     score_capability_for_bug,
 )
 from harness_state.bug_parser import (
@@ -96,6 +99,7 @@ __all__ = [
     "apply_bug_issue_topology_metadata",
     "bug_plan_mentions_prompts",
     "build_spoke_dependency_map",
+    "build_spoke_execution_wave",
     "calculate_spoke_wave_recursive",
     "check_spec_gate_approval",
     "classify_bug_against_capability",
@@ -109,6 +113,7 @@ __all__ = [
     "extract_repos_from_manifest_file",
     "fetch_github_issue_bug_plan",
     "find_active_bug_proposal",
+    "find_capabilities_for_spoke",
     "find_latest_bug_spec_file",
     "find_matching_spoke_child_dir",
     "finish_bug_proposal",
@@ -120,6 +125,7 @@ __all__ = [
     "plan_unified_bug_proposal",
     "process_bug_issue_section_line",
     "resolve_bug_plan_by_issue_id",
+    "resolve_manifest_repo_slug",
     "resolve_spoke_directory",
     "resolve_spoke_wave_and_dependencies",
     "score_capability_for_bug",
@@ -2549,6 +2555,23 @@ def validate_bug_finish_gates(
     return req_ids
 
 
+def ensure_multi_wave_finish_order(
+    proposal: Any,
+    bug_path: Path,
+    wave_number: int | None,
+) -> None:
+    """Bloqueia fechamento sem `wave_number` quando houver ondas pendentes."""
+    if len(proposal.execution_waves) <= 1 or wave_number is not None:
+        return
+    pending_deps = collect_unsatisfied_wave_dependencies(proposal.execution_waves)
+    if pending_deps:
+        raise ValueError(
+            f"Fechamento recusado para {bug_path.name}: bug multi-onda exige "
+            "`wave_number` explícito enquanto houver predecessores não "
+            f"congelados {pending_deps} (ordem topológica do DAG composto)."
+        )
+
+
 def finish_bug_proposal(
     bug_path: Path,
     spec_hub_dir: Path,
@@ -2597,16 +2620,7 @@ def finish_bug_proposal(
     req_ids = validate_bug_finish_gates(bug_path, spec_hub_dir, repo_dir)
 
     proposal = load_change_proposal(bug_path)
-    if len(proposal.execution_waves) > 1 and wave_number is None:
-        pending_deps = collect_unsatisfied_wave_dependencies(
-            proposal.execution_waves
-        )
-        if pending_deps:
-            raise ValueError(
-                f"Fechamento recusado para {bug_path.name}: bug multi-onda exige "
-                "`wave_number` explícito enquanto houver predecessores não "
-                f"congelados {pending_deps} (ordem topológica do DAG composto)."
-            )
+    ensure_multi_wave_finish_order(proposal, bug_path, wave_number)
     if (
         proposal.bug_classification == BugClassification.TYPE_A_VIOLATION
         and regression_scenario.strip()
