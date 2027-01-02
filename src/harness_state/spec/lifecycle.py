@@ -100,6 +100,7 @@ __all__ = [
     "build_requirement_owners",
     "build_spec_refine_prompt",
     "collect_orphan_requirements",
+    "collect_unsatisfied_wave_dependencies",
     "collect_upstream_contracts_sha",
     "compute_lockfile_sha256",
     "consolidate_change_proposal",
@@ -719,6 +720,34 @@ def find_unsatisfied_wave_dependencies(
         for dep in raw_deps
         if status_by_wave.get(int(dep), "") not in COMPLETED_WAVE_STATES
     ]
+
+def collect_unsatisfied_wave_dependencies(
+    waves: list[ExecutionWave],
+) -> dict[int, list[int]]:
+    """Agrupa por onda os predecessores (`depends_on`) ainda não congelados.
+
+    Complementa `find_unsatisfied_wave_dependencies` para as ondas já tipadas
+    (`ExecutionWave`), permitindo que o despacho e o fechamento multi-onda
+    recusem operações fora da ordem topológica do DAG composto.
+
+    Args:
+        waves: Ondas tipadas do Change Proposal.
+
+    Returns:
+        Mapa `onda -> predecessores pendentes`; vazio quando a ordem topológica
+        do DAG composto está satisfeita em todas as ondas.
+    """
+    status_by_wave = {wave.wave: str(wave.status or "").upper() for wave in waves}
+    pending: dict[int, list[int]] = {}
+    for wave in waves:
+        unsatisfied = [
+            dep
+            for dep in wave.depends_on
+            if status_by_wave.get(dep, "") not in COMPLETED_WAVE_STATES
+        ]
+        if unsatisfied:
+            pending[wave.wave] = unsatisfied
+    return pending
 
 def record_wave_completion(
     change_path: Path,

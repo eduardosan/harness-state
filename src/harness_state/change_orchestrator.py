@@ -41,6 +41,7 @@ from harness_state.sensors.drift_sensor import (
 from harness_state.spec.lifecycle import (
     COMPLETED_WAVE_STATES,
     collect_orphan_requirements,
+    collect_unsatisfied_wave_dependencies,
     enrich_spec_lockfile,
     extract_ast_amendments_from_markdown,
     extract_yaml_frontmatter,
@@ -728,6 +729,21 @@ def run_change_wave(
             "change_id": proposal.change_id,
             "blocked": False,
             "all_waves_complete": True,
+        }
+
+    pending_deps = collect_unsatisfied_wave_dependencies(
+        proposal.execution_waves
+    ).get(wave.wave, [])
+    if pending_deps:
+        return {
+            "change_id": proposal.change_id,
+            "wave": wave.wave,
+            "repo": wave.repo,
+            "blocked": True,
+            "gate_waiting": (
+                f"Onda {wave.wave} bloqueada: predecessores {pending_deps} ainda "
+                "não estão FROZEN (ordem topológica do DAG composto)."
+            ),
         }
 
     blocked_repos = check_upstream_fork_guard(
