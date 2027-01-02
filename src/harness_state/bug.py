@@ -78,6 +78,7 @@ from harness_state.sensors.drift_sensor import (
 )
 from harness_state.spec.lifecycle import (
     COMPLETED_WAVE_STATES,
+    collect_unsatisfied_wave_dependencies,
     consolidate_change_proposal,
     extract_yaml_frontmatter,
     load_change_proposal,
@@ -394,7 +395,7 @@ def build_gcloud_logging_command(
 
     Args:
         cloud_config: Dicionário com as configurações de nuvem do ambiente.
-        container_name: Nome do container ou lista de containers no cluster GKE.
+        container_name: Nome do container ou lista de nomes de containers no cluster GKE.
         severity: Nível mínimo de severidade do log.
         since: Janela relativa padrão caso start_time não seja informado.
         start_time: Timestamp de início opcional em ISO 8601.
@@ -1144,7 +1145,7 @@ def build_fallback_bug_plan(
         cloud_log: Evidência opcional do Cloud Logging.
 
     Returns:
-        Instância de `BugPlan` preenchida com valores padrão seguros.
+        Instância de BugPlan preenchida com valores padrão seguros.
     """
     inferred_spoke = infer_spoke_from_prompt_heuristic(prompt, repos_context)
     plan = BugPlan(
@@ -1496,7 +1497,7 @@ def refine_bug_plan_with_llm(
         manifest_repos: Lista opcional de repositórios conhecidos.
         cloud_log: Evidência opcional de log coletada do Cloud Logging.
         base_url: URL base opcional da API OpenAI.
-        api_key: Chave opcional de API.
+        api_key: Chave opcional da API.
         model_name: Modelo LLM opcional.
         stream: Habilita streaming dos tokens no terminal.
         agent: Instância opcional de DetectedAgent para execução via CLI.
@@ -2590,10 +2591,22 @@ def finish_bug_proposal(
 
     Raises:
         BugGateBlockedError: Se anti-drift, Gate 2, rastreabilidade ou Langfuse falharem.
+        ValueError: Se o fechamento multi-onda ocorrer fora da ordem topológica do
+            DAG composto (predecessores ainda não congelados).
     """
     req_ids = validate_bug_finish_gates(bug_path, spec_hub_dir, repo_dir)
 
     proposal = load_change_proposal(bug_path)
+    if len(proposal.execution_waves) > 1 and wave_number is None:
+        pending_deps = collect_unsatisfied_wave_dependencies(
+            proposal.execution_waves
+        )
+        if pending_deps:
+            raise ValueError(
+                f"Fechamento recusado para {bug_path.name}: bug multi-onda exige "
+                "`wave_number` explícito enquanto houver predecessores não "
+                f"congelados {pending_deps} (ordem topológica do DAG composto)."
+            )
     if (
         proposal.bug_classification == BugClassification.TYPE_A_VIOLATION
         and regression_scenario.strip()
