@@ -118,6 +118,29 @@ def resolve_gate2_provenance(
     return repo, sha or get_spec_hub_head_sha(spec_hub_dir)
 
 
+def resolve_gate2_spec_hub_repo(
+    spec_hub_dir: Path,
+    explicit_repo: str,
+    pinned_repo: str = "",
+) -> str:
+    """Resolve o slug `owner/repo` do spec-hub usado como proveniência no Gate 2.
+
+    Evita persistir `spec_hub_repo: ""` no lockfile autoritativo quando o slug não
+    é informado explicitamente: o `origin` do spec-hub identifica `owner/repo`.
+
+    Args:
+        spec_hub_dir: Raiz do `<project>-spec-hub`.
+        explicit_repo: Slug informado explicitamente pelo operador.
+        pinned_repo: Valor já pinado no frontmatter do Change Proposal.
+
+    Returns:
+        Slug `owner/repo` resolvido; string vazia quando indeterminável.
+    """
+    if explicit_repo:
+        return explicit_repo
+    return resolve_hub_github_repo(spec_hub_dir) or pinned_repo
+
+
 def get_spec_hub_head_sha(spec_hub_dir: Path) -> str:
     """Retorna o commit SHA `HEAD` do `spec-hub`, ou `'local'` se indisponível."""
     if not (spec_hub_dir / ".git").exists():
@@ -370,7 +393,8 @@ def approve_change_proposal(
     """Aprova um `ChangeProposal` (Gate 2), desbloqueia ondas e emite lockfiles por onda.
 
     A proveniência do spec-hub (`spec_hub_repo`/`spec_hub_sha`) fica pinada no
-    frontmatter para ser preservada em toda reemissão posterior do lockfile.
+    frontmatter para ser preservada em toda reemissão posterior do lockfile; quando
+    o slug não é informado explicitamente, ele é resolvido pelo `origin` do spec-hub.
 
     Args:
         change_path: Caminho do Change Proposal em `changes/active/`.
@@ -395,10 +419,15 @@ def approve_change_proposal(
         frontmatter["execution_waves"] = waves_raw
     orphan_reqs = validate_gate2_requirements(waves_raw, change_path, spec_hub_dir)
     resolved_sha = spec_hub_sha or get_spec_hub_head_sha(spec_hub_dir)
+    resolved_repo = resolve_gate2_spec_hub_repo(
+        spec_hub_dir,
+        spec_hub_repo,
+        pinned_repo=str(frontmatter.get("spec_hub_repo") or ""),
+    )
     frontmatter["status"] = "APPROVED"
     frontmatter["spec_hub_sha"] = resolved_sha
-    if spec_hub_repo:
-        frontmatter["spec_hub_repo"] = spec_hub_repo
+    if resolved_repo:
+        frontmatter["spec_hub_repo"] = resolved_repo
     change_path.write_text(
         render_markdown_with_frontmatter(frontmatter, body), encoding="utf-8"
     )
@@ -417,7 +446,7 @@ def approve_change_proposal(
                 wave,
                 spec_hub_dir,
                 workspace_root,
-                spec_hub_repo=spec_hub_repo,
+                spec_hub_repo=resolved_repo,
                 spec_hub_sha=resolved_sha,
             )
             if written is not None:
