@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "read_only": true,
+  "spec_hub_repo": "",
+  "spec_hub_sha": "0b6dae400fcb5d05a122a94c6afe410428c4b572",
+  "change_id": "BUG-003",
+  "change_type": "bug",
+  "primary_capability": "spec-lifecycle",
+  "wave": 1,
+  "wave_status": "PENDING",
+  "capability": "spec-lifecycle",
+  "repo": "eduardosan/harness-state",
+  "requirements": [
+    "REQ-LC-01",
+    "REQ-LC-02",
+    "REQ-LC-03",
+    "REQ-BL-018",
+    "REQ-BL-01",
+    "REQ-BL-02"
+  ],
+  "req_ids": [
+    "REQ-LC-01",
+    "REQ-LC-02",
+    "REQ-LC-03",
+    "REQ-BL-018",
+    "REQ-BL-01",
+    "REQ-BL-02"
+  ],
+  "depends_on": [],
+  "depends_on_waves": [],
+  "release_gate": false,
+  "required_release": null,
+  "required_releases": [],
+  "contracts": [
+    {
+      "symbol": "harness-state:src/harness_state/spec/waves.py::calculate_composite_waves",
+      "signature": "(affected_capabilities: list[AffectedCapability], capability_dag: dict[str, list[str]], repo_dag: dict[str, list[str]], code_owners_map: dict[str, list[CodeOwnerRef]]) -> list[ExecutionWave]"
+    },
+    {
+      "symbol": "harness-state:src/harness_state/spec/lifecycle.py::generate_spec_lockfile",
+      "signature": "(change: ChangeProposal, wave: ExecutionWave, spec_hub_sha: str) -> dict[str, Any]"
+    },
+    {
+      "symbol": "harness-state:src/harness_state/spec/lifecycle.py::consolidate_change_proposal",
+      "signature": "(change_path: Path, spec_hub_dir: Path) -> list[Path]"
+    },
+    {
+      "symbol": "harness-state:src/harness_state/spec/lifecycle.py::enrich_spec_lockfile",
+      "signature": "(lockfile: dict[str, Any], spec_hub_dir: Path | None = None, spec_hub_repo: str = '') -> dict[str, Any]"
+    },
+    {
+      "symbol": "harness-state:src/harness_state/change_orchestrator.py::approve_change_proposal",
+      "signature": "(change_path: Path, spec_hub_dir: Path, workspace_root: Path | None = None, spec_hub_repo: str = '', spec_hub_sha: str = '', state_store: Any | None = None) -> dict[str, Any]"
+    }
+  ],
+  "upstream_contracts_sha": "f34683996aa8e6e6028bef14f2709f7f186d0a8d7154b63b6ec9bda20ec9f9fe",
+  "affected_capabilities": [
+    "spec-lifecycle"
+  ],
+  "sha256": "288f52f6fafd2f02ebf2ccb01328a8e00542245e30f55ba9eb0d96df184507db",
+  "orphan_reqs": []
+}

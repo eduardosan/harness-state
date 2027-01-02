@@ -117,6 +117,7 @@ __all__ = [
     "find_matching_suffix_prompt",
     "find_orphan_requirements",
     "find_relative_prompt_file",
+    "find_unsatisfied_wave_dependencies",
     "generate_spec_lockfile",
     "get_default_template_path",
     "get_frozen_and_pending_tasks",
@@ -124,6 +125,7 @@ __all__ = [
     "get_next_spec_id",
     "group_ast_amendments_by_capability",
     "load_change_proposal",
+    "load_mirror_lockfile",
     "locate_repo_dir",
     "match_canonical_prompt",
     "match_repo_prompt_file",
@@ -145,6 +147,7 @@ __all__ = [
     "resolve_spec_file_path",
     "resolve_specs_directory",
     "should_discover_repo_prompts",
+    "should_write_spec_lock_mirror",
     "slugify",
     "sync_capability_map_for_spec",
     "unblock_ready_waves",
@@ -194,12 +197,57 @@ def wave_lockfile_path(spoke_dir: Path, change_id: str, wave: int) -> Path:
     return spoke_dir / ".harness" / LOCKFILES_DIR_NAME / file_name
 
 
+def load_mirror_lockfile(spoke_dir: Path) -> dict[str, Any] | None:
+    """Lê o espelho `.harness/spec-lock.json` do spoke quando legível.
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+
+    Returns:
+        Payload dicionário do espelho ou None quando ausente, ilegível ou com
+        formato inesperado.
+    """
+    mirror_path = spoke_dir / ".harness" / "spec-lock.json"
+    if not mirror_path.is_file():
+        return None
+    try:
+        payload = json.loads(mirror_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def should_write_spec_lock_mirror(spoke_dir: Path, payload: dict[str, Any]) -> bool:
+    """Indica se o espelho pode ser gravado sem regredir a última onda emitida.
+
+    A reemissão do lockfile de uma onda anterior (redespacho) grava apenas o
+    arquivo autoritativo daquela onda; o espelho read-only continua apontando
+    para a onda mais recente emitida no Gate 2.
+
+    Args:
+        spoke_dir: Raiz local do repositório spoke.
+        payload: Lockfile da onda que será emitido.
+
+    Returns:
+        True quando o espelho está ausente/ilegível, pertence a outro Change
+        Proposal ou aponta para uma onda igual ou anterior; False quando já
+        aponta para uma onda posterior do mesmo Change Proposal.
+    """
+    mirror = load_mirror_lockfile(spoke_dir)
+    if mirror is None:
+        return True
+    if str(mirror.get("change_id") or "") != str(payload.get("change_id") or ""):
+        return True
+    return int(mirror.get("wave") or 0) <= int(payload.get("wave") or 0)
+
+
 def write_wave_spec_lockfile(spoke_dir: Path, lockfile_data: dict[str, Any]) -> Path:
     """Persiste o lockfile da onda em `.harness/spec-locks/` e atualiza o espelho.
 
     O arquivo por onda (<change-id>-w<N>.json) é a fonte autoritativa e nunca
     sobrescreve ondas anteriores; `.harness/spec-lock.json` permanece como espelho
-    read-only da última onda emitida (compatibilidade retroativa).
+    read-only da última onda emitida (compatibilidade retroativa) e não regride
+    quando uma onda anterior é reemitida.
 
     Args:
         spoke_dir: Raiz local do repositório spoke.
@@ -214,7 +262,8 @@ def write_wave_spec_lockfile(spoke_dir: Path, lockfile_data: dict[str, Any]) -> 
         wave=int(lockfile_data.get("wave") or 0),
     )
     written = write_spec_lockfile(spoke_dir, lockfile_data, target_path=wave_path)
-    write_spec_lockfile(spoke_dir, lockfile_data)
+    if should_write_spec_lock_mirror(spoke_dir, lockfile_data):
+        write_spec_lockfile(spoke_dir, lockfile_data)
     return written
 
 
@@ -229,14 +278,8 @@ def mirror_targets_wave(spoke_dir: Path, payload: dict[str, Any]) -> bool:
         True quando o espelho está ausente/ilegível ou representa a mesma onda
         (`change_id` e `wave`), evitando regredir o espelho ao congelar ondas antigas.
     """
-    mirror_path = spoke_dir / ".harness" / "spec-lock.json"
-    if not mirror_path.is_file():
-        return True
-    try:
-        mirror = json.loads(mirror_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return True
-    if not isinstance(mirror, dict):
+    mirror = load_mirror_lockfile(spoke_dir)
+    if mirror is None:
         return True
     same_change = str(mirror.get("change_id") or "") == str(
         payload.get("change_id") or ""
@@ -650,6 +693,33 @@ def unblock_ready_waves(waves_raw: list[dict[str, Any]]) -> list[int]:
             unblocked.append(int(item["wave"]))
     return unblocked
 
+def find_unsatisfied_wave_dependencies(
+    waves_raw: list[dict[str, Any]],
+    target_wave: dict[str, Any],
+) -> list[int]:
+    """Lista predecessores (`depends_on`) do alvo que ainda não foram congelados.
+
+    Args:
+        waves_raw: Lista bruta de ondas do frontmatter do Change Proposal.
+        target_wave: Onda avaliada para congelamento.
+
+    Returns:
+        Números das ondas predecessoras fora de `COMPLETED_WAVE_STATES`, na ordem
+        declarada; lista vazia quando a ordem topológica do DAG composto está
+        satisfeita.
+    """
+    status_by_wave = {
+        int(item.get("wave", -1)): str(item.get("status", "")).upper()
+        for item in waves_raw
+        if isinstance(item, dict)
+    }
+    raw_deps = target_wave.get("depends_on") or []
+    return [
+        int(dep)
+        for dep in raw_deps
+        if status_by_wave.get(int(dep), "") not in COMPLETED_WAVE_STATES
+    ]
+
 def record_wave_completion(
     change_path: Path,
     wave_number: int,
@@ -666,7 +736,9 @@ def record_wave_completion(
         `WaveCompletionOutcome` indicando se a onda congelou ou consolidou o Change Proposal.
 
     Raises:
-        ValueError: Se `wave_number` não existir no Change Proposal.
+        ValueError: Se `wave_number` não existir no Change Proposal ou se algum
+            predecessor declarado em `depends_on` ainda não estiver `FROZEN`
+            (ordem topológica do DAG composto).
     """
     frontmatter, body = extract_yaml_frontmatter(change_path.read_text(encoding="utf-8"))
     waves_raw = frontmatter.get("execution_waves", [])
@@ -681,6 +753,14 @@ def record_wave_completion(
     )
     if target_wave is None:
         raise ValueError(f"Onda {wave_number} não encontrada em {change_path.name}.")
+
+    pending_deps = find_unsatisfied_wave_dependencies(waves_raw, target_wave)
+    if pending_deps:
+        raise ValueError(
+            f"Congelamento recusado para a onda {wave_number} de "
+            f"{change_path.name}: predecessores {pending_deps} ainda não estão "
+            "FROZEN (ordem topológica do DAG composto)."
+        )
 
     target_wave["status"] = "FROZEN"
     unblocked = unblock_ready_waves(waves_raw)
